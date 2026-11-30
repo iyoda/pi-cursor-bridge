@@ -38,6 +38,15 @@ export interface SendMetrics {
   toolCount: number;
 }
 
+interface AttemptMetrics {
+  attemptId: string;
+  sendMode: "full-replay" | "delta";
+}
+type AttemptResultMetrics = AttemptMetrics & {
+  status: "finished" | "tool-capture" | "aborted" | "timeout" | "error";
+  firstTextMs: number | null;
+};
+
 export interface CompletionRequest {
   apiKey: string;
   model: ModelSelection;
@@ -50,6 +59,7 @@ export interface CompletionRequest {
   onDelta?: NonNullable<Parameters<SDKAgent["send"]>[1]>["onDelta"];
   /** Restarts the caller's idle timer. Summary updates are not forwarded through onDelta. */
   refreshIdle?: () => void;
+  textReuse?: { take(): AgentOwner | undefined; hold(owner: AgentOwner): void };
   /** Stops the caller's idle timer before post-run cleanup. */
   releaseIdle?: () => void;
 }
@@ -57,6 +67,11 @@ export type BridgeRun = Pick<
   Run,
   "wait" | "cancel" | "status" | "usage" | "stream"
 >;
+export interface AgentOwner {
+  agent: BridgeAgent;
+  workspace: string;
+  dispose(): Promise<void>;
+}
 export interface BridgeAgent {
   send(
     message: string,
@@ -69,10 +84,19 @@ export interface WorkspaceRemovalHooks {
   schedule(callback: () => void, ms: number): { unref?: () => void };
   remove(path: string): Promise<void>;
 }
+type UsageCounts = Pick<
+  TokenUsage,
+  "inputTokens" | "outputTokens" | "cacheReadTokens" | "cacheWriteTokens"
+>;
+type UsageMetrics =
+  | { source: "unreported" }
+  | ({ source: "sdk-run" | "sdk-model-calls" | "estimate" } & UsageCounts);
+
 export interface CompletionDependencies {
   createAgent(options: AgentOptions): Promise<BridgeAgent>;
   workspaceRemoval?: WorkspaceRemovalHooks;
-  noteSend?(metrics: SendMetrics): void;
+  noteSend?(metrics: SendMetrics, attempt: AttemptMetrics): void;
+  noteUsage?(metrics: UsageMetrics, attempt: AttemptResultMetrics): void;
 }
 export interface CapturedCall {
   id: string;
@@ -101,7 +125,7 @@ const QUEUED_CAPTURE_TURNS = 8;
 const QUEUED_CAPTURE_LIMIT = 64;
 
 /**
- * Cancelled tool-capture runs never record SDK usage. Estimate the context
+ * When a cancelled capture has no SDK usage, estimate the context
  * that will actually be sent next time: the prompt, the assistant text, and
  * tool-argument JSON. Thinking is not sent again, so it is not counted.
  * Pi treats a non-zero total as the context size and does not re-estimate
@@ -127,6 +151,30 @@ function estimateCaptureUsage(
     cacheWriteTokens: 0,
     totalTokens: inputTokens + outputTokens,
   };
+}
+
+function sumModelCallUsage(
+  calls: ReadonlyMap<string, Omit<TokenUsage, "totalTokens">>,
+): TokenUsage | undefined {
+  if (!calls.size) return undefined;
+  const total: TokenUsage = {
+    inputTokens: 0,
+    outputTokens: 0,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    totalTokens: 0,
+  };
+  for (const usage of calls.values()) {
+    total.inputTokens += usage.inputTokens;
+    total.outputTokens += usage.outputTokens;
+    total.cacheReadTokens += usage.cacheReadTokens;
+    total.cacheWriteTokens += usage.cacheWriteTokens;
+    if (usage.reasoningTokens !== undefined)
+      total.reasoningTokens =
+        (total.reasoningTokens ?? 0) + usage.reasoningTokens;
+  }
+  total.totalTokens = total.inputTokens + total.outputTokens;
+  return total;
 }
 
 /** Keep post-run cleanup attached when an earlier failure is the one rethrown. */
@@ -164,6 +212,14 @@ export async function runCompletion(
   let run: BridgeRun | undefined;
   let finished = false;
   let accepting = true;
+  let reused = false;
+  let dispatched = false;
+  let attempt: AttemptMetrics | undefined;
+  let dispatchedAt: number | undefined;
+  let firstTextMs: number | null = null;
+  let sawSummary = false;
+  let observingSummaries = true;
+  let summaryObservation: Promise<boolean> | undefined;
   let cleanupDeferred = false;
   let disposal: Promise<void> | undefined;
   const calls: CapturedCall[] = [];
@@ -171,6 +227,7 @@ export async function runCompletion(
   const deltaWaiters: (() => void)[] = [];
   const toolWaiters: (() => void)[] = [];
   const startedIds = new Set<string>();
+  const modelCalls = new Map<string, Omit<TokenUsage, "totalTokens">>();
   let preamble = "";
   let pendingDeltas = 0;
   let drainScheduled = false;
@@ -186,10 +243,17 @@ export async function runCompletion(
     captured = () => resolve(undefined);
   });
   try {
-    workspace = await acquire(
-      mkdtemp(join(tmpdir(), "pi-cursor-sdk-")),
-      (lateWorkspace) => removePrivateWorkspace(lateWorkspace, removal),
-    );
+    const previous = request.textReuse?.take();
+    if (previous) {
+      agent = previous.agent;
+      workspace = previous.workspace;
+      reused = true;
+    } else {
+      workspace = await acquire(
+        mkdtemp(join(tmpdir(), "pi-cursor-sdk-")),
+        (lateWorkspace) => removePrivateWorkspace(lateWorkspace, removal),
+      );
+    }
     signal.throwIfAborted();
     const customTools: Record<string, SDKCustomTool> = Object.fromEntries(
       request.tools.map((tool, index) => [
@@ -229,40 +293,61 @@ export async function runCompletion(
       ]),
     );
     signal.throwIfAborted();
-    const creation = deps.createAgent({
-      apiKey: request.apiKey,
-      model: request.model,
-      tools: request.tools.length ? ["mcp"] : [],
-      mcpServers: {},
-      agents: {},
-      local: {
-        cwd: workspace,
-        settingSources: [],
-        enableAgentRetries: false,
-        customTools,
-        store: new JsonlLocalAgentStore(join(workspace, "state")),
-      },
-    });
-    agent = await acquire(creation, (lateAgent) => cleanup(lateAgent));
+    if (!agent) {
+      const creation = deps.createAgent({
+        apiKey: request.apiKey,
+        model: request.model,
+        tools: request.tools.length ? ["mcp"] : [],
+        mcpServers: {},
+        agents: {},
+        local: {
+          cwd: workspace,
+          settingSources: [],
+          enableAgentRetries: false,
+          customTools,
+          store: new JsonlLocalAgentStore(join(workspace, "state")),
+        },
+      });
+      agent = await acquire(creation, (lateAgent) => cleanup(lateAgent));
+    }
     signal.throwIfAborted();
-    if (deps.noteSend) {
+    if (deps.noteSend || deps.noteUsage) {
+      attempt = {
+        attemptId: randomUUID(),
+        sendMode: reused ? "delta" : "full-replay",
+      };
+    }
+    if (attempt && deps.noteSend) {
       try {
-        deps.noteSend({
-          promptBytes: Buffer.byteLength(request.prompt),
-          promptBreakdown: request.promptBreakdown ?? null,
-          sdkCustomToolsJsonBytes: Buffer.byteLength(
-            JSON.stringify(customTools),
-          ),
-          toolCount: request.tools.length,
-        });
+        deps.noteSend(
+          {
+            promptBytes: Buffer.byteLength(request.prompt),
+            promptBreakdown: request.promptBreakdown ?? null,
+            sdkCustomToolsJsonBytes: Buffer.byteLength(
+              JSON.stringify(customTools),
+            ),
+            toolCount: request.tools.length,
+          },
+          attempt,
+        );
       } catch {
         // Diagnostics must not affect inference.
       }
     }
+    dispatched = true;
+    if (attempt && deps.noteUsage) dispatchedAt = performance.now();
     const sending = agent.send(request.prompt, {
       onDelta: (event) => {
         pendingDeltas += 1;
         const update = event.update;
+        // Usage can arrive after the tool marker closes text delivery.
+        if (
+          accepting &&
+          !signal.aborted &&
+          update.type === "model-call-completed"
+        ) {
+          modelCalls.set(update.modelCallId, update.usage);
+        }
         const include = preambleOpen;
         if (update.type === "tool-call-started") {
           startedIds.add(update.callId);
@@ -276,6 +361,14 @@ export async function runCompletion(
         const delivery = (async () => {
           try {
             if (!accepting || signal.aborted || !include) return;
+            if (
+              dispatchedAt !== undefined &&
+              firstTextMs === null &&
+              update.type === "text-delta" &&
+              update.text.length
+            ) {
+              firstTextMs = Math.round(performance.now() - dispatchedAt);
+            }
             deadline.refresh();
             await request.onDelta?.(event);
             if (update.type === "text-delta") preamble += update.text;
@@ -292,7 +385,7 @@ export async function runCompletion(
     const owner = agent;
     const active = await acquire(sending, (lateRun) => cleanup(owner, lateRun));
     run = active;
-    observeSummaries(active);
+    summaryObservation = observeSummaries(active);
     const result = await untilAborted(
       Promise.race([run.wait(), handoff]),
       signal,
@@ -320,9 +413,35 @@ export async function runCompletion(
     } catch {
       // The caller's idle release must not skip workspace cleanup.
     }
+    if (
+      completed &&
+      request.textReuse &&
+      summaryObservation &&
+      !signal.aborted
+    ) {
+      // A lagging observer must neither retain unknown state nor extend the inference deadline.
+      const observed = await bounded(summaryObservation, 100).catch(
+        () => false,
+      );
+      sawSummary ||= !observed;
+    }
+    observingSummaries = false;
     try {
-      if (!cleanupDeferred || agent)
+      if (
+        request.textReuse &&
+        agent &&
+        workspace &&
+        !signal.aborted &&
+        !sawSummary &&
+        startedIds.size === 0 &&
+        completed?.text?.trim()
+      ) {
+        request.textReuse.hold(
+          retainAgent(agent, workspace, cleanupMs, removal),
+        );
+      } else if (!cleanupDeferred || agent) {
         await cleanup(agent, run, !cleanupDeferred);
+      }
     } catch (error) {
       // A finished answer and a confirmed cancel outrank post-run cleanup.
       // A failed run keeps this error as its cause, including a retained workspace.
@@ -330,7 +449,14 @@ export async function runCompletion(
     }
   }
   if (failure) {
+    recordFailure();
     const cause = attachCleanupCause(failure, cleanupFailure);
+    if (reused && dispatched && !request.signal?.aborted) {
+      throw new Error(
+        "Reused Cursor send did not complete; automatic replay was suppressed.",
+        { cause },
+      );
+    }
     // If acquisition was interrupted with an agent but no run, send may
     // already have been accepted remotely. Late cleanup cannot gate a retry.
     const sendUnconfirmed = cleanupDeferred && agent && !run;
@@ -348,17 +474,72 @@ export async function runCompletion(
     }
     throw cause;
   }
-  if (completed) return completed;
-  if (cancelFailed) throw cleanupFailure ?? new Error("SDK cleanup failed");
-  if (run?.status === "cancelled") {
+  if (completed) {
+    recordUsage(
+      "finished",
+      completed.usage ? "sdk-run" : "unreported",
+      completed.usage,
+    );
+    return completed;
+  }
+  if (!cancelFailed && run?.status === "cancelled") {
+    const reported = sumModelCallUsage(modelCalls);
+    const usage =
+      reported ?? estimateCaptureUsage(request.prompt, preamble, calls);
+    recordUsage(
+      "tool-capture",
+      reported ? "sdk-model-calls" : "estimate",
+      usage,
+    );
     return {
       calls: [...calls],
       ...(preamble ? { text: preamble } : {}),
-      usage: estimateCaptureUsage(request.prompt, preamble, calls),
+      usage,
     };
   }
+  recordFailure();
+  if (cancelFailed) throw cleanupFailure ?? new Error("SDK cleanup failed");
   if (cleanupFailure) throw cleanupFailure;
   throw unconfirmedCancel(run, raced);
+
+  function recordFailure() {
+    const timedOut =
+      signal.reason instanceof Error &&
+      signal.reason.message === COMPLETION_TIMEOUT_ERROR;
+    recordUsage(
+      timedOut ? "timeout" : signal.aborted ? "aborted" : "error",
+      "unreported",
+    );
+  }
+
+  function recordUsage(
+    status: AttemptResultMetrics["status"],
+    source: UsageMetrics["source"],
+    usage?: TokenUsage,
+  ) {
+    if (!attempt || !deps.noteUsage) return;
+    const result = { ...attempt, status, firstTextMs };
+    try {
+      if (source === "unreported" || !usage) {
+        deps.noteUsage({ source: "unreported" }, result);
+      } else {
+        const { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens } =
+          usage;
+        deps.noteUsage(
+          {
+            source,
+            inputTokens,
+            outputTokens,
+            cacheReadTokens,
+            cacheWriteTokens,
+          },
+          result,
+        );
+      }
+    } catch {
+      // Diagnostics must not affect inference.
+    }
+  }
 
   function unconfirmedCancel(
     active: BridgeRun | undefined,
@@ -373,25 +554,26 @@ export async function runCompletion(
     return new Error(message, { cause: new Error(reason) });
   }
 
-  function observeSummaries(active: BridgeRun): void {
+  async function observeSummaries(active: BridgeRun): Promise<boolean> {
     // onDelta does not receive summary updates. The run stream keeps the
     // idle limit alive during context summarization.
-    void (async () => {
-      try {
-        for await (const message of active.stream()) {
-          if (!accepting || signal.aborted) return;
-          if (message.type !== "summary") continue;
-          deadline.refresh();
-          try {
-            request.refreshIdle?.();
-          } catch {
-            // Caller idle refresh must not stop summary observation.
-          }
+    try {
+      for await (const message of active.stream()) {
+        if (!observingSummaries || signal.aborted) return false;
+        if (message.type !== "summary") continue;
+        sawSummary = true;
+        deadline.refresh();
+        try {
+          request.refreshIdle?.();
+        } catch {
+          // Caller idle refresh must not stop summary observation.
         }
-      } catch {
-        // Observation must not change the completion result.
       }
-    })();
+      return true;
+    } catch {
+      // Observation must not change the completion result.
+      return false;
+    }
   }
 
   async function textBeforeTools(): Promise<void> {
@@ -537,6 +719,28 @@ export async function runCompletion(
       );
     }
   }
+}
+
+function retainAgent(
+  agent: BridgeAgent,
+  workspace: string,
+  timeoutMs: number,
+  removal: WorkspaceRemovalHooks,
+): AgentOwner {
+  return {
+    agent,
+    workspace,
+    async dispose() {
+      try {
+        await bounded(
+          Promise.resolve().then(() => agent[Symbol.asyncDispose]()),
+          timeoutMs,
+        );
+      } finally {
+        await removePrivateWorkspace(workspace, removal);
+      }
+    },
+  };
 }
 
 const workspaceRemoval = {

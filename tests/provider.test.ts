@@ -1092,7 +1092,7 @@ describe("Pi provider stream", () => {
       outputTokens: 161,
       cacheReadTokens: 1792,
       cacheWriteTokens: 0,
-      totalTokens: 5721,
+      totalTokens: 7513,
     },
     {
       inputTokens: 10,

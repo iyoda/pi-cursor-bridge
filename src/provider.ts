@@ -48,9 +48,16 @@ import type {
   PromptBreakdown,
 } from "./bridge.js";
 
+import type { TextReuse } from "./text-reuse.js";
+
 export interface ProviderDependencies {
+  textReuse?: TextReuse;
   measurePayload?: boolean;
-  savings?: { trimToolResults?: boolean; compactToolDefinitions?: boolean };
+  savings?: {
+    trimToolResults?: boolean;
+    compactToolDefinitions?: boolean;
+    stablePrefix?: boolean;
+  };
   complete(request: CompletionRequest): Promise<CompletionResult>;
   listModels(apiKey: string, signal: AbortSignal): Promise<ModelListItem[]>;
   login(options: SdkLoginOptions): Promise<SdkLoginResult>;
@@ -310,6 +317,7 @@ export function createCursorSdkProvider(deps: ProviderDependencies) {
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
       },
     };
+    let lease: ReturnType<TextReuse["begin"]> | undefined;
     let openIndex: number | undefined;
     const endBlock = () => {
       if (openIndex === undefined) return;
@@ -408,8 +416,27 @@ export function createCursorSdkProvider(deps: ProviderDependencies) {
         const promptTools = deps.savings?.compactToolDefinitions
           ? tools.map(({ name }) => ({ name }))
           : tools;
-        const json = JSON.stringify({ ...replay, tools: promptTools });
-        const originalPrompt = `${json}\n${notes}`;
+        const leaseInput = {
+          sessionId: options?.sessionId,
+          replay,
+          context,
+          model,
+          identity: [apiKey, selection, notes],
+        };
+        lease = deps.textReuse?.begin(leaseInput);
+        const json =
+          lease?.delta === undefined
+            ? JSON.stringify(
+                deps.savings?.stablePrefix
+                  ? {
+                      instructions: replay.instructions,
+                      tools: promptTools,
+                      transcript: replay.transcript,
+                    }
+                  : { ...replay, tools: promptTools },
+              )
+            : undefined;
+        const originalPrompt = lease?.delta ?? `${json}\n${notes}`;
         let payload = { prompt: originalPrompt };
         const replacement = await untilAborted(
           Promise.resolve().then(() => {
@@ -429,10 +456,16 @@ export function createCursorSdkProvider(deps: ProviderDependencies) {
             throw new Error("onPayload must return { prompt: string }.");
           payload = { prompt: (replacement as { prompt: string }).prompt };
         }
+        const unchanged = payload.prompt === originalPrompt;
+        if (lease?.delta !== undefined && !unchanged) {
+          throw new Error(
+            "onPayload changed a Cursor text continuation; no request was sent.",
+          );
+        }
         let promptBreakdown: PromptBreakdown | null | undefined;
         if (deps.measurePayload) {
           promptBreakdown = null;
-          if (payload.prompt === originalPrompt) {
+          if (unchanged && json !== undefined) {
             try {
               promptBreakdown = measurePrompt(json, notes);
             } catch {
@@ -447,6 +480,7 @@ export function createCursorSdkProvider(deps: ProviderDependencies) {
           model: selection,
           prompt: payload.prompt,
           promptBreakdown,
+          textReuse: unchanged ? lease?.transport : undefined,
           tools,
           signal,
           timeoutMs,
@@ -483,21 +517,27 @@ export function createCursorSdkProvider(deps: ProviderDependencies) {
           delta("text", fullText.slice(streamed.length));
         endBlock();
         if (result.usage) {
-          const usage = result.usage;
+          const {
+            inputTokens,
+            outputTokens,
+            cacheReadTokens,
+            cacheWriteTokens,
+            reasoningTokens,
+          } = result.usage;
+          // Cursor's local input includes cache tokens; its total adds them again.
+          const input = Math.max(
+            0,
+            inputTokens - cacheReadTokens - cacheWriteTokens,
+          );
           output.usage = {
             ...output.usage,
-            // SDK input includes cached tokens; Pi keeps these buckets separate.
-            input: Math.max(
-              0,
-              usage.inputTokens -
-                usage.cacheReadTokens -
-                usage.cacheWriteTokens,
-            ),
-            output: usage.outputTokens,
-            cacheRead: usage.cacheReadTokens,
-            cacheWrite: usage.cacheWriteTokens,
-            totalTokens: usage.totalTokens,
-            reasoning: usage.reasoningTokens,
+            input,
+            output: outputTokens,
+            cacheRead: cacheReadTokens,
+            cacheWrite: cacheWriteTokens,
+            totalTokens:
+              input + outputTokens + cacheReadTokens + cacheWriteTokens,
+            reasoning: reasoningTokens,
           };
         }
         if (
@@ -536,6 +576,24 @@ export function createCursorSdkProvider(deps: ProviderDependencies) {
           });
         }
         output.stopReason = result.calls.length ? "toolUse" : "stop";
+        if (lease) {
+          const textParts = output.content.filter(
+            (part) => part.type === "text",
+          );
+          const retain =
+            output.stopReason === "stop" &&
+            textParts.map((part) => part.text).join("") === result.text;
+          const currentLease = lease;
+          lease = undefined;
+          const publish = await currentLease.finish(
+            retain
+              ? textParts.map(({ text }) => ({ type: "text", text }))
+              : undefined,
+          );
+          const cleanup = publish?.(signal);
+          if (cleanup) await cleanup;
+          signal.throwIfAborted();
+        }
         stream.push({
           type: "done",
           reason: output.stopReason,
@@ -543,6 +601,8 @@ export function createCursorSdkProvider(deps: ProviderDependencies) {
         });
       } catch (error) {
         acceptingDeltas = false;
+        await lease?.finish();
+        lease = undefined;
         output.stopReason = options?.signal?.aborted ? "aborted" : "error";
         const message = redact(error, apiKey);
         output.errorMessage =
@@ -556,6 +616,7 @@ export function createCursorSdkProvider(deps: ProviderDependencies) {
         });
       } finally {
         clearDeadline?.();
+        await lease?.finish();
         stream.end();
       }
     })();

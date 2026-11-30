@@ -30,7 +30,7 @@ To try a checkout without installing from npm, build it and load the extension e
 ```bash
 npm ci --ignore-scripts
 npm run build
-pi --no-extensions -e "$PWD/dist/index.js" --model cursor-sdk/auto
+pi --no-extensions -e "$PWD/dist/cursor-sdk-bridge/index.js" --model cursor-sdk/auto
 ```
 
 `--no-extensions` loads this extension without loading others.
@@ -116,7 +116,7 @@ The Cursor SDK may also write conversation transcripts under `$CURSOR_DATA_DIR/p
 - The extension stops at the first captured tool batch. Only requests captured before cancellation are returned; later requests are made on the next completion.
 - Thinking text is displayed, and an effort confirmed by the catalog can be selected through Pi's standard Thinking controls. Whether each choice works on a real account still requires live validation.
 - A numeric context parameter in `k` or `m` is reflected in Pi's context window. An unrecognized value uses a provisional budget of **64,000**. The model definition's maxTokens value of **8,192** is also a provisional Pi-side budget. Neither value guarantees the SDK model's real limit, and the extension does not cap SDK output. A request `maxTokens`, including one Pi attaches for summarization or compaction, is not sent to the SDK and does not reject the request. The SDK default is used, with no guaranteed output or billing cap.
-- Reported usage is reflected in Pi. Cached read and write tokens are separated from the SDK input total and mapped to Pi's uncached input and cache buckets. A displayed cost of 0 means the price is unset, not that usage is free. Cursor billing rules apply. Tool-capture turns are cancelled before the SDK records usage, so those turns report an estimate instead of measured usage. Input is the length of the prompt actually sent, divided by 4. Output is the assistant text plus the tool-argument JSON, divided by 4. Thinking is omitted because the next prompt does not include it. Pi treats that non-zero total as the context size and estimates only messages after it, so earlier thinking is left out of the compaction count. The figures shown for those turns are approximate. Japanese text is often more than one token per character, so dividing by 4 can undercount.
+- Reported usage is reflected in Pi. Cursor's local input includes cache reads and writes; the extension splits those into separate Pi buckets and recomputes the total without double-counting. A displayed cost of 0 means the price is unset, not that usage is free. For a cancelled tool capture, the extension uses usage from any completed model calls received before cleanup. This can be a partial count. If no such usage arrived, it estimates input from prompt characters and output from assistant text and tool arguments, divided by 4. The estimate excludes thinking, and it can undercount Japanese text. An estimated zero cache read is not a measured cache miss.
 - Immediately after compaction, Pi shows `?` for the native context percentage until it receives fresh usage. For `cursor-sdk`, the interactive status line shows a separate `Pi context ≈…%` based on the remaining Pi history in the meantime. It is not SDK usage or a billing estimate, and it does not affect automatic compaction.
 - `onPayload` can inspect and replace `{ prompt: string }`. The SDK does not expose the raw HTTP response, so `onResponse` is not called and no invented status or headers are returned.
 - Custom fetch/headers, temperature, and deferred execution are rejected as unsupported.
@@ -131,7 +131,17 @@ The Cursor SDK may also write conversation transcripts under `$CURSOR_DATA_DIR/p
 3. For long `cursor-sdk/auto` sessions, optionally merge `compaction.modelOverrides` from the same example. It raises the reserve to compact earlier and reduces the raw history retained after compaction. Pi normally uses the selected model to summarize, so earlier compaction can increase usage in shorter sessions. These are starting values, not a usage limit. The settings example was checked with Pi 1.5.2. Do not replace unrelated existing settings.
 4. To avoid repeating tool schemas in the replay, set `PI_CURSOR_SDK_COMPACT_TOOL_DEFINITIONS=1` at startup. The replay keeps names in the same order for alias lookup; SDK tool registration retains the full descriptions and schemas. This may affect tool selection and is off by default. Disable unneeded tools in Pi when a task does not require them.
 
-Use the metrics below to compare the two payload options independently. Fewer bytes do not guarantee lower billed usage or unchanged response quality.
+5. To try a more stable prompt prefix, set `PI_CURSOR_SDK_STABLE_PROMPT_PREFIX=1` at startup. It places the tool list after Pi's instructions and before the changing transcript. It does not change the JSON fields, the harness notes, or SDK tool registrations. This is off by default pending live comparison.
+
+Compare the options independently. Fewer bytes or a longer shared prefix at the bridge do not guarantee more cache hits, lower billed usage, or unchanged response quality.
+
+## Experimental: reuse a Cursor Agent for text-only turns
+
+Set `PI_CURSOR_SDK_REUSE_TEXT_AGENT=1` before launching Pi to try incremental sends. It is **off by default**. The bridge keeps at most one idle Agent per extension instance. A follow-up can send only the new user text when Pi's session, projected history, instructions, credential, and resolved model still match. Any active tool disables reuse, so Pi sessions with standard tools enabled remain on full replay. For a text-only test, launch Pi with `--no-tools --no-mcp`.
+
+Pi remains the source of truth. The replay is checked against both user turns and finalized assistant text, so regenerating an answer invalidates the old Agent even if the user messages are unchanged. Session changes, branching, compaction, model or Thinking changes, interruptions, and overlapping requests invalidate reuse. Overlapping requests use full replay and do not seed a new continuation while another request is pending. Lifecycle events release an Agent reserved for a send that has not started; the bridge still owns cleanup once the send has started. The bridge also discards the Agent after an observed SDK summary or a failed or ambiguous run. If a reused send may already have reached Cursor, the bridge does not automatically replay it. `onPayload` observes the actual delta; if it rewrites a delta, the bridge stops before sending and discards the Agent. The next request can use full replay. `PI_CURSOR_SDK_PAYLOAD_METRICS=1` reports the bytes handed to the SDK, with `promptBreakdown: null` for a delta.
+
+Fewer `send()` bytes do not guarantee fewer model input tokens or lower charges.
 
 ## Measure payload size
 
@@ -139,7 +149,13 @@ Start Pi with `PI_CURSOR_SDK_PAYLOAD_METRICS=1` to print a `cursor-sdk-send` JSO
 
 The event contains only UTF-8 byte sizes and the number of registered tools. `promptBreakdown` separates instructions, history other than tool results, tool results, tool definitions in the prompt, harness notes, and JSON framing. If `onPayload` changes the prompt, its total is measured but the breakdown is `null`. `sdkCustomToolsJsonBytes` measures the JSON representation of the registered tool definitions separately (callbacks are not included); it is not part of `promptBytes`.
 
-These metrics do not contain prompts, tool arguments, tool names, or API keys. They are not HTTP sizes, model tokens, or billed usage, and do not include SDK internals, cache behavior, or server-side retries. The plugin does not create a metrics file or send telemetry.
+Join `cursor-sdk-send` and `cursor-sdk-usage` by `attemptId`, a random ID generated locally for each SDK send. Both carry `sendMode`: `full-replay` (fresh Agent, including any `onPayload` override) or `delta` (continuation on a reused Agent).
+
+`cursor-sdk-usage` describes the bridge outcome: `finished`, `tool-capture` (confirmed cancellation for Pi tool handoff), `aborted`, `timeout` (bridge or Pi idle deadline), or `error`. `firstTextMs` measures from SDK dispatch to the first accepted non-empty SDK text delta, not model selection, hook delivery, thinking output, or time to a final-only answer. It is `null` if no such delta arrived. A failed or interrupted attempt may still have first-text timing.
+
+The usage `source` is `sdk-run` for completed run usage, `sdk-model-calls` for usage captured before tool cancellation (possibly partial), `estimate` for the tool-capture fallback, or `unreported` when usage is missing or the attempt failed. Unreported events omit token counters. In reported events, `inputTokens` includes cache reads and writes.
+
+Neither event contains prompts, tool arguments, tool names, or API keys. Payload sizes are not HTTP transfer sizes. Token counters are not billing records, and the plugin does not create a metrics file or send telemetry.
 
 ## Development
 

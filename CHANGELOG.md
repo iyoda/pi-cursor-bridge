@@ -2,6 +2,13 @@
 
 User-visible changes are recorded here. Headings match the `version` field in `package.json`.
 
+## [0.1.3]
+
+- Show the local extension as `cursor-sdk-bridge` instead of `dist` in Pi's startup list. The npm package name and provider ID are unchanged.
+- Add opt-in Cursor Agent reuse for compatible text-only follow-ups (`PI_CURSOR_SDK_REUSE_TEXT_AGENT=1`). Pi remains the source of truth, and tool-enabled requests still use full replay.
+- Add an opt-in stable prompt layout (`PI_CURSOR_SDK_STABLE_PROMPT_PREFIX=1`) that puts tool definitions before replay history. Neither experiment changes the default dispatch behavior or guarantees lower billed usage.
+- Pair payload and usage diagnostics by attempt, with send mode, first-text timing, and reported cache counters. For cancelled tool captures, use available SDK model-call usage before falling back to an estimate.
+
 ## [0.1.2]
 
 - Report Cursor runs that finish without non-blank answer text or a tool call as non-retryable errors. Thinking still streams normally, and an empty compaction summary is not saved.
