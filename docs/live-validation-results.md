@@ -19,7 +19,7 @@ This checks the diagnostic wiring on successful live sends, not a controlled per
 
 ## Built extension: opt-in text Agent reuse
 
-The built `dist/index.js` was loaded via real Pi `ModelRuntime` registration and a real Pi session, using Cursor SDK 1.4.2 and `cursor-sdk/auto`. Tools, retry, and auto-compaction were disabled. One Agent served two distinct Runs. Turn 1 acknowledged a synthetic marker without echoing it; turn 2 sent only the new question (no marker) and returned the exact marker. Both replies matched. Bridge send/usage diagnostics agreed with the SDK boundary, and the delta had no replay breakdown. The extension's shutdown handler was invoked and the Agent and request-owned workspace were cleaned up.
+The built extension (now emitted as `dist/cursor-sdk-bridge/index.js`) was loaded via real Pi `ModelRuntime` registration and a real Pi session, using Cursor SDK 1.4.2 and `cursor-sdk/auto`. Tools, retry, and auto-compaction were disabled. One Agent served two distinct Runs. Turn 1 acknowledged a synthetic marker without echoing it; turn 2 sent only the new question (no marker) and returned the exact marker. Both replies matched. Bridge send/usage diagnostics agreed with the SDK boundary, and the delta had no replay breakdown. The extension's shutdown handler was invoked and the Agent and request-owned workspace were cleaned up.
 
 | Turn | `send()` bytes | SDK input | Cache reads | Cache writes | First text (ms) |
 | ---: | -------------: | --------: | ----------: | -----------: | --------------: |

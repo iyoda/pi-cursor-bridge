@@ -524,7 +524,7 @@ export function createCursorSdkProvider(deps: ProviderDependencies) {
             cacheWriteTokens,
             reasoningTokens,
           } = result.usage;
-          // Cursor's local input includes cache tokens; its total adds them again.
+          // Cursor's local input includes cache tokens; its total is input plus output.
           const input = Math.max(
             0,
             inputTokens - cacheReadTokens - cacheWriteTokens,
