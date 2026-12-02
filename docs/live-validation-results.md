@@ -1,5 +1,50 @@
 # Live validation results
 
+## Tool replay: explicit handoff-note comparison
+
+The built extension and Cursor SDK 1.4.2 ran one tool round trip per arm on `cursor-sdk/auto` (four SDK sends total). Only the candidate's result-bearing send appended an already-executed handoff note. Both arms used the same no-I/O tool schema, a fresh synthetic return value absent from the initial prompt, and disabled retry, compaction, and Agent reuse. At the SDK send boundary, both follow-ups contained the intact successful result paired with the original call ID and name.
+
+Both arms requested and executed the tool once, reproduced their respective return value exactly, and stopped normally. No repeat was requested. All request-owned workspaces were removed. The first baseline send read no cached tokens; the first candidate send read 3,492. Since the earlier repeat did not reproduce under this fixture even without the note, the comparison does not establish whether the note prevents repeats or improves latency. The production prompt is unchanged.
+
+## Built extension: correlation diagnostics
+
+Two live text-only turns on `cursor-sdk/auto` used one Agent and distinct Runs. Both replies matched the synthetic fixture, and the second send omitted the original marker and returned it exactly. Each `cursor-sdk-send` event joined exactly once to a `cursor-sdk-usage` event by `attemptId`. Send mode, byte counts, first-text timing (to the recorded millisecond), and token counts agreed with independent measurements at the SDK boundary. Both outcomes were `finished` with source `sdk-run`. No tools ran, and shutdown-handler cleanup disposed the Agent and left no request-owned temporary workspace.
+
+| Mode          | `send()` bytes | SDK input | SDK output | Cache reads | Cache writes | First text (ms) |
+| ------------- | -------------: | --------: | ---------: | ----------: | -----------: | --------------: |
+| `full-replay` |            807 |     2,403 |        369 |           0 |        2,399 |           6,403 |
+| `delta`       |            104 |     2,861 |        211 |       2,399 |          458 |           4,078 |
+
+This checks the diagnostic wiring on successful live sends, not a controlled performance comparison, billed cost, or live failure classification.
+
+## Built extension: opt-in text Agent reuse
+
+The built extension (now emitted as `dist/cursor-sdk-bridge/index.js`) was loaded via real Pi `ModelRuntime` registration and a real Pi session, using Cursor SDK 1.4.2 and `cursor-sdk/auto`. Tools, retry, and auto-compaction were disabled. One Agent served two distinct Runs. Turn 1 acknowledged a synthetic marker without echoing it; turn 2 sent only the new question (no marker) and returned the exact marker. Both replies matched. Bridge send/usage diagnostics agreed with the SDK boundary, and the delta had no replay breakdown. The extension's shutdown handler was invoked and the Agent and request-owned workspace were cleaned up.
+
+| Turn | `send()` bytes | SDK input | Cache reads | Cache writes | First text (ms) |
+| ---: | -------------: | --------: | ----------: | -----------: | --------------: |
+|    1 |            803 |     2,362 |           0 |        2,358 |          12,044 |
+|    2 |            104 |     2,795 |       2,358 |          433 |           8,359 |
+
+This verifies continuity in the built opt-in provider path, not a live CLI shutdown, a latency comparison, or billed cost. It does not exercise tool turns or live fork/compaction.
+
+## 2026-11-27 (JST): Prompt layout comparison
+
+- Node 26.13.1, Pi 1.5.2, Cursor SDK 1.4.2, `cursor-sdk/auto`, Thinking off. A dedicated account with a billing limit was used. Retry and compaction were disabled. Each arm had a fresh Pi session and private SDK workspace; SDK Agents were still created per send.
+- In a preliminary baseline tool round trip, two cancelled captures each reported 3,492 cache reads via model-call usage events. The second capture was an unexpected repeated tool request after the result was replayed. The guard blocked execution and stopped the comparison; the candidate was not run in that round.
+- In the follow-up, each arm sent the same three synthetic text tasks, with distinct equal-length markers and identical registered tool definitions. The candidate ran first. All six responses matched and no tools executed. Each send reported run usage. Each arm had cache reads on its first send, so neither is a verified cold-cache test.
+
+| Metric                                      | Current layout |  Stable prefix |
+| ------------------------------------------- | -------------: | -------------: |
+| Shared prefix across adjacent sends (bytes) |         41,905 |         42,215 |
+| SDK input tokens                            |         37,163 |         37,163 |
+| Cache reads                                 |         10,476 |         10,476 |
+| Cache writes                                |         26,675 |         26,675 |
+| Uncached input tokens                       |             12 |             12 |
+| First text, turns 1 / 2 / 3 (seconds)       | 7.57/6.49/4.34 | 7.64/5.33/5.98 |
+
+The longer bridge-level prefix did not increase server cache reads in this fixture. Latencies varied by turn, and the sample does not establish a speed difference. Billing was not measured. Keep the layout opt-in; the result does not evaluate workloads with larger tool schemas or successful tool round trips.
+
 ## 2026-11-13: Single tool round trip
 
 - Environment: Node.js 26.13.0 / Pi 1.5.2 / Cursor SDK 1.3.1

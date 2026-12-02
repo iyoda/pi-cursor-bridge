@@ -1120,6 +1120,7 @@ describe("Pi provider stream", () => {
     expect(actual.input).toBe(
       usage.inputTokens - usage.cacheReadTokens - usage.cacheWriteTokens,
     );
+    expect(actual.totalTokens).toBe(usage.totalTokens);
     expect(
       actual.input + actual.output + actual.cacheRead + actual.cacheWrite,
     ).toBe(actual.totalTokens);

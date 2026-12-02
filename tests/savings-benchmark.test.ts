@@ -52,6 +52,7 @@ const content = (turn: number) => [
 
 const modes = {
   baseline: {},
+  stablePrefix: { stablePrefix: true },
   oldResultsCap: { trimToolResults: true },
   compactSchema: { compactToolDefinitions: true },
 } satisfies Record<string, ProviderDependencies["savings"]>;
@@ -75,6 +76,8 @@ async function measure(mode: Mode) {
   const observed: SendMetrics[] = [];
   const preservation: boolean[] = [];
   const toolDefinitionsMatch: boolean[] = [];
+  let previous: Buffer | undefined;
+  let commonPrefixBytes = 0;
   const expectedReplayTools =
     mode === "compactSchema"
       ? tools.map(({ name }) => ({ name }))
@@ -127,6 +130,15 @@ async function measure(mode: Mode) {
               async send(prompt, opts) {
                 const turn = Math.floor(observed.length / 2);
                 const followUp = observed.length % 2 === 1;
+                const bytes = Buffer.from(prompt);
+                if (previous) {
+                  let shared = 0;
+                  const length = Math.min(previous.length, bytes.length);
+                  while (shared < length && previous[shared] === bytes[shared])
+                    shared++;
+                  commonPrefixBytes += shared;
+                }
+                previous = bytes;
                 const newline = prompt.indexOf("\n");
                 const json = prompt.slice(0, newline);
                 const replay = JSON.parse(json) as Replay;
@@ -300,26 +312,36 @@ async function measure(mode: Mode) {
     totals.promptToolsBytes += event.promptBreakdown!.promptToolsBytes;
     totals.sdkCustomToolsJsonBytes += event.sdkCustomToolsJsonBytes;
   }
-  return totals;
+  return { ...totals, commonPrefixBytes };
 }
 
 it("benchmarks independent replay savings at the offline SDK send boundary", async () => {
   const baseline = await measure("baseline");
+  const stablePrefix = await measure("stablePrefix");
   const oldResultsCap = await measure("oldResultsCap");
   const compactSchema = await measure("compactSchema");
   const saved = (variant: typeof baseline) =>
     baseline.promptBytes - variant.promptBytes;
+  expect(stablePrefix.commonPrefixBytes).toBeGreaterThan(
+    baseline.commonPrefixBytes,
+  );
+  expect(stablePrefix).toEqual({
+    ...baseline,
+    commonPrefixBytes: stablePrefix.commonPrefixBytes,
+  });
   expect(saved(oldResultsCap)).toBeGreaterThan(0);
   expect(saved(compactSchema)).toBeGreaterThan(0);
   expect(oldResultsCap).toEqual({
     ...baseline,
     promptBytes: baseline.promptBytes - saved(oldResultsCap),
     toolResultsBytes: baseline.toolResultsBytes - saved(oldResultsCap),
+    commonPrefixBytes: oldResultsCap.commonPrefixBytes,
   });
   expect(compactSchema).toEqual({
     ...baseline,
     promptBytes: baseline.promptBytes - saved(compactSchema),
     promptToolsBytes: baseline.promptToolsBytes - saved(compactSchema),
+    commonPrefixBytes: compactSchema.commonPrefixBytes,
   });
   if (process.env.P2_SAVINGS_REPORT === "1") {
     const report = (variant: typeof baseline) => ({
@@ -330,7 +352,7 @@ it("benchmarks independent replay savings at the offline SDK send boundary", asy
       ),
     });
     console.info(
-      `P2_SAVINGS ${JSON.stringify({ baseline: report(baseline), oldResultsCap: report(oldResultsCap), compactSchema: report(compactSchema) })}`,
+      `P2_SAVINGS ${JSON.stringify({ baseline: report(baseline), stablePrefix: report(stablePrefix), oldResultsCap: report(oldResultsCap), compactSchema: report(compactSchema) })}`,
     );
   }
 });

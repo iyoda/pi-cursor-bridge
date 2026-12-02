@@ -32,8 +32,8 @@ const expected = [
   "README.md",
   "SECURITY.md",
   "THIRD_PARTY_NOTICES.md",
-  "dist/index.d.ts",
-  "dist/index.js",
+  "dist/cursor-sdk-bridge/index.d.ts",
+  "dist/cursor-sdk-bridge/index.js",
   "docs/live-validation-results.md",
   "docs/live-validation.md",
   "docs/p2-offline-savings.md",
@@ -82,20 +82,24 @@ if (!dependencies["@cursor/sdk"]) {
   process.exit(1);
 }
 
-const bundle = execFileSync("tar", ["-xOf", archive, "package/dist/index.js"], {
-  encoding: "utf8",
-});
+const bundle = execFileSync(
+  "tar",
+  ["-xOf", archive, "package/dist/cursor-sdk-bridge/index.js"],
+  { encoding: "utf8" },
+);
 if (
   !bundle.includes('from "@cursor/sdk"') &&
   !bundle.includes("from '@cursor/sdk'")
 ) {
   console.error(
-    "dist/index.js does not import @cursor/sdk as an external module.",
+    "dist/cursor-sdk-bridge/index.js does not import @cursor/sdk as an external module.",
   );
   process.exit(1);
 }
 if (bundle.includes("node_modules/@cursor/sdk") || bundle.length > 200_000) {
-  console.error("dist/index.js looks like it vendors @cursor/sdk.");
+  console.error(
+    "dist/cursor-sdk-bridge/index.js looks like it vendors @cursor/sdk.",
+  );
   process.exit(1);
 }
 

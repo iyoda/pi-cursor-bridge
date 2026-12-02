@@ -8,6 +8,7 @@ import {
 import { runCompletion } from "./bridge.js";
 import { CatalogRefreshError, CURSOR_SDK_PROVIDER } from "./catalog.js";
 import { createCursorSdkRegistration } from "./provider.js";
+import { createTextReuse } from "./text-reuse.js";
 
 function registerContextEstimate(pi: ExtensionAPI): void {
   const key = "cursor-sdk-context";
@@ -42,29 +43,48 @@ function registerContextEstimate(pi: ExtensionAPI): void {
 
 export default function cursorSdkExtension(pi: ExtensionAPI): void {
   registerContextEstimate(pi);
+  const textReuse =
+    process.env.PI_CURSOR_SDK_REUSE_TEXT_AGENT === "1"
+      ? createTextReuse()
+      : undefined;
+  if (textReuse) {
+    pi.on("session_start", textReuse.clear);
+    pi.on("session_shutdown", textReuse.clear);
+    pi.on("session_before_switch", textReuse.clear);
+    pi.on("session_before_fork", textReuse.clear);
+    pi.on("session_before_tree", textReuse.clear);
+    pi.on("session_before_compact", textReuse.clear);
+    pi.on("session_tree", textReuse.clear);
+    pi.on("session_compact", textReuse.clear);
+    pi.on("model_select", textReuse.clear);
+    pi.on("thinking_level_select", textReuse.clear);
+  }
   const measurePayload = process.env.PI_CURSOR_SDK_PAYLOAD_METRICS === "1";
+  const writeMetrics = (event: string, metrics: object) =>
+    writeSync(2, `${JSON.stringify({ event, ...metrics })}\n`);
   let omittedModels = 0;
   let omittedDetails: readonly string[] = [];
   pi.registerProvider(
     CURSOR_SDK_PROVIDER,
     createCursorSdkRegistration({
       measurePayload,
+      textReuse,
       savings: {
         trimToolResults: process.env.PI_CURSOR_SDK_TRIM_TOOL_RESULTS === "1",
         compactToolDefinitions:
           process.env.PI_CURSOR_SDK_COMPACT_TOOL_DEFINITIONS === "1",
+        stablePrefix: process.env.PI_CURSOR_SDK_STABLE_PROMPT_PREFIX === "1",
       },
       complete: (request) =>
         runCompletion(request, {
           createAgent: (options) => Agent.create(options),
           noteSend: measurePayload
-            ? (metrics) => {
-                // Keep write errors synchronous so the bridge can drop failed diagnostics.
-                writeSync(
-                  2,
-                  `${JSON.stringify({ event: "cursor-sdk-send", ...metrics })}\n`,
-                );
-              }
+            ? (metrics, attempt) =>
+                writeMetrics("cursor-sdk-send", { ...metrics, ...attempt })
+            : undefined,
+          noteUsage: measurePayload
+            ? (metrics, result) =>
+                writeMetrics("cursor-sdk-usage", { ...metrics, ...result })
             : undefined,
         }),
       listModels: async (apiKey, signal) => {

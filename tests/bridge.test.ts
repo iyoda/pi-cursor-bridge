@@ -91,6 +91,7 @@ describe("official SDK completion", () => {
   it("records one metadata-only event per send attempt, including a failed send", async () => {
     const h = harness();
     const noteSend = vi.fn();
+    const noteUsage = vi.fn();
     const prompt = "秘密-looking-prompt";
     const tools = [
       {
@@ -103,7 +104,7 @@ describe("official SDK completion", () => {
     await expect(
       runCompletion(
         { ...request, prompt, tools, promptBreakdown: null },
-        { ...h, noteSend },
+        { ...h, noteSend, noteUsage },
       ),
     ).rejects.toThrow("private-error");
     await runCompletion(
@@ -111,17 +112,83 @@ describe("official SDK completion", () => {
       { ...h, noteSend },
     );
     expect(noteSend).toHaveBeenCalledTimes(2);
-    expect(noteSend).toHaveBeenLastCalledWith({
-      promptBytes: Buffer.byteLength(prompt),
-      promptBreakdown: null,
-      sdkCustomToolsJsonBytes: Buffer.byteLength(
-        JSON.stringify(h.options.local?.customTools),
-      ),
-      toolCount: 1,
-    });
+    expect(noteUsage).toHaveBeenCalledExactlyOnceWith(
+      { source: "unreported" },
+      { ...noteSend.mock.calls[0]![1], status: "error", firstTextMs: null },
+    );
+    expect(JSON.stringify(noteUsage.mock.calls)).not.toMatch(
+      /private|秘密|test-key/,
+    );
+    expect(noteSend).toHaveBeenLastCalledWith(
+      {
+        promptBytes: Buffer.byteLength(prompt),
+        promptBreakdown: null,
+        sdkCustomToolsJsonBytes: Buffer.byteLength(
+          JSON.stringify(h.options.local?.customTools),
+        ),
+        toolCount: 1,
+      },
+      { attemptId: expect.any(String), sendMode: "full-replay" },
+    );
     expect(JSON.stringify(noteSend.mock.calls)).not.toMatch(
       /private|秘密|test-key/,
     );
+  });
+  it("correlates overlapping attempts and times only the first nonempty SDK text delta", async () => {
+    const slow = harness();
+    const fast = harness();
+    const noteSend = vi.fn();
+    const noteUsage = vi.fn();
+    let entered!: () => void;
+    const started = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let time = 100;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => time);
+    slow.send.mockImplementation(async (_prompt, opts) => {
+      try {
+        time = 110;
+        await opts?.onDelta?.({
+          update: { type: "thinking-delta", text: "not visible text" },
+        });
+        await opts?.onDelta?.({ update: { type: "text-delta", text: "" } });
+        entered();
+        await blocked;
+        time = 175;
+        await opts?.onDelta?.({
+          update: { type: "text-delta", text: "first" },
+        });
+        time = 200;
+        await opts?.onDelta?.({
+          update: { type: "text-delta", text: "later" },
+        });
+        return slow.run;
+      } finally {
+        entered();
+      }
+    });
+    const pending = runCompletion(request, { ...slow, noteSend, noteUsage });
+    try {
+      await started;
+      await runCompletion(request, { ...fast, noteSend, noteUsage });
+      release();
+      await pending;
+      const first = noteSend.mock.calls[0]![1];
+      const second = noteSend.mock.calls[1]![1];
+      expect(first.attemptId).not.toBe(second.attemptId);
+      expect(noteUsage.mock.calls.map(([, meta]) => meta)).toEqual([
+        { ...second, status: "finished", firstTextMs: 0 },
+        { ...first, status: "finished", firstTextMs: 75 },
+      ]);
+    } finally {
+      release();
+      clock.mockRestore();
+      await pending;
+    }
   });
   it("returns on abort during acquisition and disposes an agent that arrives late", async () => {
     const h = harness();
@@ -168,11 +235,19 @@ describe("official SDK completion", () => {
       });
     });
     const controller = new AbortController();
-    const pending = runCompletion({ ...request, signal: controller.signal }, h);
+    const noteUsage = vi.fn();
+    const pending = runCompletion(
+      { ...request, signal: controller.signal },
+      { ...h, noteUsage },
+    );
     const rejected = expect(pending).rejects.toThrow(/abort/);
     await started;
     controller.abort(new Error("user aborted"));
     await rejected;
+    expect(noteUsage).toHaveBeenCalledExactlyOnceWith(
+      { source: "unreported" },
+      expect.objectContaining({ status: "aborted", firstTextMs: null }),
+    );
     // The known owner must be closed even while send() is still unresolved.
     expect(h.dispose).toHaveBeenCalledTimes(1);
     release(h.run);
@@ -202,10 +277,18 @@ describe("official SDK completion", () => {
         }),
     );
     vi.mocked(h.run.cancel).mockRejectedValue(new Error("cancel failed"));
-    const pending = runCompletion({ ...request, timeoutMs: 50 }, h);
+    const noteUsage = vi.fn();
+    const pending = runCompletion(
+      { ...request, timeoutMs: 50 },
+      { ...h, noteUsage },
+    );
     const observed = pending.catch((error: unknown) => error);
     await started;
     const error = (await observed) as Error;
+    expect(noteUsage).toHaveBeenCalledExactlyOnceWith(
+      { source: "unreported" },
+      expect.objectContaining({ status: "timeout", firstTextMs: null }),
+    );
     expect(h.run.cancel).not.toHaveBeenCalled();
     release(h.run);
     await vi.waitFor(() => expect(h.run.cancel).toHaveBeenCalledOnce());
@@ -793,57 +876,88 @@ describe("official SDK completion", () => {
     expect(h.run.cancel).toHaveBeenCalledOnce();
   });
 
-  it("estimates cancelled tool-capture usage without counting thinking", async () => {
-    const h = harness();
-    const prompt = "x".repeat(10);
-    const visible = "abcd";
-    const args = { path: "ab" };
-    h.send.mockImplementation(async (_message, opts) => {
-      await opts?.onDelta?.({
-        update: { type: "thinking-delta", text: "z".repeat(400) },
+  it.each([false, true])(
+    "distinguishes estimated and SDK-reported usage for a cancelled capture (delta: %s)",
+    async (hasUsage) => {
+      const h = harness();
+      const prompt = "x".repeat(10);
+      const visible = "abcd";
+      const args = { path: "ab" };
+      h.send.mockImplementation(async (_message, opts) => {
+        await opts?.onDelta?.({
+          update: { type: "thinking-delta", text: "z".repeat(400) },
+        });
+        await opts?.onDelta?.({
+          update: { type: "text-delta", text: visible },
+        });
+        void Promise.resolve(
+          h.options.local!.customTools!.pi_tool_0!.execute(args, {
+            toolCallId: "sdk-call",
+          }),
+        ).catch(() => {});
+        await opts?.onDelta?.({ update: toolCallStarted("sdk-call") });
+        if (hasUsage) {
+          const update = {
+            type: "model-call-completed" as const,
+            modelCallId: "call-a",
+            usage,
+          };
+          await opts?.onDelta?.({ update });
+          await opts?.onDelta?.({ update });
+        }
+        return h.run;
       });
-      await opts?.onDelta?.({
-        update: { type: "text-delta", text: visible },
+      vi.mocked(h.run.wait).mockImplementation(() => new Promise(() => {}));
+      const noteUsage = vi.fn();
+      const result = await runCompletion(
+        {
+          ...request,
+          prompt,
+          tools: [
+            {
+              name: "read",
+              description: "Read file",
+              parameters: { type: "object" },
+            },
+          ],
+        },
+        { ...h, noteUsage },
+      );
+      // 10 prompt chars -> 3. Text 4 + {"path":"ab"} 13 = 17 chars -> 5.
+      // The 400-character thinking delta is not part of the next prompt.
+      const expected = hasUsage
+        ? {
+            inputTokens: 10,
+            outputTokens: 4,
+            cacheReadTokens: 2,
+            cacheWriteTokens: 0,
+          }
+        : {
+            inputTokens: 3,
+            outputTokens: 5,
+            cacheReadTokens: 0,
+            cacheWriteTokens: 0,
+          };
+      expect(result).toMatchObject({
+        text: visible,
+        calls: [{ id: "sdk-call", name: "read", arguments: args }],
+        usage: { ...expected, totalTokens: hasUsage ? 14 : 8 },
       });
-      void Promise.resolve(
-        h.options.local!.customTools!.pi_tool_0!.execute(args, {
-          toolCallId: "sdk-call",
-        }),
-      ).catch(() => {});
-      await opts?.onDelta?.({ update: toolCallStarted("sdk-call") });
-      return h.run;
-    });
-    vi.mocked(h.run.wait).mockImplementation(() => new Promise(() => {}));
-    const result = await runCompletion(
-      {
-        ...request,
-        prompt,
-        tools: [
-          {
-            name: "read",
-            description: "Read file",
-            parameters: { type: "object" },
-          },
-        ],
-      },
-      h,
-    );
-    // 10 prompt chars -> 3. Text 4 + {"path":"ab"} 13 = 17 chars -> 5.
-    // The 400-character thinking delta is not part of the next prompt.
-    expect(result).toMatchObject({
-      text: visible,
-      calls: [{ id: "sdk-call", name: "read", arguments: args }],
-      usage: {
-        inputTokens: 3,
-        outputTokens: 5,
-        cacheReadTokens: 0,
-        cacheWriteTokens: 0,
-        totalTokens: 8,
-      },
-    });
-    expect(result.usage).not.toBe(usage);
-    expect(h.run.cancel).toHaveBeenCalledOnce();
-  });
+      expect(noteUsage).toHaveBeenCalledExactlyOnceWith(
+        {
+          source: hasUsage ? "sdk-model-calls" : "estimate",
+          ...expected,
+        },
+        {
+          attemptId: expect.any(String),
+          sendMode: "full-replay",
+          status: "tool-capture",
+          firstTextMs: expect.any(Number),
+        },
+      );
+      expect(h.run.cancel).toHaveBeenCalledOnce();
+    },
+  );
 
   it("includes a preamble delta still in flight at tool capture", async () => {
     const h = harness();
@@ -1304,6 +1418,14 @@ describe("official SDK completion", () => {
   it("streams text, closes the isolated agent and removes its workspace", async () => {
     const h = harness();
     const deltas: string[] = [];
+    const noteUsage = vi.fn();
+    h.send.mockImplementation(async (_prompt, opts) => {
+      await opts?.onDelta?.({ update: { type: "text-delta", text: "hello" } });
+      await opts?.onDelta?.({
+        update: { type: "model-call-completed", modelCallId: "call-a", usage },
+      });
+      return h.run;
+    });
     const result = await runCompletion(
       {
         ...request,
@@ -1311,9 +1433,24 @@ describe("official SDK completion", () => {
           if (update.type === "text-delta") deltas.push(update.text);
         },
       },
-      h,
+      { ...h, noteUsage },
     );
     expect(result).toEqual({ calls: [], text: "hello", usage });
+    expect(noteUsage).toHaveBeenCalledExactlyOnceWith(
+      {
+        source: "sdk-run",
+        inputTokens: 10,
+        outputTokens: 4,
+        cacheReadTokens: 2,
+        cacheWriteTokens: 0,
+      },
+      {
+        attemptId: expect.any(String),
+        sendMode: "full-replay",
+        status: "finished",
+        firstTextMs: expect.any(Number),
+      },
+    );
     expect(deltas).toEqual(["hello"]);
     expect(h.options.tools).toEqual([]);
     expect(h.options.local?.settingSources).toEqual([]);

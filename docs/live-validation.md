@@ -28,7 +28,7 @@ printf '%s\n' '{"retry":{"enabled":false}}' > "$PI_CODING_AGENT_DIR/settings.jso
 cd "$smoke_root/work" || exit 1
 pi --no-extensions --no-builtin-tools --no-mcp --no-skills \
   --no-prompt-templates --no-themes --no-context-files \
-  -e "$BRIDGE_DIR/dist/index.js" --model cursor-sdk/auto
+  -e "$BRIDGE_DIR/dist/cursor-sdk-bridge/index.js" --model cursor-sdk/auto
 ```
 
 Use `/cursor-sdk-refresh` and `/model` to select the model explicitly.
@@ -52,7 +52,7 @@ It does not expose file operations, a shell, HTTP, or subagents.
 ```bash
 pi --no-extensions --no-builtin-tools --no-mcp --no-skills \
   --no-prompt-templates --no-themes --no-context-files \
-  -e "$BRIDGE_DIR/dist/index.js" -e "$BRIDGE_DIR/examples/smoke-tools.ts" \
+  -e "$BRIDGE_DIR/dist/cursor-sdk-bridge/index.js" -e "$BRIDGE_DIR/examples/smoke-tools.ts" \
   --model cursor-sdk/auto
 ```
 
@@ -91,6 +91,20 @@ Use separate builds pinned to the baseline and candidate SDK releases, with the 
 For an explicitly approved comparison, allow up to four bridge sends per build: one tool-free response, one request interrupted after the first delta, and up to two sends for the fixed `smoke_echo` round trip. Do not retry failures. Keep tools disabled except for that round trip. Stop on unexpected tool activity, an ambiguous cancellation, or an exhausted send allowance. This allowance limits planned bridge sends, not SDK-internal traffic or charges.
 
 Record SDK import and package discovery separately from authenticated inference. For each live attempt, record completion status, time to first text (or unavailable), whether cancellation was acknowledged, tool execution count, and any SDK-reported usage. Mark missing usage rather than substituting estimates, and do not infer billed cost from these counters. Keep the existing pin if either build fails the comparison or if the comparison has not been run.
+
+## Comparing prompt layouts
+
+After separate approval for live inference, use the same build, explicit `cursor-sdk/auto` and Thinking setting, synthetic inputs, and one fixed tool as above. Use fresh private directories for each arm and keep retry, auto-compaction, clipping, and compact tool definitions off. Enable `PI_CURSOR_SDK_PAYLOAD_METRICS=1` for both arms and set `PI_CURSOR_SDK_STABLE_PROMPT_PREFIX=1` only for the candidate. Use different fixed synthetic markers per arm to reduce cross-arm cache reuse; keep each marker and the rest of the input stable within its arm. Do not assume this guarantees a cold cache on Cursor's side.
+
+Per arm, start with one text reply and one fixed tool round trip (up to three bridge sends). Record whether the reply and tool behavior match. Join `cursor-sdk-send` and `cursor-sdk-usage` by `attemptId` and record `sendMode`, `status`, `firstTextMs` (or unavailable), usage source, and counters. Compute uncached input as `inputTokens - cacheReadTokens - cacheWriteTokens` only for reported usage; do not treat estimated or unreported usage as a miss. Report charges separately if they are available. Stop on the conditions above, and keep the layout opt-in unless live results justify changing the default.
+
+## Diagnosing a repeated tool request after replay
+
+First inspect the SDK-side prompt from the affected send, not just the Pi session. Confirm that the assistant call and successful `toolResult` have the same name and call ID, and that the result text is intact. Compare the next SDK tool request with the original call in memory without publishing names, arguments, payloads, or IDs from real user sessions. A paired result in user-level JSON is not a native SDK tool response.
+
+Before changing the default prompt or the tool handoff, compare the existing behavior against one change: append an explicit handoff note after the existing harness notes **only** on the send carrying the synthetic tool's result. Say that Pi has already executed the call, the trailing result should be used to answer the latest user request, and another action may still be requested if the task requires it. Do not forbid identical tool calls in production; they may be intentional.
+
+Use one in-memory, no-I/O tool returning a synthetic value that does not appear in the first prompt. Keep the same SDK/model, tool schema, prompts, and cancel-and-replay lifecycle in both arms. Disable retry, compaction, and text Agent reuse. With separate live approval, allow at most two sends per arm (four total), stop an arm if the tool is requested again, never execute it a second time, and do not allow a third send. Record SDK requests and actual Pi executions separately, check exact result recall, and distinguish a repeated request from a different error or missing result. A single pair is a diagnostic, not proof of a lasting model behavior change. The offline rehearsal should also inject a second callback to prove that it cannot execute the tool or trigger another SDK send.
 
 ## Recording template
 

@@ -111,6 +111,115 @@ describe("cursor-sdk extension wiring", () => {
     expect(refreshed.map((item) => item.id)).toEqual(["from-index", "auto"]);
   });
 
+  it.each([undefined, "1"])(
+    "reuses only an opted-in text successor (flag %s)",
+    async (flag) => {
+      vi.stubEnv("PI_CURSOR_SDK_REUSE_TEXT_AGENT", flag);
+      vi.stubEnv("PI_CURSOR_SDK_PAYLOAD_METRICS", "1");
+      const sends = vi.fn();
+      const dispose = vi.fn();
+      const create = vi.spyOn(Agent, "create").mockImplementation(
+        async () =>
+          ({
+            async send(prompt: string) {
+              sends(prompt);
+              return {
+                status: "finished",
+                wait: async () => ({ status: "finished", result: "OK" }),
+                stream: async function* () {},
+                cancel: async () => {},
+              };
+            },
+            [Symbol.asyncDispose]: dispose,
+          }) as unknown as SDKAgent,
+      );
+      const on = vi.fn();
+      const registerProvider = vi.fn<ExtensionAPI["registerProvider"]>();
+      extension({
+        registerProvider,
+        on,
+        registerCommand: vi.fn(),
+      } as unknown as ExtensionAPI);
+      const config = registerProvider.mock.calls[0]![1] as ProviderConfig;
+      const first = {
+        role: "user" as const,
+        content: "original fixture",
+        timestamp: 1,
+      };
+      const next = {
+        role: "user" as const,
+        content: "follow-up",
+        timestamp: 2,
+      };
+      const onPayload = vi.fn();
+      const options = {
+        apiKey: "fixture-key",
+        sessionId: "test-session",
+        onPayload,
+      };
+      const answer = await config.streamSimple!(
+        model,
+        normalizeContext({ messages: [first] }),
+        options,
+      ).result();
+      const result = await config.streamSimple!(
+        model,
+        normalizeContext({ messages: [first, answer, next] }),
+        options,
+      ).result();
+      expect(result.stopReason).toBe("stop");
+      expect(sends).toHaveBeenCalledTimes(2);
+      const diagnostics = vi
+        .mocked(writeSync)
+        .mock.calls.map(([, line]) => JSON.parse(String(line)));
+      const sent = diagnostics.filter(
+        (event) => event.event === "cursor-sdk-send",
+      );
+      const recorded = diagnostics.filter(
+        (event) => event.event === "cursor-sdk-usage",
+      );
+      expect(sent.map((event) => event.sendMode)).toEqual([
+        "full-replay",
+        flag ? "delta" : "full-replay",
+      ]);
+      expect(sent[0].attemptId).toEqual(expect.any(String));
+      expect(sent[1].attemptId).not.toBe(sent[0].attemptId);
+      expect(recorded.map((event) => event.attemptId)).toEqual(
+        sent.map((event) => event.attemptId),
+      );
+      expect(recorded[1]).toMatchObject({
+        status: "finished",
+        firstTextMs: null,
+        sendMode: sent[1].sendMode,
+      });
+      expect(JSON.stringify(diagnostics)).not.toMatch(
+        /fixture-key|test-session|original fixture|follow-up/,
+      );
+      if (flag) {
+        expect(create).toHaveBeenCalledTimes(1);
+        expect(sends).toHaveBeenLastCalledWith("follow-up");
+        expect(onPayload).toHaveBeenLastCalledWith(
+          { prompt: "follow-up" },
+          model,
+        );
+        expect(
+          vi
+            .mocked(writeSync)
+            .mock.calls.map(([, line]) => JSON.parse(String(line)))
+            .filter((event) => event.event === "cursor-sdk-send")
+            .at(-1),
+        ).toMatchObject({ promptBytes: 9, promptBreakdown: null });
+        expect(dispose).not.toHaveBeenCalled();
+        await on.mock.calls.find(([name]) => name === "session_shutdown")![1]();
+        expect(dispose).toHaveBeenCalledOnce();
+      } else {
+        expect(create).toHaveBeenCalledTimes(2);
+        expect(sends.mock.lastCall![0]).toContain("original fixture");
+        expect(dispose).toHaveBeenCalledTimes(2);
+      }
+    },
+  );
+
   it.each(["off", "other", "on", "write-error"])(
     "creates the SDK agent and handles payload metrics mode %s",
     async (mode) => {
@@ -154,13 +263,26 @@ describe("cursor-sdk extension wiring", () => {
       if (mode === "off" || mode === "other") {
         expect(write).not.toHaveBeenCalled();
       } else {
-        expect(write).toHaveBeenCalledTimes(1);
+        expect(write).toHaveBeenCalledTimes(2);
+        const [usageFd, usageLine] = write.mock.calls[1]!;
+        expect(usageFd).toBe(2);
+        const resultMetric = JSON.parse(String(usageLine));
+        expect(resultMetric).toEqual({
+          event: "cursor-sdk-usage",
+          source: "unreported",
+          attemptId: expect.any(String),
+          sendMode: "full-replay",
+          firstTextMs: null,
+          status: "finished",
+        });
         const [fd, line] = write.mock.calls[0]!;
         expect(fd).toBe(2);
         expect(line).toMatch(/^[^\n]+\n$/u);
         expect(String(line)).not.toContain("test-key");
         expect(JSON.parse(String(line))).toEqual({
           event: "cursor-sdk-send",
+          attemptId: resultMetric.attemptId,
+          sendMode: "full-replay",
           promptBytes: expect.any(Number),
           promptBreakdown: {
             instructionsBytes: expect.any(Number),
