@@ -237,8 +237,9 @@ describe("retryable transport failures", () => {
     },
   ])("marks $label", ({ message, code, expected }) => {
     expect(isTransientCursorTransportFailure(message, code)).toBe(true);
-    expect(markRetryableTransportFailure(message, code)).toBe(expected);
-    expect(piRetries(expected)).toBe(true);
+    const marked = markRetryableTransportFailure(message, code);
+    expect(marked).toBe(piRetries(message) ? message : expected);
+    expect(piRetries(marked)).toBe(true);
   });
 
   it("treats ENOTFOUND as transient without rewriting text Pi already retries", () => {

@@ -27,7 +27,7 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts
       - run: npm run check
-      - run: npm audit --omit=dev
+      - run: npm audit
       # prepack runs the full check again, then pack:check verifies the tarball.
       - run: npm run pack:check
       - name: Packed upgrade and offline RPC (Pi 1.5.2)
@@ -36,6 +36,8 @@ jobs:
         run: npm run install:check -- ./.pack/iyoda-pi-cursor-bridge-*.tgz 1.6.0
       - name: Packed upgrade and offline RPC (Pi 1.6.1)
         run: npm run install:check -- ./.pack/iyoda-pi-cursor-bridge-*.tgz 1.6.1
+      - name: Packed upgrade and offline RPC (development Pi)
+        run: npm run install:check -- ./.pack/iyoda-pi-cursor-bridge-*.tgz
 
   # Single stable check name for branch protection; matrix job names change
   # whenever the Node versions do.

@@ -8,7 +8,7 @@ Do not publish vulnerabilities. Use the contact in [SECURITY.md](SECURITY.md).
 
 ## Setup
 
-Node.js 22.19 or later is required. Development uses Pi 1.5.2; the offline installation check also covers Pi 1.6.0. From the repository root:
+Node.js 22.19 or later is required. The development Pi version is pinned in `package.json`; update `pi-ai` and `pi-coding-agent` together. CI audits development and runtime dependencies, then checks the packed extension on both the pinned Pi version and older versions. From the repository root:
 
 ```bash
 npm ci --ignore-scripts
