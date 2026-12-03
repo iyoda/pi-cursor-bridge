@@ -1,4 +1,5 @@
-import { writeSync } from "node:fs";
+import { write, writeSync } from "node:fs";
+import { createTraceSink } from "../src/trace-sink.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,7 +19,21 @@ import extension from "../src/index.js";
 vi.mock("node:fs", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:fs")>()),
   writeSync: vi.fn(),
+  write: vi.fn(),
 }));
+
+type AsyncWrite = (
+  fd: number,
+  line: string,
+  position: null,
+  encoding: "utf8",
+  done: (
+    error: NodeJS.ErrnoException | null,
+    written: number,
+    value: string,
+  ) => void,
+) => void;
+const traceWrite = vi.mocked(write as AsyncWrite);
 
 const model: Model<"cursor-sdk-api"> = {
   type: "chat",
@@ -54,6 +69,11 @@ describe("cursor-sdk extension wiring", () => {
   afterEach(async () => {
     vi.restoreAllMocks();
     vi.mocked(writeSync).mockReset();
+    traceWrite
+      .mockReset()
+      .mockImplementation((_fd, line, _position, _encoding, done) =>
+        done(null, Buffer.byteLength(line), line),
+      );
     vi.unstubAllEnvs();
     if (previousDataDir === undefined) delete process.env.CURSOR_DATA_DIR;
     else process.env.CURSOR_DATA_DIR = previousDataDir;
@@ -116,6 +136,7 @@ describe("cursor-sdk extension wiring", () => {
     async (flag) => {
       vi.stubEnv("PI_CURSOR_SDK_REUSE_TEXT_AGENT", flag);
       vi.stubEnv("PI_CURSOR_SDK_PAYLOAD_METRICS", "1");
+      vi.stubEnv("PI_CURSOR_SDK_TRACE", "1");
       const sends = vi.fn();
       const dispose = vi.fn();
       const create = vi.spyOn(Agent, "create").mockImplementation(
@@ -187,6 +208,15 @@ describe("cursor-sdk extension wiring", () => {
       expect(recorded.map((event) => event.attemptId)).toEqual(
         sent.map((event) => event.attemptId),
       );
+      const traces = traceWrite.mock.calls.map(([, line]) => JSON.parse(line));
+      expect(
+        traces
+          .filter((event) => event.phase === "terminal")
+          .map(({ attemptId, sendMode }) => [attemptId, sendMode]),
+      ).toEqual(sent.map(({ attemptId, sendMode }) => [attemptId, sendMode]));
+      expect(
+        traces.filter((event) => event.phase === "agent-retained"),
+      ).toHaveLength(flag ? 2 : 0);
       expect(recorded[1]).toMatchObject({
         status: "finished",
         firstTextMs: null,
@@ -219,6 +249,114 @@ describe("cursor-sdk extension wiring", () => {
       }
     },
   );
+
+  it.each([undefined, "true", "1", "broken-stderr"])(
+    "gates the safe attempt trace with flag %s",
+    async (flag) => {
+      vi.stubEnv("PI_CURSOR_SDK_TRACE", flag === "broken-stderr" ? "1" : flag);
+      vi.stubEnv("PI_CURSOR_SDK_PAYLOAD_METRICS", undefined);
+      vi.stubEnv("PI_CURSOR_SDK_REUSE_TEXT_AGENT", undefined);
+      const pending: Array<() => void> = [];
+      traceWrite.mockImplementation((_fd, line, _pos, _encoding, done) => {
+        pending.push(() =>
+          done(
+            flag === "broken-stderr" ? new Error("stderr closed") : null,
+            Buffer.byteLength(line),
+            line,
+          ),
+        );
+      });
+      const stream = vi.fn(async function* () {
+        yield { type: "summary", text: "private-summary-fixture" };
+      });
+      vi.spyOn(Agent, "create").mockResolvedValue({
+        async send(_prompt: string, options: Parameters<SDKAgent["send"]>[1]) {
+          const delta = {
+            update: { type: "text-delta", text: "private-delta-fixture" },
+          } as Parameters<
+            NonNullable<NonNullable<typeof options>["onDelta"]>
+          >[0];
+          await options?.onDelta?.(delta);
+          await options?.onDelta?.(delta);
+          return {
+            status: "finished",
+            wait: async () => ({
+              status: "finished",
+              result: "private-answer-fixture",
+            }),
+            stream,
+          };
+        },
+        async [Symbol.asyncDispose]() {},
+      } as unknown as SDKAgent);
+      const result = await providerConfig().streamSimple!(
+        model,
+        normalizeContext({
+          messages: [
+            { role: "user", content: "private-prompt-fixture", timestamp: 1 },
+          ],
+        }),
+        { apiKey: "private-key-fixture", sessionId: "private-session-fixture" },
+      ).result();
+      expect(result.stopReason).toBe("stop");
+      expect(stream).toHaveBeenCalledOnce();
+      expect(writeSync).not.toHaveBeenCalled();
+      if (flag !== "1" && flag !== "broken-stderr") {
+        expect(traceWrite).not.toHaveBeenCalled();
+        return;
+      }
+      expect(traceWrite).toHaveBeenCalledOnce();
+      while (pending.length) pending.shift()!();
+      if (flag === "broken-stderr") {
+        expect(traceWrite).toHaveBeenCalledOnce();
+        return;
+      }
+      const lines = traceWrite.mock.calls.map(([, line]) => line);
+      expect(lines.join("")).not.toContain("private-");
+      const rows = lines.map((line) => JSON.parse(line));
+      expect(rows.map((row) => row.phase)).toEqual([
+        "dispatch",
+        "first-text",
+        "run-acquired",
+        "summary-observed",
+        "agent-disposed",
+        "terminal",
+      ]);
+      expect(new Set(rows.map((row) => row.attemptId)).size).toBe(1);
+      expect(rows.at(-1)).toMatchObject({
+        status: "finished",
+        usageSource: "unreported",
+        toolCalls: 0,
+        modelCalls: 0,
+      });
+      for (const row of rows) {
+        expect(row).toMatchObject({
+          event: "cursor-sdk-trace",
+          attemptId: expect.any(String),
+          sendMode: "full-replay",
+          elapsedMs: expect.any(Number),
+        });
+        expect(row.elapsedMs).toBeGreaterThanOrEqual(0);
+      }
+    },
+  );
+
+  it("bounds queued trace lines and writes them FIFO after stderr drains", () => {
+    const pending: Array<() => void> = [];
+    traceWrite.mockImplementation((_fd, line, _pos, _encoding, done) => {
+      pending.push(() => done(null, Buffer.byteLength(line), line));
+    });
+    const trace = createTraceSink();
+    for (let i = 0; i < 1000; i++) trace({ i });
+    expect(traceWrite).toHaveBeenCalledOnce();
+    while (pending.length) pending.shift()!();
+    expect(traceWrite.mock.calls.map(([, line]) => JSON.parse(line).i)).toEqual(
+      Array.from({ length: 64 }, (_unused, i) => i),
+    );
+    trace({ i: 1000 });
+    expect(JSON.parse(traceWrite.mock.lastCall![1]).i).toBe(1000);
+    pending.shift()!();
+  });
 
   it.each(["off", "other", "on", "write-error"])(
     "creates the SDK agent and handles payload metrics mode %s",

@@ -92,11 +92,35 @@ type UsageMetrics =
   | { source: "unreported" }
   | ({ source: "sdk-run" | "sdk-model-calls" | "estimate" } & UsageCounts);
 
+type TracePhase =
+  | {
+      phase:
+        | "dispatch"
+        | "run-acquired"
+        | "first-text"
+        | "summary-observed"
+        | "tool-captured"
+        | "cancel-requested"
+        | "agent-disposed"
+        | "agent-retained"
+        | "cleanup-failed"
+        | "cleanup-deferred";
+    }
+  | { phase: "cancel-result"; outcome: "confirmed" | "unconfirmed" | "failed" }
+  | {
+      phase: "terminal";
+      status: AttemptResultMetrics["status"];
+      usageSource: UsageMetrics["source"];
+      toolCalls: number;
+      modelCalls: number;
+    };
+
 export interface CompletionDependencies {
   createAgent(options: AgentOptions): Promise<BridgeAgent>;
   workspaceRemoval?: WorkspaceRemovalHooks;
   noteSend?(metrics: SendMetrics, attempt: AttemptMetrics): void;
   noteUsage?(metrics: UsageMetrics, attempt: AttemptResultMetrics): void;
+  noteTrace?(entry: TracePhase & AttemptMetrics & { elapsedMs: number }): void;
 }
 export interface CapturedCall {
   id: string;
@@ -217,6 +241,8 @@ export async function runCompletion(
   let attempt: AttemptMetrics | undefined;
   let dispatchedAt: number | undefined;
   let firstTextMs: number | null = null;
+  const tracePhases = deps.noteTrace && new Set<TracePhase["phase"]>();
+  let traceClosed = false;
   let sawSummary = false;
   let observingSummaries = true;
   let summaryObservation: Promise<boolean> | undefined;
@@ -273,6 +299,7 @@ export async function runCompletion(
               name: tool.name,
               arguments: args,
             });
+            if (calls.length === 1) trace({ phase: "tool-captured" });
             // A marker for this call can arrive before execute(). Another
             // call's marker must not close the preamble.
             if (toolCallId !== undefined && startedIds.has(toolCallId))
@@ -311,7 +338,7 @@ export async function runCompletion(
       agent = await acquire(creation, (lateAgent) => cleanup(lateAgent));
     }
     signal.throwIfAborted();
-    if (deps.noteSend || deps.noteUsage) {
+    if (deps.noteSend || deps.noteUsage || deps.noteTrace) {
       attempt = {
         attemptId: randomUUID(),
         sendMode: reused ? "delta" : "full-replay",
@@ -335,7 +362,9 @@ export async function runCompletion(
       }
     }
     dispatched = true;
-    if (attempt && deps.noteUsage) dispatchedAt = performance.now();
+    if (attempt && (deps.noteUsage || deps.noteTrace))
+      dispatchedAt = performance.now();
+    trace({ phase: "dispatch" });
     const sending = agent.send(request.prompt, {
       onDelta: (event) => {
         pendingDeltas += 1;
@@ -368,6 +397,7 @@ export async function runCompletion(
               update.text.length
             ) {
               firstTextMs = Math.round(performance.now() - dispatchedAt);
+              trace({ phase: "first-text" });
             }
             deadline.refresh();
             await request.onDelta?.(event);
@@ -385,6 +415,7 @@ export async function runCompletion(
     const owner = agent;
     const active = await acquire(sending, (lateRun) => cleanup(owner, lateRun));
     run = active;
+    trace({ phase: "run-acquired" });
     summaryObservation = observeSummaries(active);
     const result = await untilAborted(
       Promise.race([run.wait(), handoff]),
@@ -439,6 +470,7 @@ export async function runCompletion(
         request.textReuse.hold(
           retainAgent(agent, workspace, cleanupMs, removal),
         );
+        trace({ phase: "agent-retained" });
       } else if (!cleanupDeferred || agent) {
         await cleanup(agent, run, !cleanupDeferred);
       }
@@ -446,6 +478,7 @@ export async function runCompletion(
       // A finished answer and a confirmed cancel outrank post-run cleanup.
       // A failed run keeps this error as its cause, including a retained workspace.
       cleanupFailure = error;
+      trace({ phase: "cleanup-failed" });
     }
   }
   if (failure) {
@@ -512,11 +545,40 @@ export async function runCompletion(
     );
   }
 
+  function trace(entry: TracePhase) {
+    if (
+      !attempt ||
+      dispatchedAt === undefined ||
+      traceClosed ||
+      !tracePhases ||
+      tracePhases.has(entry.phase)
+    )
+      return;
+    tracePhases.add(entry.phase);
+    if (entry.phase === "terminal") traceClosed = true;
+    try {
+      deps.noteTrace?.({
+        ...attempt,
+        ...entry,
+        elapsedMs: Math.round(performance.now() - dispatchedAt),
+      });
+    } catch {
+      // A diagnostic sink cannot affect the SDK lifecycle.
+    }
+  }
+
   function recordUsage(
     status: AttemptResultMetrics["status"],
     source: UsageMetrics["source"],
     usage?: TokenUsage,
   ) {
+    trace({
+      phase: "terminal",
+      status,
+      usageSource: usage ? source : "unreported",
+      toolCalls: calls.length,
+      modelCalls: modelCalls.size,
+    });
     if (!attempt || !deps.noteUsage) return;
     const result = { ...attempt, status, firstTextMs };
     try {
@@ -561,6 +623,7 @@ export async function runCompletion(
       for await (const message of active.stream()) {
         if (!observingSummaries || signal.aborted) return false;
         if (message.type !== "summary") continue;
+        if (!sawSummary) trace({ phase: "summary-observed" });
         sawSummary = true;
         deadline.refresh();
         try {
@@ -660,6 +723,7 @@ export async function runCompletion(
     } catch (error) {
       if (signal.aborted) {
         cleanupDeferred = true;
+        trace({ phase: "cleanup-deferred" });
         void operation
           .then(onLate, () => cleanup(agent))
           .catch(() => {
@@ -677,13 +741,27 @@ export async function runCompletion(
   ): Promise<void> {
     const errors: unknown[] = [];
     if (activeRun && !finished) {
+      trace({ phase: "cancel-requested" });
       try {
         const cancellation = activeRun.cancel();
         for (const release of releases) release();
         await bounded(cancellation, cleanupMs);
       } catch (error) {
+        trace({ phase: "cancel-result", outcome: "failed" });
         cancelFailed = true;
         errors.push(error);
+      }
+      if (tracePhases && !traceClosed && !cancelFailed) {
+        let confirmed = false;
+        try {
+          confirmed = activeRun.status === "cancelled";
+        } catch {
+          // An unavailable status is not confirmation, nor a cleanup failure.
+        }
+        trace({
+          phase: "cancel-result",
+          outcome: confirmed ? "confirmed" : "unconfirmed",
+        });
       }
     }
     for (const release of releases) release();
@@ -694,6 +772,7 @@ export async function runCompletion(
           cleanupMs,
         );
         await disposal;
+        trace({ phase: "agent-disposed" });
       } catch (error) {
         errors.push(error);
       }
