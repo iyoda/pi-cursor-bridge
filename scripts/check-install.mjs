@@ -21,6 +21,8 @@ const published =
   "https://registry.npmjs.org/@iyoda/pi-cursor-bridge/-/pi-cursor-bridge-0.1.0.tgz";
 const candidate = resolve(archive);
 const root = mkdtempSync(join(tmpdir(), "pi-cursor-install-"));
+// Outside root, so Node cannot resolve modules from the Pi host tree.
+const bare = mkdtempSync(join(tmpdir(), "pi-cursor-bare-"));
 try {
   const npm = process.env.npm_execpath;
   assert(npm, "Run through npm run install:check.");
@@ -65,7 +67,7 @@ try {
   assert.equal(version, expectedPi, "Unexpected installed Pi version");
   const cli = join(host, typeof bin === "string" ? bin : bin.pi);
   const agentDir = join(root, "pi");
-  const runPi = (args, input) => {
+  const runPi = (args, input, piDir = agentDir) => {
     const result = spawnSync(process.execPath, [cli, ...args], {
       cwd: root,
       encoding: "utf8",
@@ -75,7 +77,7 @@ try {
         HOME: root,
         USERPROFILE: root,
         PATH: [dirname(process.execPath), "/usr/bin", "/bin"].join(delimiter),
-        PI_CODING_AGENT_DIR: agentDir,
+        PI_CODING_AGENT_DIR: piDir,
         PI_OFFLINE: "1",
         PI_TELEMETRY: "0",
         CURSOR_API_KEY: "offline-smoke-placeholder",
@@ -259,9 +261,40 @@ try {
   }
   runPi(["remove", pkg]);
   assert.doesNotMatch(list(), providerRow, "Plugin still loads after removal");
+
+  // `pi install npm:` uses --legacy-peer-deps in its own npm prefix, and Pi
+  // does not share its dependencies with extensions. Runtime peers of our
+  // dependencies (for example @cursor/sdk's zod) must therefore be direct
+  // dependencies of this package.
+  writeJson(join(bare, "package.json"), { private: true });
+  execFileSync(
+    process.execPath,
+    [
+      npm,
+      "install",
+      "--legacy-peer-deps",
+      "--ignore-scripts",
+      "--no-audit",
+      "--no-fund",
+      candidate,
+    ],
+    { cwd: bare, stdio: "inherit", timeout: 120_000 },
+  );
+  const barePi = join(bare, "pi");
+  runPi(
+    ["install", join(bare, "node_modules", manifest.name)],
+    undefined,
+    barePi,
+  );
+  assert.match(
+    runPi([...offlineFlags, "--list-models", "cursor-sdk"], undefined, barePi),
+    auto,
+    "Package installed like `pi install npm:` (without peers) did not load",
+  );
   console.log(
-    `Pi ${version}: package install, offline legacy selection and Thinking across upgrade, cache fallback, and removal passed.`,
+    `Pi ${version}: package install, offline legacy selection and Thinking across upgrade, cache fallback, removal, and peerless npm install passed.`,
   );
 } finally {
   rmSync(root, { recursive: true, force: true });
+  rmSync(bare, { recursive: true, force: true });
 }

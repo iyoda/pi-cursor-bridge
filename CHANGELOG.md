@@ -2,6 +2,10 @@
 
 User-visible changes are recorded here. Headings match the `version` field in `package.json`.
 
+## [0.1.5]
+
+- Fix `pi install npm:@iyoda/pi-cursor-bridge` failing to load with `Cannot find module 'zod'`. Pi installs packages without peer dependencies, so `zod`, which `@cursor/sdk` requires as a peer, is now a direct dependency.
+
 ## [0.1.4]
 
 - Add opt-in `PI_CURSOR_SDK_TRACE=1` for metadata-only SDK attempt lifecycle diagnostics on stderr.
