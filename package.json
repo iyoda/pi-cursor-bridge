@@ -61,7 +61,7 @@
     "install:check": "node scripts/check-install.mjs"
   },
   "dependencies": {
-    "@cursor/sdk": "1.4.2"
+    "@cursor/sdk": "1.5.3"
   },
   "peerDependencies": {
     "@earendil-works/pi-ai": "*",
