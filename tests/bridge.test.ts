@@ -236,9 +236,10 @@ describe("official SDK completion", () => {
     });
     const controller = new AbortController();
     const noteUsage = vi.fn();
+    const noteTrace = vi.fn();
     const pending = runCompletion(
       { ...request, signal: controller.signal },
-      { ...h, noteUsage },
+      { ...h, noteUsage, noteTrace },
     );
     const rejected = expect(pending).rejects.toThrow(/abort/);
     await started;
@@ -253,6 +254,13 @@ describe("official SDK completion", () => {
     release(h.run);
     await vi.waitFor(() => expect(h.run.cancel).toHaveBeenCalledTimes(1));
     expect(h.dispose).toHaveBeenCalledTimes(1);
+    expect(noteTrace.mock.calls.map(([entry]) => entry.phase)).toEqual([
+      "dispatch",
+      "cleanup-deferred",
+      "agent-disposed",
+      "terminal",
+    ]);
+    expect(noteTrace.mock.lastCall?.[0]).toMatchObject({ status: "aborted" });
     await vi.waitFor(async () =>
       expect(
         await access(h.options.local!.cwd!).then(
@@ -696,6 +704,7 @@ describe("official SDK completion", () => {
     "does not return captured calls when the run ends %s instead of cancelled",
     async (terminal) => {
       const h = harness();
+      const noteTrace = vi.fn();
       h.send.mockImplementation(async (_message, opts) => {
         void Promise.resolve(
           h.options.local!.customTools!.pi_tool_0!.execute({}, {}),
@@ -713,9 +722,29 @@ describe("official SDK completion", () => {
             ...request,
             tools: [{ name: "bash", description: "shell", parameters: {} }],
           },
-          h,
+          { ...h, noteTrace },
         ),
       ).rejects.toThrow(`not confirmed cancelled (status: ${terminal})`);
+      expect(noteTrace.mock.calls.map(([entry]) => entry.phase)).toEqual([
+        "dispatch",
+        "tool-captured",
+        "run-acquired",
+        "cancel-requested",
+        "cancel-result",
+        "agent-disposed",
+        "terminal",
+      ]);
+      expect(noteTrace).toHaveBeenCalledWith(
+        expect.objectContaining({
+          phase: "cancel-result",
+          outcome: "unconfirmed",
+        }),
+      );
+      expect(noteTrace.mock.lastCall?.[0]).toMatchObject({
+        status: "error",
+        usageSource: "unreported",
+        toolCalls: 1,
+      });
     },
   );
 
@@ -731,6 +760,7 @@ describe("official SDK completion", () => {
     "hands off after confirmed cancel (disposal fails: %s)",
     async (disposalFails) => {
       const h = harness();
+      const noteTrace = vi.fn();
       const order: string[] = [];
       h.send.mockImplementation(async (_message, opts) => {
         const callback = h.options.local!.customTools!.pi_tool_0!;
@@ -761,9 +791,32 @@ describe("official SDK completion", () => {
             },
           ],
         },
-        h,
+        { ...h, noteTrace },
       );
       order.push("return");
+      expect(noteTrace.mock.calls.map(([entry]) => entry.phase)).toEqual([
+        "dispatch",
+        "tool-captured",
+        "run-acquired",
+        "cancel-requested",
+        "cancel-result",
+        disposalFails ? "cleanup-failed" : "agent-disposed",
+        "terminal",
+      ]);
+      expect(noteTrace).toHaveBeenCalledWith(
+        expect.objectContaining({
+          phase: "cancel-result",
+          outcome: "confirmed",
+        }),
+      );
+      expect(noteTrace.mock.lastCall?.[0]).toMatchObject({
+        status: "tool-capture",
+        usageSource: "estimate",
+        toolCalls: 1,
+      });
+      expect(JSON.stringify(noteTrace.mock.calls)).not.toMatch(
+        /file\.ts|sdk-call|network error|Read file/,
+      );
       expect(h.options.tools).toEqual(["mcp"]);
       expect(h.options.local!.customTools!.pi_tool_0!.inputSchema).toEqual({
         type: "object",

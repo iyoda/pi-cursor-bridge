@@ -2,6 +2,10 @@
 
 User-visible changes are recorded here. Headings match the `version` field in `package.json`.
 
+## [Unreleased]
+
+- Add opt-in `PI_CURSOR_SDK_TRACE=1` for metadata-only SDK attempt lifecycle diagnostics on stderr.
+
 ## [0.1.3]
 
 - Show the local extension as `cursor-sdk-bridge` instead of `dist` in Pi's startup list. The npm package name and provider ID are unchanged.

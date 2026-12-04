@@ -157,6 +157,14 @@ The usage `source` is `sdk-run` for completed run usage, `sdk-model-calls` for u
 
 Neither event contains prompts, tool arguments, tool names, or API keys. Payload sizes are not HTTP transfer sizes. Token counters are not billing records, and the plugin does not create a metrics file or send telemetry.
 
+### Detailed SDK attempt trace
+
+Start Pi with `PI_CURSOR_SDK_TRACE=1` to emit `cursor-sdk-trace` JSON lines on stderr. This is off by default and independent of payload metrics. When both flags are enabled, join the three event types by `attemptId`. Trace writes are asynchronous and best effort: a full queue or write error can drop trace lines, including the terminal entry. Use `elapsedMs` to interpret event timing rather than the interleaving with payload metrics.
+
+Each trace entry has `sendMode`, `phase`, and monotonic `elapsedMs` since dispatch. An attempt can show SDK Run acquisition, the first non-empty text delta, summary observation, tool capture, cancellation (`confirmed`, `unconfirmed`, or `failed`), and Agent disposal or retention for reuse. Deltas can arrive before the Run handle. The `terminal` entry reports the bridge outcome, usage source, number of captured tool calls, and number of distinct model calls with observed usage. These are bridge observations, not billing or proof of remote termination. A pre-dispatch failure has no attempt trace. If cleanup is deferred, its late events are omitted after `terminal`.
+
+The trace does not print prompts, replies, thinking, tool inputs or results, SDK IDs, paths, credentials, raw events, or error messages. It does not enable SDK-internal logging. Other stderr output is not covered by these guarantees; keep captures private and share only the `cursor-sdk-trace` lines after reviewing them.
+
 ## Development
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, the check commands, and `npm run pack:check`.

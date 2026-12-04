@@ -9,6 +9,7 @@ import { runCompletion } from "./bridge.js";
 import { CatalogRefreshError, CURSOR_SDK_PROVIDER } from "./catalog.js";
 import { createCursorSdkRegistration } from "./provider.js";
 import { createTextReuse } from "./text-reuse.js";
+import { createTraceSink } from "./trace-sink.js";
 
 function registerContextEstimate(pi: ExtensionAPI): void {
   const key = "cursor-sdk-context";
@@ -60,6 +61,8 @@ export default function cursorSdkExtension(pi: ExtensionAPI): void {
     pi.on("thinking_level_select", textReuse.clear);
   }
   const measurePayload = process.env.PI_CURSOR_SDK_PAYLOAD_METRICS === "1";
+  const noteTrace =
+    process.env.PI_CURSOR_SDK_TRACE === "1" ? createTraceSink() : undefined;
   const writeMetrics = (event: string, metrics: object) =>
     writeSync(2, `${JSON.stringify({ event, ...metrics })}\n`);
   let omittedModels = 0;
@@ -86,6 +89,7 @@ export default function cursorSdkExtension(pi: ExtensionAPI): void {
             ? (metrics, result) =>
                 writeMetrics("cursor-sdk-usage", { ...metrics, ...result })
             : undefined,
+          noteTrace,
         }),
       listModels: async (apiKey, signal) => {
         signal.throwIfAborted();
