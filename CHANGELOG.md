@@ -2,9 +2,11 @@
 
 User-visible changes are recorded here. Headings match the `version` field in `package.json`.
 
-## [Unreleased]
+## [0.1.4]
 
 - Add opt-in `PI_CURSOR_SDK_TRACE=1` for metadata-only SDK attempt lifecycle diagnostics on stderr.
+- Use `@cursor/sdk` `1.5.3` as the runtime dependency.
+- Verify packed-package installation, upgrade, and removal offline on Pi 1.8.0 in addition to 1.5.2, 1.6.0, and 1.6.1.
 
 ## [0.1.3]
 
