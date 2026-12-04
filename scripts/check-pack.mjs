@@ -81,6 +81,21 @@ if (!dependencies["@cursor/sdk"]) {
   console.error("@cursor/sdk must remain a runtime dependency.");
   process.exit(1);
 }
+// `pi install npm:` uses --legacy-peer-deps, so required peers of runtime
+// dependencies are never installed unless this package depends on them.
+for (const runtime of Object.keys(dependencies)) {
+  const { peerDependencies = {}, peerDependenciesMeta = {} } = JSON.parse(
+    readFileSync(join("node_modules", runtime, "package.json"), "utf8"),
+  );
+  for (const peer of Object.keys(peerDependencies)) {
+    if (!peerDependenciesMeta[peer]?.optional && !dependencies[peer]) {
+      console.error(
+        `${runtime} requires peer ${peer}; add it to dependencies.`,
+      );
+      process.exit(1);
+    }
+  }
+}
 
 const bundle = execFileSync(
   "tar",
