@@ -165,6 +165,16 @@ Each trace entry has `sendMode`, `phase`, and monotonic `elapsedMs` since dispat
 
 The trace does not print prompts, replies, thinking, tool inputs or results, SDK IDs, paths, credentials, raw events, or error messages. It does not enable SDK-internal logging. Other stderr output is not covered by these guarantees; keep captures private and share only the `cursor-sdk-trace` lines after reviewing them.
 
+### SDK-internal diagnostic logs
+
+Start Pi with `PI_CURSOR_SDK_DIAGNOSTIC_LOGS=1` to turn on the SDK's own `diagnosticLogs` setting. The SDK then writes its internal warnings and errors to stderr, one line each prefixed `cursor-sdk`, including an `[AGENT_ERROR_DIAGNOSTICS]` line with the request ID of each failed attempt and why it was retried or given up. This is off by default and independent of `PI_CURSOR_SDK_TRACE`. The setting is process-wide and is applied when the extension loads; without the flag the bridge does not change it.
+
+These lines are written by the SDK, so the trace guarantees above do not apply: they can contain request IDs, error messages, and other SDK details. Keep captures private and review them before sharing.
+
+### Rate-limit errors
+
+When Cursor rejects a request with a rate limit, the Pi error line includes the details the SDK reports, for example `(retry after 30 s; 0 of 100 requests left; window resets 2026-12-04T06:00:00.000Z)`. Only the values the server sent are shown. Pi's retry decision and its backoff are unchanged; the delay is informational.
+
 ## Development
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, the check commands, and `npm run pack:check`.

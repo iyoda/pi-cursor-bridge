@@ -1,5 +1,5 @@
 import { writeSync } from "node:fs";
-import { Agent, Cursor } from "@cursor/sdk";
+import { Agent, configureCursorSdk, Cursor } from "@cursor/sdk";
 import {
   estimateTokens,
   type ExtensionAPI,
@@ -44,6 +44,9 @@ function registerContextEstimate(pi: ExtensionAPI): void {
 
 export default function cursorSdkExtension(pi: ExtensionAPI): void {
   registerContextEstimate(pi);
+  // Process-wide SDK setting: set it only on opt-in, never reset a host value.
+  if (process.env.PI_CURSOR_SDK_DIAGNOSTIC_LOGS === "1")
+    configureCursorSdk({ local: { diagnosticLogs: true } });
   const textReuse =
     process.env.PI_CURSOR_SDK_REUSE_TEXT_AGENT === "1"
       ? createTextReuse()

@@ -1,4 +1,5 @@
 import { rm } from "node:fs/promises";
+import { RateLimitError } from "@cursor/sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runCompletion, type BridgeRun } from "../src/bridge.js";
 import {
@@ -651,6 +652,21 @@ describe("Pi provider stream", () => {
     expect(
       events.filter((event) => event.type === "toolcall_end"),
     ).toHaveLength(0);
+  });
+
+  it("shows SDK rate-limit details in the Pi error line", async () => {
+    const deps = dependencies();
+    vi.mocked(deps.complete).mockRejectedValue(
+      new RateLimitError("Error", {
+        code: "resource_exhausted",
+        retryAfterMs: 61_000,
+        rateLimit: { limit: 60, remaining: 0, reset: 1_796_364_000 },
+      }),
+    );
+    const final = (await collect(stream(deps))).at(-1);
+    expect(final?.type === "error" && final.error.errorMessage).toBe(
+      "[resource_exhausted] Cursor rate limit or usage limit was reached. (retry after 61 s; 0 of 60 requests left; window resets 2026-12-04T06:00:00.000Z)",
+    );
   });
 
   it("rejects image tool results before acquiring an agent", async () => {

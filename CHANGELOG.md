@@ -2,6 +2,12 @@
 
 User-visible changes are recorded here. Headings match the `version` field in `package.json`.
 
+## [Unreleased]
+
+- Add opt-in `PI_CURSOR_SDK_DIAGNOSTIC_LOGS=1`, which enables the SDK's internal diagnostic lines on stderr.
+- Show the retry delay and the `X-RateLimit-*` quota window in Pi's error line when Cursor rejects a request with a rate limit.
+- Use `@cursor/sdk` `1.5.5` as the runtime dependency.
+
 ## [0.1.5]
 
 - Fix `pi install npm:@iyoda/pi-cursor-bridge` failing to load with `Cannot find module 'zod'`. Pi installs packages without peer dependencies, so `zod`, which `@cursor/sdk` requires as a peer, is now a direct dependency.
