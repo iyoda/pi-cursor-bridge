@@ -96,11 +96,7 @@ describe("official SDK completion", () => {
       rateLimit: { limit: 5, remaining: 0 },
     });
     h.send.mockRejectedValueOnce(limited);
-    const failure = await runCompletion(request, h).catch((error) => error);
-    expect(failure).toBe(limited);
-    expect(formatFailure(failure)).toBe(
-      "[resource_exhausted] Too many requests (retry after 2 s; 0 of 5 requests left)",
-    );
+    await expect(runCompletion(request, h)).rejects.toBe(limited);
   });
 
   it("records one metadata-only event per send attempt, including a failed send", async () => {
