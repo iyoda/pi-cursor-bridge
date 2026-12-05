@@ -1,6 +1,6 @@
 import { access, rm } from "node:fs/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AgentOptions, SDKAgent } from "@cursor/sdk";
+import { RateLimitError, type AgentOptions, type SDKAgent } from "@cursor/sdk";
 import {
   isRetryableAssistantError,
   type AssistantMessage,
@@ -88,6 +88,17 @@ function toolCallStarted(callId = "sdk-call") {
 }
 
 describe("official SDK completion", () => {
+  it("rejects with the SDK RateLimitError itself so its details reach Pi", async () => {
+    const h = harness();
+    const limited = new RateLimitError("Too many requests", {
+      code: "resource_exhausted",
+      retryAfterMs: 2_000,
+      rateLimit: { limit: 5, remaining: 0 },
+    });
+    h.send.mockRejectedValueOnce(limited);
+    await expect(runCompletion(request, h)).rejects.toBe(limited);
+  });
+
   it("records one metadata-only event per send attempt, including a failed send", async () => {
     const h = harness();
     const noteSend = vi.fn();

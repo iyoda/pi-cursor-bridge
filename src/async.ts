@@ -1,3 +1,4 @@
+import { RateLimitError } from "@cursor/sdk";
 import {
   isRetryableAssistantError,
   type AssistantMessage,
@@ -104,7 +105,41 @@ export function formatFailure(
         : fallback;
   }
   const prefix = code ? `[${code}] ` : "";
-  return message.startsWith(prefix) ? message : `${prefix}${message}`;
+  const text = message.startsWith(prefix) ? message : `${prefix}${message}`;
+  const details = rateLimitDetails(value);
+  if (!details || text.endsWith(details)) return text;
+  const detailed = `${text} ${details}`;
+  // Pi reads bare numbers such as 500 as HTTP statuses; never flip its decision.
+  return piAlreadyRetries(detailed) === piAlreadyRetries(text)
+    ? detailed
+    : text;
+}
+
+const count = (value: unknown): number | undefined =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0
+    ? value
+    : undefined;
+
+/** Retry delay and `X-RateLimit-*` window from an SDK RateLimitError. */
+function rateLimitDetails(value: unknown): string | undefined {
+  if (!(value instanceof RateLimitError)) return undefined;
+  const { retryAfterMs, rateLimit } = value;
+  const parts: string[] = [];
+  if (Number.isFinite(retryAfterMs) && retryAfterMs! >= 0)
+    parts.push(`retry after ${Math.ceil(retryAfterMs! / 1000)} s`);
+  const limit = count(rateLimit?.limit);
+  const remaining = count(rateLimit?.remaining);
+  const reset = count(rateLimit?.reset);
+  if (remaining !== undefined)
+    parts.push(
+      limit === undefined
+        ? `${remaining} requests left`
+        : `${remaining} of ${limit} requests left`,
+    );
+  else if (limit !== undefined) parts.push(`limit ${limit} requests`);
+  if (reset !== undefined && reset * 1000 <= 8.64e15)
+    parts.push(`window resets ${new Date(reset * 1000).toISOString()}`);
+  return parts.length ? `(${parts.join("; ")})` : undefined;
 }
 
 /** Pi matches `network error`, so this suffix makes a transport failure retryable. */
