@@ -104,7 +104,45 @@ export function formatFailure(
         : fallback;
   }
   const prefix = code ? `[${code}] ` : "";
-  return message.startsWith(prefix) ? message : `${prefix}${message}`;
+  const text = message.startsWith(prefix) ? message : `${prefix}${message}`;
+  const details = rateLimitDetails(value);
+  return details && !text.endsWith(details) ? `${text} ${details}` : text;
+}
+
+const count = (value: unknown): number | undefined =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0
+    ? value
+    : undefined;
+
+/** Retry delay and `X-RateLimit-*` window from an SDK RateLimitError. */
+function rateLimitDetails(value: unknown): string | undefined {
+  if (value === null || typeof value !== "object") return undefined;
+  const { retryAfterMs, rateLimit } = value as {
+    retryAfterMs?: unknown;
+    rateLimit?: { limit?: unknown; remaining?: unknown; reset?: unknown };
+  };
+  const parts: string[] = [];
+  if (
+    typeof retryAfterMs === "number" &&
+    Number.isFinite(retryAfterMs) &&
+    retryAfterMs >= 0
+  )
+    parts.push(`retry after ${Math.ceil(retryAfterMs / 1000)} s`);
+  const window =
+    rateLimit !== null && typeof rateLimit === "object" ? rateLimit : {};
+  const limit = count(window.limit);
+  const remaining = count(window.remaining);
+  const reset = count(window.reset);
+  if (remaining !== undefined)
+    parts.push(
+      limit === undefined
+        ? `${remaining} requests left`
+        : `${remaining} of ${limit} requests left`,
+    );
+  else if (limit !== undefined) parts.push(`limit ${limit} requests`);
+  if (reset !== undefined && reset * 1000 <= 8.64e15)
+    parts.push(`window resets ${new Date(reset * 1000).toISOString()}`);
+  return parts.length ? `(${parts.join("; ")})` : undefined;
 }
 
 /** Pi matches `network error`, so this suffix makes a transport failure retryable. */

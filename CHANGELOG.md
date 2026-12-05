@@ -2,6 +2,12 @@
 
 User-visible changes are recorded here. Headings match the `version` field in `package.json`.
 
+## [Unreleased]
+
+- Add opt-in `PI_CURSOR_SDK_DIAGNOSTIC_LOGS=1`, which enables the SDK's internal diagnostic lines on stderr.
+- Show the retry delay and the `X-RateLimit-*` quota window in Pi's error line when Cursor rejects a request with a rate limit.
+- Use `@cursor/sdk` `1.5.5` as the runtime dependency.
+
 ## [0.1.7]
 
 - Update `@cursor/sdk` to 1.5.6. Accounts with SDK run limits can enable `PI_CURSOR_SDK_RUN_LIMITS=1` to apply a request’s explicit `maxTokens` budget between model calls. When the SDK stops a run at its budget, the provider returns partial text, reported usage and Pi’s `length` stop reason. Pi 1.8.0 may then compact and retry once.

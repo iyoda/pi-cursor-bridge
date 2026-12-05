@@ -1,3 +1,4 @@
+import { RateLimitError } from "@cursor/sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   isRetryableAssistantError,
@@ -183,6 +184,66 @@ describe("failure text", () => {
     expect(
       formatFailure({ message: "Error" }, "Cursor run did not finish."),
     ).toBe("Cursor run did not finish.");
+  });
+
+  describe("rate-limit details", () => {
+    const reset = Date.UTC(2026, 11, 4, 6, 0, 0) / 1000;
+
+    it("adds the retry delay and quota window from an SDK RateLimitError", () => {
+      const error = new RateLimitError("Too many requests", {
+        code: "resource_exhausted",
+        retryAfterMs: 29_001,
+        rateLimit: { limit: 100, remaining: 0, reset },
+      });
+      expect(formatFailure(error)).toBe(
+        "[resource_exhausted] Too many requests (retry after 30 s; 0 of 100 requests left; window resets 2026-12-04T06:00:00.000Z)",
+      );
+    });
+
+    it("includes only the details the server sent", () => {
+      expect(
+        formatFailure(
+          new RateLimitError("Too many requests", { retryAfterMs: 0 }),
+        ),
+      ).toBe("Too many requests (retry after 0 s)");
+      expect(
+        formatFailure(
+          new RateLimitError("Too many requests", {
+            rateLimit: { remaining: 3 },
+          }),
+        ),
+      ).toBe("Too many requests (3 requests left)");
+      expect(formatFailure(new RateLimitError("Too many requests"))).toBe(
+        "Too many requests",
+      );
+    });
+
+    it("ignores malformed values", () => {
+      expect(
+        formatFailure({
+          message: "Too many requests",
+          retryAfterMs: Number.NaN,
+          rateLimit: { limit: -1, remaining: "0", reset: Infinity },
+        }),
+      ).toBe("Too many requests");
+    });
+
+    it("keeps Pi's retry decision unchanged", () => {
+      const plain = formatFailure(
+        new RateLimitError("Too many requests", { code: "resource_exhausted" }),
+      );
+      const detailed = formatFailure(
+        new RateLimitError("Too many requests", {
+          code: "resource_exhausted",
+          retryAfterMs: 5_000,
+          rateLimit: { limit: 10, remaining: 0, reset },
+        }),
+      );
+      expect(piRetries(detailed)).toBe(piRetries(plain));
+      expect(
+        markRetryableTransportFailure(detailed, "resource_exhausted"),
+      ).toBe(detailed);
+    });
   });
 
   it("keeps Pi's own Error prefix from doubling", () => {
