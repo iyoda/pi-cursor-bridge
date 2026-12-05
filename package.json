@@ -61,7 +61,7 @@
     "install:check": "node scripts/check-install.mjs"
   },
   "dependencies": {
-    "@cursor/sdk": "1.5.3",
+    "@cursor/sdk": "1.5.5",
     "zod": "4.6.7"
   },
   "peerDependencies": {
