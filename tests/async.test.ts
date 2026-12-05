@@ -1,4 +1,4 @@
-import { RateLimitError } from "@cursor/sdk";
+import { NetworkError, RateLimitError } from "@cursor/sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   isRetryableAssistantError,
@@ -220,12 +220,42 @@ describe("failure text", () => {
 
     it("ignores malformed values", () => {
       expect(
-        formatFailure({
-          message: "Too many requests",
-          retryAfterMs: Number.NaN,
-          rateLimit: { limit: -1, remaining: "0", reset: Infinity },
-        }),
+        formatFailure(
+          new RateLimitError("Too many requests", {
+            retryAfterMs: Number.NaN,
+            rateLimit: {
+              limit: -1,
+              remaining: "0" as unknown as number,
+              reset: Infinity,
+            },
+          }),
+        ),
       ).toBe("Too many requests");
+    });
+
+    it("leaves other SDK errors that carry retryAfterMs unchanged", () => {
+      expect(
+        formatFailure(
+          new NetworkError("Backend unavailable", { retryAfterMs: 30_000 }),
+        ),
+      ).toBe("Backend unavailable");
+      expect(
+        formatFailure({ message: "Backend unavailable", retryAfterMs: 30_000 }),
+      ).toBe("Backend unavailable");
+    });
+
+    it.each([
+      { rateLimit: { limit: 500 } },
+      { retryAfterMs: 429_000 },
+      { rateLimit: { remaining: 503 } },
+    ])("drops details that would change Pi's retry decision: %o", (extra) => {
+      const plain = "[resource_exhausted] Request rejected";
+      expect(piRetries(plain)).toBe(false);
+      const error = new RateLimitError("Request rejected", {
+        code: "resource_exhausted",
+        ...extra,
+      });
+      expect(formatFailure(error)).toBe(plain);
     });
 
     it("keeps Pi's retry decision unchanged", () => {
@@ -239,6 +269,7 @@ describe("failure text", () => {
           rateLimit: { limit: 10, remaining: 0, reset },
         }),
       );
+      expect(detailed).not.toBe(plain);
       expect(piRetries(detailed)).toBe(piRetries(plain));
       expect(
         markRetryableTransportFailure(detailed, "resource_exhausted"),

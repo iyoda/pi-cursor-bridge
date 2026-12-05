@@ -167,13 +167,13 @@ Each trace entry has `sendMode`, `phase`, and monotonic `elapsedMs` since dispat
 
 The `cursor-sdk-trace` lines do not print prompts, replies, thinking, tool inputs or results, SDK IDs, paths, credentials, raw events, or error messages.
 
-`PI_CURSOR_SDK_TRACE=1` also turns on the SDK's own `diagnosticLogs` setting. The SDK then writes its internal warnings and errors to stderr as plain lines prefixed `cursor-sdk`, including an `[AGENT_ERROR_DIAGNOSTICS]` line with the request ID of each failed attempt and why it was retried or given up. The setting is process-wide and is applied when the extension loads; without the flag the bridge does not change it.
+`PI_CURSOR_SDK_TRACE=1` also turns on the SDK's own `diagnosticLogs` setting. The SDK then writes its internal warnings and errors to stderr as plain lines prefixed `cursor-sdk`, which can include an `[AGENT_ERROR_DIAGNOSTICS]` line with a failed attempt's request ID and why it was retried or given up. A missing line does not mean no attempt failed. The setting is process-wide and is applied when the extension loads; without the flag the bridge does not change it.
 
 The guarantees above cover only the `cursor-sdk-trace` JSON lines. SDK diagnostic lines and other stderr output can contain request IDs, error messages, and other SDK details. Keep captures private and share only the `cursor-sdk-trace` lines after reviewing them.
 
 ### Rate-limit errors
 
-When Cursor rejects a request with a rate limit, the Pi error line includes the details the SDK reports, for example `(retry after 30 s; 0 of 100 requests left; window resets 2026-12-04T06:00:00.000Z)`. Only the values the server sent are shown. Pi's retry decision and its backoff are unchanged; the delay is informational.
+When a request fails with the SDK's `RateLimitError`, the Pi error line includes the details it carries, for example `(retry after 30 s; 0 of 100 requests left; window resets 2026-12-04T06:00:00.000Z)`. Only the values the server sent are shown, and they are omitted if they would change Pi's retry decision. Pi's backoff is unchanged; the delay is informational.
 
 ## Development
 
