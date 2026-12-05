@@ -44,9 +44,9 @@ function registerContextEstimate(pi: ExtensionAPI): void {
 
 export default function cursorSdkExtension(pi: ExtensionAPI): void {
   registerContextEstimate(pi);
+  const tracing = process.env.PI_CURSOR_SDK_TRACE === "1";
   // Process-wide SDK setting: set it only on opt-in, never reset a host value.
-  if (process.env.PI_CURSOR_SDK_DIAGNOSTIC_LOGS === "1")
-    configureCursorSdk({ local: { diagnosticLogs: true } });
+  if (tracing) configureCursorSdk({ local: { diagnosticLogs: true } });
   const textReuse =
     process.env.PI_CURSOR_SDK_REUSE_TEXT_AGENT === "1"
       ? createTextReuse()
@@ -64,8 +64,7 @@ export default function cursorSdkExtension(pi: ExtensionAPI): void {
     pi.on("thinking_level_select", textReuse.clear);
   }
   const measurePayload = process.env.PI_CURSOR_SDK_PAYLOAD_METRICS === "1";
-  const noteTrace =
-    process.env.PI_CURSOR_SDK_TRACE === "1" ? createTraceSink() : undefined;
+  const noteTrace = tracing ? createTraceSink() : undefined;
   const writeMetrics = (event: string, metrics: object) =>
     writeSync(2, `${JSON.stringify({ event, ...metrics })}\n`);
   let omittedModels = 0;

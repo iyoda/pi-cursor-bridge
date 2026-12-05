@@ -165,13 +165,11 @@ Start Pi with `PI_CURSOR_SDK_TRACE=1` to emit `cursor-sdk-trace` JSON lines on s
 
 Each trace entry has `sendMode`, `phase`, and monotonic `elapsedMs` since dispatch. An attempt can show SDK Run acquisition, the first non-empty text delta, summary observation, tool capture, cancellation (`confirmed`, `unconfirmed`, or `failed`), and Agent disposal or retention for reuse. Deltas can arrive before the Run handle. The `terminal` entry reports the bridge outcome, usage source, number of captured tool calls, and number of distinct model calls with observed usage. These are bridge observations, not billing or proof of remote termination. A pre-dispatch failure has no attempt trace. If cleanup is deferred, its late events are omitted after `terminal`.
 
-The trace does not print prompts, replies, thinking, tool inputs or results, SDK IDs, paths, credentials, raw events, or error messages. It does not enable SDK-internal logging. Other stderr output is not covered by these guarantees; keep captures private and share only the `cursor-sdk-trace` lines after reviewing them.
+The `cursor-sdk-trace` lines do not print prompts, replies, thinking, tool inputs or results, SDK IDs, paths, credentials, raw events, or error messages.
 
-### SDK-internal diagnostic logs
+`PI_CURSOR_SDK_TRACE=1` also turns on the SDK's own `diagnosticLogs` setting. The SDK then writes its internal warnings and errors to stderr as plain lines prefixed `cursor-sdk`, including an `[AGENT_ERROR_DIAGNOSTICS]` line with the request ID of each failed attempt and why it was retried or given up. The setting is process-wide and is applied when the extension loads; without the flag the bridge does not change it.
 
-Start Pi with `PI_CURSOR_SDK_DIAGNOSTIC_LOGS=1` to turn on the SDK's own `diagnosticLogs` setting. The SDK then writes its internal warnings and errors to stderr, one line each prefixed `cursor-sdk`, including an `[AGENT_ERROR_DIAGNOSTICS]` line with the request ID of each failed attempt and why it was retried or given up. This is off by default and independent of `PI_CURSOR_SDK_TRACE`. The setting is process-wide and is applied when the extension loads; without the flag the bridge does not change it.
-
-These lines are written by the SDK, so the trace guarantees above do not apply: they can contain request IDs, error messages, and other SDK details. Keep captures private and review them before sharing.
+The guarantees above cover only the `cursor-sdk-trace` JSON lines. SDK diagnostic lines and other stderr output can contain request IDs, error messages, and other SDK details. Keep captures private and share only the `cursor-sdk-trace` lines after reviewing them.
 
 ### Rate-limit errors
 
