@@ -173,7 +173,9 @@ The guarantees above cover only the `cursor-sdk-trace` JSON lines. SDK diagnosti
 
 ### Rate-limit errors
 
-When a request fails with the SDK's `RateLimitError`, the Pi error line includes the details it carries, for example `(retry after 30 s; 0 of 100 requests left; window resets 2026-12-04T06:00:00.000Z)`. Only the values the server sent are shown, and they are omitted if they would change Pi's retry decision. Pi's backoff is unchanged; the delay is informational.
+When an SDK call rejects with `RateLimitError` (an HTTP 429 from Cursor's API, such as listing models), the Pi error line includes the details it carries, for example `(retry after 30 s; 0 of 100 requests left; window resets 2026-12-04T06:00:00.000Z)`. Only the values the server sent are shown, and they are omitted if they would change Pi's retry decision. Pi's backoff is unchanged; the delay is informational.
+
+A rate limit hit while a run is in progress shows no details: the SDK reports run failures as a plain message and code (`RunError`), without the retry delay or quota window.
 
 ## Development
 
