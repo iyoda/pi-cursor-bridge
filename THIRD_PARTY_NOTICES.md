@@ -5,7 +5,8 @@ That license does not relicense dependencies or grant rights to Cursor services.
 
 ## Official Cursor SDK
 
-This project depends on the separately installed npm package `@cursor/sdk@1.3.1`.
+This project depends on the separately installed npm package `@cursor/sdk`.
+See the `dependencies` field in [`package.json`](./package.json) for the pinned version.
 The build leaves `@cursor/sdk` external: SDK source and platform binaries are not
 copied into this project's `dist/` or included in its npm tarball.
 
