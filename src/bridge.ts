@@ -22,30 +22,12 @@ import type {
 } from "@cursor/sdk";
 import type { Tool } from "@earendil-works/pi-ai";
 
-export interface PromptBreakdown {
-  instructionsBytes: number;
-  historyBytes: number;
-  toolResultsBytes: number;
-  promptToolsBytes: number;
-  harnessNotesBytes: number;
-  framingBytes: number;
-}
-
-export interface SendMetrics {
-  promptBytes: number;
-  promptBreakdown: PromptBreakdown | null;
-  sdkCustomToolsJsonBytes: number;
-  toolCount: number;
-}
-
-interface AttemptMetrics {
-  attemptId: string;
-  sendMode: "full-replay" | "delta";
-}
-type AttemptResultMetrics = AttemptMetrics & {
-  status: "finished" | "tool-capture" | "aborted" | "timeout" | "error";
-  firstTextMs: number | null;
-};
+import {
+  createAttemptObserver,
+  type AttemptHooks,
+  type PromptBreakdown,
+} from "./attempt-observer.js";
+export type { PromptBreakdown, SendMetrics } from "./attempt-observer.js";
 
 export interface CompletionRequest {
   apiKey: string;
@@ -84,43 +66,9 @@ export interface WorkspaceRemovalHooks {
   schedule(callback: () => void, ms: number): { unref?: () => void };
   remove(path: string): Promise<void>;
 }
-type UsageCounts = Pick<
-  TokenUsage,
-  "inputTokens" | "outputTokens" | "cacheReadTokens" | "cacheWriteTokens"
->;
-type UsageMetrics =
-  | { source: "unreported" }
-  | ({ source: "sdk-run" | "sdk-model-calls" | "estimate" } & UsageCounts);
-
-type TracePhase =
-  | {
-      phase:
-        | "dispatch"
-        | "run-acquired"
-        | "first-text"
-        | "summary-observed"
-        | "tool-captured"
-        | "cancel-requested"
-        | "agent-disposed"
-        | "agent-retained"
-        | "cleanup-failed"
-        | "cleanup-deferred";
-    }
-  | { phase: "cancel-result"; outcome: "confirmed" | "unconfirmed" | "failed" }
-  | {
-      phase: "terminal";
-      status: AttemptResultMetrics["status"];
-      usageSource: UsageMetrics["source"];
-      toolCalls: number;
-      modelCalls: number;
-    };
-
-export interface CompletionDependencies {
+export interface CompletionDependencies extends AttemptHooks {
   createAgent(options: AgentOptions): Promise<BridgeAgent>;
   workspaceRemoval?: WorkspaceRemovalHooks;
-  noteSend?(metrics: SendMetrics, attempt: AttemptMetrics): void;
-  noteUsage?(metrics: UsageMetrics, attempt: AttemptResultMetrics): void;
-  noteTrace?(entry: TracePhase & AttemptMetrics & { elapsedMs: number }): void;
 }
 export interface CapturedCall {
   id: string;
@@ -238,11 +186,8 @@ export async function runCompletion(
   let accepting = true;
   let reused = false;
   let dispatched = false;
-  let attempt: AttemptMetrics | undefined;
-  let dispatchedAt: number | undefined;
-  let firstTextMs: number | null = null;
-  const tracePhases = deps.noteTrace && new Set<TracePhase["phase"]>();
-  let traceClosed = false;
+  const observer = createAttemptObserver(deps);
+  const { trace } = observer;
   let sawSummary = false;
   let observingSummaries = true;
   let summaryObservation: Promise<boolean> | undefined;
@@ -338,33 +283,13 @@ export async function runCompletion(
       agent = await acquire(creation, (lateAgent) => cleanup(lateAgent));
     }
     signal.throwIfAborted();
-    if (deps.noteSend || deps.noteUsage || deps.noteTrace) {
-      attempt = {
-        attemptId: randomUUID(),
-        sendMode: reused ? "delta" : "full-replay",
-      };
-    }
-    if (attempt && deps.noteSend) {
-      try {
-        deps.noteSend(
-          {
-            promptBytes: Buffer.byteLength(request.prompt),
-            promptBreakdown: request.promptBreakdown ?? null,
-            sdkCustomToolsJsonBytes: Buffer.byteLength(
-              JSON.stringify(customTools),
-            ),
-            toolCount: request.tools.length,
-          },
-          attempt,
-        );
-      } catch {
-        // Diagnostics must not affect inference.
-      }
-    }
+    observer.dispatch(reused, () => ({
+      promptBytes: Buffer.byteLength(request.prompt),
+      promptBreakdown: request.promptBreakdown ?? null,
+      sdkCustomToolsJsonBytes: Buffer.byteLength(JSON.stringify(customTools)),
+      toolCount: request.tools.length,
+    }));
     dispatched = true;
-    if (attempt && (deps.noteUsage || deps.noteTrace))
-      dispatchedAt = performance.now();
-    trace({ phase: "dispatch" });
     const sending = agent.send(request.prompt, {
       onDelta: (event) => {
         pendingDeltas += 1;
@@ -390,15 +315,8 @@ export async function runCompletion(
         const delivery = (async () => {
           try {
             if (!accepting || signal.aborted || !include) return;
-            if (
-              dispatchedAt !== undefined &&
-              firstTextMs === null &&
-              update.type === "text-delta" &&
-              update.text.length
-            ) {
-              firstTextMs = Math.round(performance.now() - dispatchedAt);
-              trace({ phase: "first-text" });
-            }
+            if (update.type === "text-delta" && update.text.length)
+              observer.firstText();
             deadline.refresh();
             await request.onDelta?.(event);
             if (update.type === "text-delta") preamble += update.text;
@@ -508,9 +426,11 @@ export async function runCompletion(
     throw cause;
   }
   if (completed) {
-    recordUsage(
+    observer.recordUsage(
       "finished",
       completed.usage ? "sdk-run" : "unreported",
+      calls.length,
+      modelCalls.size,
       completed.usage,
     );
     return completed;
@@ -519,9 +439,11 @@ export async function runCompletion(
     const reported = sumModelCallUsage(modelCalls);
     const usage =
       reported ?? estimateCaptureUsage(request.prompt, preamble, calls);
-    recordUsage(
+    observer.recordUsage(
       "tool-capture",
       reported ? "sdk-model-calls" : "estimate",
+      calls.length,
+      modelCalls.size,
       usage,
     );
     return {
@@ -539,68 +461,12 @@ export async function runCompletion(
     const timedOut =
       signal.reason instanceof Error &&
       signal.reason.message === COMPLETION_TIMEOUT_ERROR;
-    recordUsage(
+    observer.recordUsage(
       timedOut ? "timeout" : signal.aborted ? "aborted" : "error",
       "unreported",
+      calls.length,
+      modelCalls.size,
     );
-  }
-
-  function trace(entry: TracePhase) {
-    if (
-      !attempt ||
-      dispatchedAt === undefined ||
-      traceClosed ||
-      !tracePhases ||
-      tracePhases.has(entry.phase)
-    )
-      return;
-    tracePhases.add(entry.phase);
-    if (entry.phase === "terminal") traceClosed = true;
-    try {
-      deps.noteTrace?.({
-        ...attempt,
-        ...entry,
-        elapsedMs: Math.round(performance.now() - dispatchedAt),
-      });
-    } catch {
-      // A diagnostic sink cannot affect the SDK lifecycle.
-    }
-  }
-
-  function recordUsage(
-    status: AttemptResultMetrics["status"],
-    source: UsageMetrics["source"],
-    usage?: TokenUsage,
-  ) {
-    trace({
-      phase: "terminal",
-      status,
-      usageSource: usage ? source : "unreported",
-      toolCalls: calls.length,
-      modelCalls: modelCalls.size,
-    });
-    if (!attempt || !deps.noteUsage) return;
-    const result = { ...attempt, status, firstTextMs };
-    try {
-      if (source === "unreported" || !usage) {
-        deps.noteUsage({ source: "unreported" }, result);
-      } else {
-        const { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens } =
-          usage;
-        deps.noteUsage(
-          {
-            source,
-            inputTokens,
-            outputTokens,
-            cacheReadTokens,
-            cacheWriteTokens,
-          },
-          result,
-        );
-      }
-    } catch {
-      // Diagnostics must not affect inference.
-    }
   }
 
   function unconfirmedCancel(
@@ -751,7 +617,7 @@ export async function runCompletion(
         cancelFailed = true;
         errors.push(error);
       }
-      if (tracePhases && !traceClosed && !cancelFailed) {
+      if (observer.tracing && !cancelFailed) {
         let confirmed = false;
         try {
           confirmed = activeRun.status === "cancelled";
