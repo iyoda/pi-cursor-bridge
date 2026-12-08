@@ -65,6 +65,13 @@ pi --no-extensions --no-builtin-tools --no-mcp --no-skills \
 - Also try two independent calls and check that the returned calls match the execution count.
   Because the extension stops at the first capture, returning both calls in the same completion is not required.
 
+### Bounded probe for Pi 1.8.0 and Cursor SDK 1.5.3
+
+From a source checkout, run `npm ci --ignore-scripts` and `npm run build`. First run
+`node scripts/tool-roundtrip.mjs --rehearse`: it loads the built extension with a real Pi session but replaces SDK Agent creation with a fake. It does not read a saved key. This script is not shipped in the npm package.
+
+Only after satisfying the account and billing preconditions above and approving **at most two live bridge sends**, set `CURSOR_API_KEY` in the environment and run `node scripts/tool-roundtrip.mjs --live` once. Do not retry a failure automatically. The probe pins the installed versions, starts with private temporary settings and an empty working directory, disables Pi retries and compaction, and allows only the synthetic `smoke_echo` tool. A duplicate execution or third completion is refused. The result is a fresh marker, absent from the initial request. The probe requires two distinct send/usage pairs (confirmed tool capture then finish), one Pi execution, exact result recall, and no request-owned workspace left after the cleanup sweeps. Its wall-clock watchdog is not a billing cap. A failed live probe retains its private directory in case SDK cleanup is incomplete; inspect it locally and delete it only after the SDK has stopped. Record only the summary and versions, not raw SDK output.
+
 ## 3. Permission denial
 
 `/smoke-deny` blocks the same test tool in Pi's `tool_call` hook.
