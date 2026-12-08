@@ -1,5 +1,9 @@
 # Live validation results
 
+## Pi 1.8.0 / Cursor SDK 1.5.3: tool handoff
+
+**Live: not run.** No dedicated, billing-limited test key was supplied. The [bounded probe](live-validation.md#bounded-probe-for-pi-180-and-cursor-sdk-153) passed its offline rehearsal on Node 26.14.0: the built extension made two fake SDK sends, Pi executed the tool once, the final reply matched the fresh result, and no bridge workspace remained. This does not validate real SDK cancellation or model behavior.
+
 ## Tool replay: explicit handoff-note comparison
 
 The built extension and Cursor SDK 1.4.2 ran one tool round trip per arm on `cursor-sdk/auto` (four SDK sends total). Only the candidate's result-bearing send appended an already-executed handoff note. Both arms used the same no-I/O tool schema, a fresh synthetic return value absent from the initial prompt, and disabled retry, compaction, and Agent reuse. At the SDK send boundary, both follow-ups contained the intact successful result paired with the original call ID and name.
