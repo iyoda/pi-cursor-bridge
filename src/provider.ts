@@ -51,6 +51,7 @@ import type {
 import type { TextReuse } from "./text-reuse.js";
 
 export interface ProviderDependencies {
+  useRunLimits?: boolean;
   textReuse?: TextReuse;
   measurePayload?: boolean;
   savings?: {
@@ -391,9 +392,18 @@ export function createCursorSdkProvider(deps: ProviderDependencies) {
         );
         clearDeadline = deadline.clear;
         const { signal } = deadline;
-        // Pi may attach maxTokens for its own budget, including through a
-        // virtual model. The SDK has no output cap, so the value is not
-        // forwarded and does not reject the request.
+        // Run limits require account access. Pi can supply maxTokens on
+        // internal requests even without a user override.
+        const maxOutputTokens = deps.useRunLimits
+          ? options?.maxTokens
+          : undefined;
+        if (
+          maxOutputTokens !== undefined &&
+          (!Number.isSafeInteger(maxOutputTokens) || maxOutputTokens < 1)
+        )
+          throw new Error(
+            "Cursor run limits require maxTokens to be a positive safe integer.",
+          );
         if (
           options?.fetch ||
           options?.temperature !== undefined ||
@@ -477,6 +487,7 @@ export function createCursorSdkProvider(deps: ProviderDependencies) {
         let idleStopped = false;
         const result = await deps.complete({
           apiKey,
+          maxOutputTokens,
           model: selection,
           prompt: payload.prompt,
           promptBreakdown,
@@ -542,6 +553,7 @@ export function createCursorSdkProvider(deps: ProviderDependencies) {
         }
         if (
           result.calls.length === 0 &&
+          result.stopReason !== "length" &&
           !output.content.some(
             (part) => part.type === "text" && part.text.trim(),
           )
@@ -575,7 +587,9 @@ export function createCursorSdkProvider(deps: ProviderDependencies) {
             partial: output,
           });
         }
-        output.stopReason = result.calls.length ? "toolUse" : "stop";
+        output.stopReason = result.calls.length
+          ? "toolUse"
+          : (result.stopReason ?? "stop");
         if (lease) {
           const textParts = output.content.filter(
             (part) => part.type === "text",

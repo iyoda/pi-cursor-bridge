@@ -1,8 +1,27 @@
 # Live validation results
 
+## Pi 1.8.0 / Cursor SDK 1.5.3 and 1.5.6
+
+**Live comparison passed on 2026-12-10.** Pi resolved its configured `cursor-sdk` credential with the operator's approval. Both SDKs loaded the same bridge bundle on Node 26.14.0 and Pi 1.8.0. Each made four sends to `cursor-sdk/auto`, with Thinking off and fresh private settings and workspaces. The tool round trip also passed offline before the live comparison.
+
+| SDK   | Attempt              | Bridge outcome | First text (ms) | SDK input | SDK output | Cache read | Cache write |
+| ----- | -------------------- | -------------- | --------------: | --------: | ---------: | ---------: | ----------: |
+| 1.5.3 | Interrupt            | aborted        |           4,786 |         — |          — |          — |           — |
+| 1.5.3 | Tool request         | tool-capture   |           5,638 |     5,786 |         92 |      2,304 |           0 |
+| 1.5.3 | Reply to tool result | finished       |           5,364 |     6,022 |        525 |      2,304 |           0 |
+| 1.5.3 | Short reply          | finished       |           6,968 |     3,876 |        123 |        384 |           0 |
+| 1.5.6 | Interrupt            | aborted        |           4,130 |         — |          — |          — |           — |
+| 1.5.6 | Tool request         | tool-capture   |           3,646 |     5,777 |         95 |        512 |           0 |
+| 1.5.6 | Reply to tool result | finished       |          11,391 |     6,006 |      1,385 |        512 |           0 |
+| 1.5.6 | Short reply          | finished       |           3,820 |     3,881 |        102 |      1,024 |           0 |
+
+Both interrupted requests stopped after the first text delta, and the SDK confirmed cancellation. Each tool request also ended in confirmed cancellation before Pi executed the no-I/O tool once. Each follow-up returned its fresh marker exactly. The bridge recorded no usage for interrupted runs (—). Tool-capture counters came from completed model calls and may be partial. The remaining counters came from the finished runs. No retries occurred, and zero bridge workspaces remained after the cleanup sweeps.
+
+Both short requests supplied Pi `maxTokens: 64` and returned the expected word. Only 1.5.6 enabled `PI_CURSOR_SDK_RUN_LIMITS=1`. Its run accepted the budget and finished with 102 reported output tokens, consistent with the SDK checking its budget between model calls. The live cases did not trigger `run_limit_reached`. The conversion to Pi's `length` stop reason is covered by offline tests.
+
 ## Pi 1.8.0 / Cursor SDK 1.5.3: tool handoff
 
-**Live: passed on 2026-12-08.** The [bounded probe](live-validation.md#bounded-probe-for-pi-180-and-cursor-sdk-153) ran once on Node 26.14.0, Pi 1.8.0 and Cursor SDK 1.5.3 with `cursor-sdk/auto`, Thinking off. The operator authorized use of an existing SDK credential instead of a dedicated test key. The built extension reported two distinct send/usage pairs: confirmed tool capture, then a finished reply. Pi executed the no-I/O tool exactly once, the final reply matched its fresh synthetic result, and no bridge workspace remained in the private temporary directory after the cleanup sweeps. No retry was attempted. The offline rehearsal also passed. This single round trip does not establish billed cost or validate other models or failure paths.
+**Live: passed on 2026-12-08.** The [bounded probe](live-validation.md#bounded-tool-handoff-probe) ran once on Node 26.14.0, Pi 1.8.0 and Cursor SDK 1.5.3 with `cursor-sdk/auto`, Thinking off. The operator authorized use of an existing SDK credential instead of a dedicated test key. The built extension reported two distinct send/usage pairs: confirmed tool capture, then a finished reply. Pi executed the no-I/O tool exactly once, the final reply matched its fresh synthetic result, and no bridge workspace remained in the private temporary directory after the cleanup sweeps. No retry was attempted. The offline rehearsal also passed. This single round trip does not establish billed cost or validate other models or failure paths.
 
 ## Tool replay: explicit handoff-note comparison
 

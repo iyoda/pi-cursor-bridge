@@ -435,12 +435,25 @@ describe("Pi provider stream", () => {
   });
 
   it.each([1, 8192, 0, -1, NaN, Infinity])(
-    "ignores an explicit maxTokens budget and still dispatches (%s)",
+    "keeps maxTokens local when SDK run limits are disabled (%s)",
     async (maxTokens) => {
       const deps = dependencies();
       const events = await collect(stream(deps, { maxTokens }));
       expect(events.at(-1)?.type).toBe("done");
       expect(deps.complete).toHaveBeenCalledTimes(1);
+      expect(
+        vi.mocked(deps.complete).mock.calls[0]![0].maxOutputTokens,
+      ).toBeUndefined();
+    },
+  );
+  it.each([0, -1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1])(
+    "rejects an invalid opted-in output budget before dispatch (%s)",
+    async (maxTokens) => {
+      const deps = { ...dependencies(), useRunLimits: true };
+      const result = await stream(deps, { maxTokens }).result();
+      expect(result.stopReason).toBe("error");
+      expect(result.errorMessage).toContain("positive safe integer");
+      expect(deps.complete).not.toHaveBeenCalled();
     },
   );
   it.each([

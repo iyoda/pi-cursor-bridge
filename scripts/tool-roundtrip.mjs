@@ -106,8 +106,14 @@ async function probe() {
         new URL(`../node_modules/${pkg}/package.json`, import.meta.url),
       ),
     ).version;
-  assert.equal(version("@earendil-works/pi-coding-agent"), "1.8.0");
-  assert.equal(version("@cursor/sdk"), "1.5.3");
+  const manifest = JSON.parse(
+    readFileSync(new URL("../package.json", import.meta.url), "utf8"),
+  );
+  assert.equal(
+    version("@earendil-works/pi-coding-agent"),
+    manifest.devDependencies["@earendil-works/pi-coding-agent"],
+  );
+  assert.equal(version("@cursor/sdk"), manifest.dependencies["@cursor/sdk"]);
   const { Agent } = await import("@cursor/sdk");
   const { InMemoryCredentialStore, InMemoryModelsStore, getCurrentTools } =
     await import("@earendil-works/pi-ai");

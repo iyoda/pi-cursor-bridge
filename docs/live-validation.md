@@ -65,7 +65,7 @@ pi --no-extensions --no-builtin-tools --no-mcp --no-skills \
 - Also try two independent calls and check that the returned calls match the execution count.
   Because the extension stops at the first capture, returning both calls in the same completion is not required.
 
-### Bounded probe for Pi 1.8.0 and Cursor SDK 1.5.3
+### Bounded tool handoff probe
 
 From a source checkout, run `npm ci --ignore-scripts` and `npm run build`. First run
 `node scripts/tool-roundtrip.mjs --rehearse`: it loads the built extension with a real Pi session but replaces SDK Agent creation with a fake. It does not read a saved key. This script is not shipped in the npm package.

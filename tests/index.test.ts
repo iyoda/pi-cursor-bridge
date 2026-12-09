@@ -132,6 +132,61 @@ describe("cursor-sdk extension wiring", () => {
   });
 
   it.each([undefined, "1"])(
+    "passes only the current request's output budget to an enabled SDK run (flag %s)",
+    async (flag) => {
+      vi.stubEnv("PI_CURSOR_SDK_RUN_LIMITS", flag);
+      const send = vi.fn(
+        async (_prompt: string, options: Parameters<SDKAgent["send"]>[1]) => {
+          const limited = options?.limits !== undefined;
+          const status = limited ? "error" : "finished";
+          return {
+            status,
+            stream: async function* () {},
+            wait: async () => ({
+              status,
+              result: limited ? "partial answer" : "answer",
+              usage: {
+                inputTokens: 8,
+                outputTokens: 6,
+                cacheReadTokens: 2,
+                cacheWriteTokens: 0,
+                totalTokens: 14,
+              },
+              error: limited
+                ? {
+                    code: "run_limit_reached",
+                    message: "Output budget reached.",
+                  }
+                : undefined,
+            }),
+          };
+        },
+      );
+      vi.spyOn(Agent, "create").mockResolvedValue({
+        send,
+        async [Symbol.asyncDispose]() {},
+      } as unknown as SDKAgent);
+      const config = providerConfig();
+      const invoke = (maxTokens?: number) =>
+        config.streamSimple!(model, normalizeContext({ messages: [] }), {
+          apiKey: "fixture-key",
+          maxTokens,
+        }).result();
+      expect(await invoke(4)).toMatchObject({
+        stopReason: flag ? "length" : "stop",
+        content: [{ type: "text", text: flag ? "partial answer" : "answer" }],
+        usage: { input: 6, cacheRead: 2, output: 6, totalTokens: 14 },
+      });
+      expect(send.mock.calls[0]![1]?.limits).toEqual(
+        flag ? { maxOutputTokens: 4 } : undefined,
+      );
+      expect((await invoke()).stopReason).toBe("stop");
+      expect(send.mock.calls[1]![1]).not.toHaveProperty("limits");
+      expect(send).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it.each([undefined, "1"])(
     "reuses only an opted-in text successor (flag %s)",
     async (flag) => {
       vi.stubEnv("PI_CURSOR_SDK_REUSE_TEXT_AGENT", flag);
