@@ -2,6 +2,12 @@
 
 User-visible changes are recorded here. Headings match the `version` field in `package.json`.
 
+## [0.1.6]
+
+- Keep SDK attempt diagnostics separate from run cleanup and tool handoff. The diagnostic events and the requirement for confirmed cancellation before Pi receives executable calls are unchanged.
+- Add a checkout-only tool handoff probe and record one successful live round trip on Pi 1.8.0 and Cursor SDK 1.5.3. The probe is not included in the npm package or run by default.
+- Point the shipped third-party notice to the SDK version in the manifest. Update the development Pi tree to use patched `minimatch`; the runtime Cursor SDK and Pi peer dependencies are unchanged.
+
 ## [0.1.5]
 
 - Fix `pi install npm:@iyoda/pi-cursor-bridge` failing to load with `Cannot find module 'zod'`. Pi installs packages without peer dependencies, so `zod`, which `@cursor/sdk` requires as a peer, is now a direct dependency.
