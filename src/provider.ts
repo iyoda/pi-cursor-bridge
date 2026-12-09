@@ -392,8 +392,8 @@ export function createCursorSdkProvider(deps: ProviderDependencies) {
         );
         clearDeadline = deadline.clear;
         const { signal } = deadline;
-        // Run limits require account access. Pi can supply maxTokens on
-        // internal requests even without a user override.
+        // Only forward a caller's explicit budget. Pi 1.8.0 leaves maxTokens
+        // unset for ordinary turns and built-in compaction summaries.
         const maxOutputTokens = deps.useRunLimits
           ? options?.maxTokens
           : undefined;

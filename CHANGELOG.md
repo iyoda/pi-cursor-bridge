@@ -2,9 +2,11 @@
 
 User-visible changes are recorded here. Headings match the `version` field in `package.json`.
 
-## [0.1.6]
+## [0.1.7]
 
-- Update `@cursor/sdk` to 1.5.6. Accounts with SDK run limits can enable `PI_CURSOR_SDK_RUN_LIMITS=1` to apply Pi’s per-request output budget between model calls. Pi receives partial text and reported usage when the budget stops a run.
+- Update `@cursor/sdk` to 1.5.6. Accounts with SDK run limits can enable `PI_CURSOR_SDK_RUN_LIMITS=1` to apply a request’s explicit `maxTokens` budget between model calls. When the SDK stops a run at its budget, the provider returns partial text, reported usage and Pi’s `length` stop reason. Pi 1.8.0 may then compact and retry once.
+
+## [0.1.6]
 
 - Keep SDK attempt diagnostics separate from run cleanup and tool handoff. The diagnostic events and the requirement for confirmed cancellation before Pi receives executable calls are unchanged.
 - Add a checkout-only tool handoff probe and record one successful live round trip on Pi 1.8.0 and Cursor SDK 1.5.3. The probe is not included in the npm package or run by default.
