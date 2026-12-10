@@ -6,7 +6,6 @@ User-visible changes are recorded here. Headings match the `version` field in `p
 
 - `PI_CURSOR_SDK_TRACE=1` also enables the SDK's internal diagnostic lines (`diagnosticLogs`) on stderr. They are not covered by the trace's content guarantees.
 - Show the retry delay and the `X-RateLimit-*` quota window in Pi's error line when an SDK call rejects with `RateLimitError` (an HTTP 429 from Cursor's API, such as listing models). Rate limits during a run show no details, because the SDK does not report them for run failures.
-- Use `@cursor/sdk` `1.5.5` as the runtime dependency.
 
 ## [0.1.7]
 
