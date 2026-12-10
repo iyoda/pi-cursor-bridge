@@ -88,6 +88,45 @@ function toolCallStarted(callId = "sdk-call") {
 }
 
 describe("official SDK completion", () => {
+  it("discards captured tools when the SDK reports an output limit before handoff", async () => {
+    const h = harness();
+    const noteUsage = vi.fn();
+    h.send.mockImplementation(async (_prompt, opts) => {
+      void Promise.resolve(
+        h.options.local!.customTools!.pi_tool_0!.execute({}, {}),
+      ).catch(() => {});
+      await opts?.onDelta?.({ update: toolCallStarted() });
+      return h.run;
+    });
+    h.setStatus("error");
+    vi.mocked(h.run.wait).mockResolvedValue({
+      id: "limited",
+      status: "error",
+      result: "Partial",
+      usage,
+      error: { code: "run_limit_reached", message: "Output budget reached." },
+    });
+    const result = await runCompletion(
+      {
+        ...request,
+        maxOutputTokens: 1,
+        tools: [{ name: "echo", description: "test tool", parameters: {} }],
+      },
+      { ...h, noteUsage },
+    );
+    expect(result).toEqual({
+      calls: [],
+      text: "Partial",
+      stopReason: "length",
+      usage,
+    });
+    expect(h.run.cancel).not.toHaveBeenCalled();
+    expect(h.dispose).toHaveBeenCalledOnce();
+    expect(noteUsage).toHaveBeenCalledWith(
+      expect.objectContaining({ source: "sdk-run" }),
+      expect.objectContaining({ status: "length" }),
+    );
+  });
   it("records one metadata-only event per send attempt, including a failed send", async () => {
     const h = harness();
     const noteSend = vi.fn();
@@ -893,7 +932,7 @@ describe("official SDK completion", () => {
       h.options.local!.customTools!.pi_tool_0!.execute({}, {}),
     ).rejects.toThrow(/closed/);
   });
-  it("returns assistant text that arrived before a captured tool", async () => {
+  it("returns the preamble and captured tool when handoff wins on a limited run", async () => {
     const h = harness();
     h.send.mockImplementation(async (_message, opts) => {
       await opts?.onDelta?.({
@@ -906,12 +945,20 @@ describe("official SDK completion", () => {
         ),
       ).catch(() => {});
       await opts?.onDelta?.({ update: toolCallStarted("sdk-call") });
+      await opts?.onDelta?.({
+        update: {
+          type: "model-call-completed",
+          modelCallId: "sdk-call-model",
+          usage,
+        },
+      });
       return h.run;
     });
     vi.mocked(h.run.wait).mockImplementation(() => new Promise(() => {}));
     const result = await runCompletion(
       {
         ...request,
+        maxOutputTokens: 1,
         tools: [
           {
             name: "read",
@@ -925,8 +972,11 @@ describe("official SDK completion", () => {
     expect(result).toMatchObject({
       text: "Read the file.",
       calls: [{ id: "sdk-call", name: "read", arguments: { path: "a.ts" } }],
+      usage,
     });
+    expect(result.stopReason).toBeUndefined();
     expect(h.run.cancel).toHaveBeenCalledOnce();
+    expect(h.run.status).toBe("cancelled");
   });
 
   it.each([false, true])(

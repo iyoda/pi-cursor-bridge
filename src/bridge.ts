@@ -31,6 +31,7 @@ export type { PromptBreakdown, SendMetrics } from "./attempt-observer.js";
 
 export interface CompletionRequest {
   apiKey: string;
+  maxOutputTokens?: number;
   model: ModelSelection;
   prompt: string;
   promptBreakdown?: PromptBreakdown | null;
@@ -77,6 +78,7 @@ export interface CapturedCall {
 }
 export interface CompletionResult {
   calls: CapturedCall[];
+  stopReason?: "length";
   text?: string;
   usage?: TokenUsage;
 }
@@ -291,6 +293,9 @@ export async function runCompletion(
     }));
     dispatched = true;
     const sending = agent.send(request.prompt, {
+      ...(request.maxOutputTokens !== undefined && {
+        limits: { maxOutputTokens: request.maxOutputTokens },
+      }),
       onDelta: (event) => {
         pendingDeltas += 1;
         const update = event.update;
@@ -341,7 +346,19 @@ export async function runCompletion(
     );
     if (result && typeof result === "object") raced = result;
     signal.throwIfAborted();
-    if (calls.length) {
+    if (
+      request.maxOutputTokens !== undefined &&
+      result?.status === "error" &&
+      result.error?.code === "run_limit_reached"
+    ) {
+      finished = true;
+      completed = {
+        calls: [],
+        stopReason: "length",
+        text: result.result,
+        usage: result.usage,
+      };
+    } else if (calls.length) {
       await untilAborted(handoff, signal);
       signal.throwIfAborted();
     } else {
@@ -381,6 +398,7 @@ export async function runCompletion(
         agent &&
         workspace &&
         !signal.aborted &&
+        completed?.stopReason !== "length" &&
         !sawSummary &&
         startedIds.size === 0 &&
         completed?.text?.trim()
@@ -427,7 +445,7 @@ export async function runCompletion(
   }
   if (completed) {
     observer.recordUsage(
-      "finished",
+      completed.stopReason ?? "finished",
       completed.usage ? "sdk-run" : "unreported",
       calls.length,
       modelCalls.size,

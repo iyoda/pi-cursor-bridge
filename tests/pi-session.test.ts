@@ -82,6 +82,7 @@ describe("real Pi request compatibility", () => {
   });
   it("runs an ordinary Pi turn without inventing an explicit maxTokens limit", async () => {
     const deps: ProviderDependencies = {
+      useRunLimits: true,
       complete: vi.fn(async () => ({ calls: [], text: "offline reply" })),
       listModels: vi.fn(async () => []),
       login: vi.fn(),
@@ -96,6 +97,9 @@ describe("real Pi request compatibility", () => {
         });
         await session.prompt("Say hello");
         expect(deps.complete).toHaveBeenCalledTimes(1);
+        expect(
+          vi.mocked(deps.complete).mock.calls[0]![0].maxOutputTokens,
+        ).toBeUndefined();
         const final = session.messages.at(-1);
         expect(final?.role === "assistant" && final.stopReason).toBe("stop");
         expect(final?.role === "assistant" && final.content).toEqual([

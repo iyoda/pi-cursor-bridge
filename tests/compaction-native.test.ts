@@ -3,45 +3,65 @@ import type { CompletionRequest } from "../src/bridge.js";
 import { withOfflinePiSession } from "./offline-session.js";
 
 const checkpoint = "Offline checkpoint: step two remains.";
-const usage = (inputTokens: number) => ({
+const usage = (inputTokens: number, outputTokens = 20) => ({
   inputTokens,
-  outputTokens: 20,
+  outputTokens,
   cacheReadTokens: 0,
   cacheWriteTokens: 0,
-  totalTokens: inputTokens + 20,
+  totalTokens: inputTokens + outputTokens,
 });
 
-it.each(["threshold", "overflow"] as const)(
+it.each(["threshold", "overflow", "length"] as const)(
   "replays compacted context with native Pi: %s",
   async (reason) => {
     const steps: string[] = [];
+    const partial = "Partial answer from the limited run.";
     let sawCheckpoint = false;
-    const complete = vi.fn(async ({ prompt }: CompletionRequest) => {
-      if (
-        prompt.includes("Create a structured context checkpoint summary") ||
-        prompt.includes("Create a concise checkpoint of the user's request")
-      ) {
-        steps.push("summary");
-        return { calls: [], text: checkpoint, usage: usage(100) };
-      }
-      if (prompt.includes(checkpoint)) {
-        sawCheckpoint = true;
-        steps.push("resumed");
-        return { calls: [], text: "Step two done.", usage: usage(100) };
-      }
-      if (steps.length === 0) {
-        steps.push("seed");
-        return { calls: [], text: "Step one done.", usage: usage(100) };
-      }
-      steps.push("work");
-      if (reason === "overflow") {
-        throw new Error("This request exceeds the context window.");
-      }
-      return { calls: [], text: "Step two remains.", usage: usage(60_000) };
-    });
+    const complete = vi.fn(
+      async ({ prompt, maxOutputTokens }: CompletionRequest) => {
+        expect(prompt).not.toContain(partial);
+        if (
+          prompt.includes("Create a structured context checkpoint summary") ||
+          prompt.includes("Create a concise checkpoint of the user's request")
+        ) {
+          steps.push("summary");
+          expect(maxOutputTokens).toBeUndefined();
+          return { calls: [], text: checkpoint, usage: usage(100) };
+        }
+        if (prompt.includes(checkpoint)) {
+          sawCheckpoint = true;
+          steps.push("resumed");
+          expect(maxOutputTokens).toBeUndefined();
+          return { calls: [], text: "Step two done.", usage: usage(100) };
+        }
+        if (steps.length === 0) {
+          steps.push("seed");
+          return { calls: [], text: "Step one done.", usage: usage(100) };
+        }
+        steps.push("work");
+        if (reason === "overflow") {
+          throw new Error("This request exceeds the context window.");
+        }
+        if (reason === "length") {
+          expect(maxOutputTokens).toBe(64);
+          return {
+            calls: [],
+            text: partial,
+            stopReason: "length" as const,
+            usage: usage(100, 102),
+          };
+        }
+        return { calls: [], text: "Step two remains.", usage: usage(60_000) };
+      },
+    );
     await withOfflinePiSession(
       "pi-cursor-native-compact-",
-      { complete, listModels: vi.fn(async () => []), login: vi.fn() },
+      {
+        complete,
+        useRunLimits: true,
+        listModels: vi.fn(async () => []),
+        login: vi.fn(),
+      },
       async ({ runtime, start }) => {
         const { session, manager } = await start({
           model: runtime.getModel("cursor-sdk", "auto")!,
@@ -63,10 +83,21 @@ it.each(["threshold", "overflow"] as const)(
         });
         try {
           await session.prompt("Finish step one.");
+          if (reason === "length") {
+            // Simulate a caller setting a budget for this request only.
+            const stream = runtime.streamSimple.bind(runtime);
+            vi.spyOn(runtime, "streamSimple").mockImplementationOnce(
+              (model, context, options) =>
+                stream(model, context, { ...options, maxTokens: 64 }),
+            );
+          }
           await session.prompt("Perform step two.");
           await session.waitForIdle();
           expect(completed).toEqual([
-            { reason, willRetry: reason === "overflow" },
+            {
+              reason: reason === "length" ? "overflow" : reason,
+              willRetry: reason !== "threshold",
+            },
           ]);
           expect(
             manager.getBranch().filter((entry) => entry.type === "compaction"),
@@ -87,6 +118,20 @@ it.each(["threshold", "overflow"] as const)(
             true,
           );
           expect(sawCheckpoint).toBe(true);
+          if (reason === "length") {
+            expect(manager.getBranch()).toContainEqual(
+              expect.objectContaining({
+                type: "message",
+                message: expect.objectContaining({
+                  stopReason: "length",
+                  content: [{ type: "text", text: partial }],
+                }),
+              }),
+            );
+            expect(
+              JSON.stringify(manager.buildSessionProjection().messages),
+            ).not.toContain(partial);
+          }
           expect(session.messages.at(-1)).toMatchObject({
             role: "assistant",
             stopReason: "stop",

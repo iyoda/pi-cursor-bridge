@@ -71,6 +71,7 @@ export default function cursorSdkExtension(pi: ExtensionAPI): void {
     CURSOR_SDK_PROVIDER,
     createCursorSdkRegistration({
       measurePayload,
+      useRunLimits: process.env.PI_CURSOR_SDK_RUN_LIMITS === "1",
       textReuse,
       savings: {
         trimToolResults: process.env.PI_CURSOR_SDK_TRIM_TOOL_RESULTS === "1",

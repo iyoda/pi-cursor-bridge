@@ -22,7 +22,8 @@ interface AttemptMetrics {
   sendMode: "full-replay" | "delta";
 }
 type AttemptResultMetrics = AttemptMetrics & {
-  status: "finished" | "tool-capture" | "aborted" | "timeout" | "error";
+  status:
+    "finished" | "length" | "tool-capture" | "aborted" | "timeout" | "error";
   firstTextMs: number | null;
 };
 
