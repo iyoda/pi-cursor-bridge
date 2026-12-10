@@ -165,7 +165,17 @@ Start Pi with `PI_CURSOR_SDK_TRACE=1` to emit `cursor-sdk-trace` JSON lines on s
 
 Each trace entry has `sendMode`, `phase`, and monotonic `elapsedMs` since dispatch. An attempt can show SDK Run acquisition, the first non-empty text delta, summary observation, tool capture, cancellation (`confirmed`, `unconfirmed`, or `failed`), and Agent disposal or retention for reuse. Deltas can arrive before the Run handle. The `terminal` entry reports the bridge outcome, usage source, number of captured tool calls, and number of distinct model calls with observed usage. These are bridge observations, not billing or proof of remote termination. A pre-dispatch failure has no attempt trace. If cleanup is deferred, its late events are omitted after `terminal`.
 
-The trace does not print prompts, replies, thinking, tool inputs or results, SDK IDs, paths, credentials, raw events, or error messages. It does not enable SDK-internal logging. Other stderr output is not covered by these guarantees; keep captures private and share only the `cursor-sdk-trace` lines after reviewing them.
+The `cursor-sdk-trace` lines do not print prompts, replies, thinking, tool inputs or results, SDK IDs, paths, credentials, raw events, or error messages.
+
+`PI_CURSOR_SDK_TRACE=1` also turns on the SDK's own `diagnosticLogs` setting. The SDK then writes its internal warnings and errors to stderr as plain lines prefixed `cursor-sdk`, which can include an `[AGENT_ERROR_DIAGNOSTICS]` line with a failed attempt's request ID and why it was retried or given up. A missing line does not mean no attempt failed. The setting is process-wide and is applied when the extension loads; without the flag the bridge does not change it.
+
+The guarantees above cover only the `cursor-sdk-trace` JSON lines. SDK diagnostic lines and other stderr output can contain request IDs, error messages, and other SDK details. Keep captures private and share only the `cursor-sdk-trace` lines after reviewing them.
+
+### Rate-limit errors
+
+When an SDK call rejects with `RateLimitError` (an HTTP 429 from Cursor's API, such as listing models), the Pi error line includes the details it carries, for example `(retry after 30 s; 0 of 100 requests left; window resets 2026-12-04T06:00:00.000Z)`. Only the values the server sent are shown, and they are omitted if they would change Pi's retry decision. Pi's backoff is unchanged; the delay is informational.
+
+A rate limit hit while a run is in progress shows no details: the SDK reports run failures as a plain message and code (`RunError`), without the retry delay or quota window.
 
 ## Development
 
