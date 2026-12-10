@@ -76,7 +76,7 @@
     "tsup": "^9.0.0",
     "typebox": "1.4.8",
     "typescript": "^6.0.0",
-    "vitest": "^4.0.0"
+    "vitest": "^5.1.2"
   },
   "overrides": {
     "@earendil-works/pi-coding-agent@1.8.0": {
