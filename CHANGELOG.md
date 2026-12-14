@@ -2,10 +2,11 @@
 
 User-visible changes are recorded here. Headings match the `version` field in `package.json`.
 
-## [Unreleased]
+## [0.1.8]
 
 - `PI_CURSOR_SDK_TRACE=1` also enables the SDK's internal diagnostic lines (`diagnosticLogs`) on stderr. They are not covered by the trace's content guarantees.
 - Show the retry delay and the `X-RateLimit-*` quota window in Pi's error line when an SDK call rejects with `RateLimitError` (an HTTP 429 from Cursor's API, such as listing models). Rate limits during a run show no details, because the SDK does not report them for run failures.
+- Update the development baseline to Pi 1.9.0. CI checks offline upgrades of the packed extension on Pi 1.5.2, 1.6.0, 1.6.1, and 1.9.0. The Pi peer ranges are unchanged.
 
 ## [0.1.7]
 
