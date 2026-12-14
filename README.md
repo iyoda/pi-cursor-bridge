@@ -10,7 +10,7 @@ The Cursor SDK is an agent SDK, not a model-inference API. This extension is a t
 ## Requirements and startup
 
 - Node.js 22.19 or later
-- Pi 1.8.0 is the development baseline. CI checks offline upgrades with the packed extension on Pi 1.5.2, 1.6.0, 1.6.1, and the development version, including restoration of an older saved model and Thinking setting. See the live validation results for the versions exercised with real inference.
+- Pi 1.9.0 is the development baseline. CI checks offline upgrades with the packed extension on Pi 1.5.2, 1.6.0, 1.6.1, and the development version, including restoration of an older saved model and Thinking setting. See the live validation results for the versions exercised with real inference.
 - A Cursor SDK user or service-account API key
 
 ### Install from npm
