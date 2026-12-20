@@ -2,6 +2,10 @@
 
 User-visible changes are recorded here. Headings match the `version` field in `package.json`.
 
+## [Unreleased]
+
+- Prompt the model to change approach after three consecutive turns repeat a call with the same result. After five identical tool batches and results, pause before the next Cursor request. Send a new instruction to resume.
+
 ## [0.1.8]
 
 - `PI_CURSOR_SDK_TRACE=1` also enables the SDK's internal diagnostic lines (`diagnosticLogs`) on stderr. They are not covered by the trace's content guarantees.
