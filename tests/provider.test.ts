@@ -13,6 +13,7 @@ import {
   createCursorSdkProvider,
   type ProviderDependencies,
 } from "../src/provider.js";
+import { createCursorSdkRegistration } from "../src/registration.js";
 
 const model: Model<"cursor-sdk-api"> = {
   type: "chat",
@@ -109,12 +110,78 @@ function repeatedTurns(count: number, varyCommand = false) {
   return messages;
 }
 
+it("leaves repetition policy to the extension when using pi-ai alone", async () => {
+  const deps = dependencies();
+  for (const count of [3, 5]) {
+    const context = normalizeContext({ messages: repeatedTurns(count) });
+    const reply = await stream(deps, {}, { context }).result();
+    expect(reply.stopReason).toBe("stop");
+  }
+  expect(deps.complete).toHaveBeenCalledTimes(2);
+  for (const [request] of vi.mocked(deps.complete).mock.calls)
+    expect(request.prompt).not.toContain("Change approach");
+});
+
+it("replays a parallel tool turn into a fresh pi-ai provider without a session ID", async () => {
+  const first = dependencies();
+  const calls = ["a", "b"].map((id) => ({
+    id,
+    name: "read",
+    arguments: { path: id },
+  }));
+  vi.mocked(first.complete).mockResolvedValueOnce({ calls });
+  const user = {
+    role: "user",
+    content: "Compare both files",
+    timestamp: 1,
+  } as const;
+  const assistant = await stream(
+    first,
+    {},
+    { context: normalizeContext({ messages: [user] }) },
+  ).result();
+  expect(assistant.stopReason).toBe("toolUse");
+  expect(assistant.content).toEqual(
+    calls.map((call) => ({ type: "toolCall", ...call })),
+  );
+  const results = ["b", "a"].map((id) => ({
+    role: "toolResult" as const,
+    toolCallId: id,
+    toolName: "read",
+    timestamp: 2,
+    isError: id === "b",
+    content: [
+      { type: "text" as const, text: id === "b" ? "denied" : "file contents" },
+    ],
+  }));
+  const next = dependencies();
+  const context = normalizeContext({ messages: [user, assistant, ...results] });
+  const reply = await stream(next, {}, { context }).result();
+  expect(reply.stopReason).toBe("stop");
+  expect(next.complete).toHaveBeenCalledTimes(1);
+  const { prompt } = vi.mocked(next.complete).mock.calls[0]![0];
+  expect(JSON.parse(prompt.split("\n")[0]!).transcript).toEqual([
+    { role: "user", content: user.content },
+    { role: "assistant", content: assistant.content },
+    ...results.map(({ timestamp, ...result }) => result),
+  ]);
+});
+
 describe("repeated tools", () => {
+  function guarded(
+    deps: ProviderDependencies,
+    context: Parameters<StreamFn>[1],
+  ) {
+    return createCursorSdkRegistration(deps).streamSimple!(model, context, {
+      apiKey: "test-key",
+    });
+  }
+
   async function promptFor(messages: ReturnType<typeof repeatedTurns>) {
     const deps = dependencies();
     const context = normalizeContext({ messages });
     const before = structuredClone(context.messages);
-    const result = await stream(deps, {}, { context }).result();
+    const result = await guarded(deps, context).result();
     expect(result.stopReason).toBe("stop");
     expect(context.messages).toEqual(before);
     expect(deps.complete).toHaveBeenCalledTimes(1);
@@ -210,10 +277,9 @@ describe("repeated tools", () => {
         },
       );
       const deps = dependencies();
-      const result = await stream(
+      const result = await guarded(
         deps,
-        {},
-        { context: normalizeContext({ messages }) },
+        normalizeContext({ messages }),
       ).result();
       expect(result.errorMessage).toContain("5 consecutive turns");
       expect(deps.complete).not.toHaveBeenCalled();
@@ -231,7 +297,7 @@ describe("repeated tools", () => {
       if (position === "tail") messages.push(empty);
       const deps = dependencies();
       const context = normalizeContext({ messages });
-      const result = await stream(deps, {}, { context }).result();
+      const result = await guarded(deps, context).result();
       expect(result.stopReason).toBe("error");
       expect(deps.complete).not.toHaveBeenCalled();
     },
@@ -253,10 +319,64 @@ describe("repeated tools", () => {
     }
   });
 
+  it.each(["error", "aborted"] as const)(
+    "preserves both thresholds across a same-model %s between batches",
+    async (stopReason) => {
+      const turns = repeatedTurns(5);
+      const first = turns[0];
+      if (first?.role !== "assistant") throw new Error("expected assistant");
+      const interrupted = { ...first, content: [], stopReason };
+      const messages = repeatedTurns(3);
+      messages.splice(repeatedTurns(2).length, 0, interrupted);
+      expect(await promptFor(messages)).toContain("Change approach");
+      messages.push(...turns.slice(repeatedTurns(3).length));
+      const deps = dependencies();
+      const result = await guarded(
+        deps,
+        normalizeContext({ messages }),
+      ).result();
+      expect(result.errorMessage).toContain("5 consecutive turns");
+      expect(deps.complete).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["error", "aborted"] as const)(
+    "resets on a trailing %s from another model",
+    async (stopReason) => {
+      const messages = repeatedTurns(5);
+      const first = messages[0];
+      if (first?.role !== "assistant") throw new Error("expected assistant");
+      messages.push({ ...first, content: [], stopReason, model: "other" });
+      expect(await promptFor(messages)).not.toContain("Change approach");
+    },
+  );
+
+  it("keeps a paused replay blocked until Pi supplies new input", async () => {
+    const deps = dependencies();
+    const messages = repeatedTurns(5);
+    const paused = await guarded(deps, normalizeContext({ messages })).result();
+    expect(paused.stopReason).toBe("error");
+    messages.push(paused);
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const retry = await guarded(
+        deps,
+        normalizeContext({ messages }),
+      ).result();
+      expect(retry.stopReason).toBe("error");
+      expect(retry.errorMessage).toBe(paused.errorMessage);
+      expect(deps.complete).not.toHaveBeenCalled();
+      messages.push(retry);
+    }
+    await promptFor([
+      ...messages,
+      { role: "user", content: "Summarize", timestamp: 11 },
+    ]);
+  });
+
   it("pauses after five complete identical batches without dispatch or retry", async () => {
     const deps = dependencies();
     const context = normalizeContext({ messages: repeatedTurns(5) });
-    const result = await stream(deps, {}, { context }).result();
+    const result = await guarded(deps, context).result();
     expect(result.stopReason).toBe("error");
     expect(result.errorMessage).toContain("5 consecutive turns");
     expect(result.content).toEqual([]);

@@ -4,6 +4,8 @@ User-visible changes are recorded here. Headings match the `version` field in `p
 
 ## [0.1.9]
 
+- Follow-up (unreleased): keep the repeated-tool pause in effect when replaying the same history with the previous pause error. A new user instruction still resets the guard.
+
 - Prompt the model to change approach after three consecutive turns repeat a call with the same result. After five identical tool batches and results, pause before the next Cursor request. Send a new instruction to resume.
 
 ## [0.1.8]

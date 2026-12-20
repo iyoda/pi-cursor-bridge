@@ -7,7 +7,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { runCompletion } from "./bridge.js";
 import { CatalogRefreshError, CURSOR_SDK_PROVIDER } from "./catalog.js";
-import { createCursorSdkRegistration } from "./provider.js";
+import { createCursorSdkRegistration } from "./registration.js";
 import { createTextReuse } from "./text-reuse.js";
 import { createTraceSink } from "./trace-sink.js";
 
