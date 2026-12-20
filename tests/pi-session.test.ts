@@ -80,6 +80,50 @@ describe("real Pi request compatibility", () => {
       },
     );
   });
+  it("ends a real Pi tool loop with retries enabled and accepts fresh input", async () => {
+    const prompts: string[] = [];
+    await withOfflinePiSession(
+      "pi-loop-",
+      {
+        listModels: async () => [],
+        login: vi.fn(),
+        async complete({ prompt }) {
+          prompts.push(prompt);
+          // Pi supplies the same missing-tool error each time. Bound even a broken guard.
+          return prompts.length <= 5
+            ? {
+                calls: [
+                  {
+                    id: `call-${prompts.length}`,
+                    name: "missing",
+                    arguments: {},
+                  },
+                ],
+              }
+            : { calls: [], text: "resumed" };
+        },
+      },
+      async ({ runtime, start }) => {
+        const { session } = await start({
+          model: runtime.getModel("cursor-sdk", "auto")!,
+          thinkingLevel: "off",
+          retry: { enabled: true, maxRetries: 1, baseDelayMs: 1 },
+        });
+        await session.prompt("Check status");
+        expect(prompts).toHaveLength(5);
+        expect(prompts[3]).toContain("Change approach");
+        expect(session.messages.at(-1)).toMatchObject({
+          role: "assistant",
+          stopReason: "error",
+          errorMessage: expect.stringContaining("5 consecutive turns"),
+        });
+        await session.prompt("Summarize instead");
+        expect(prompts).toHaveLength(6);
+        expect(prompts[5]).not.toContain("Change approach");
+        expect(session.messages.at(-1)).toMatchObject({ stopReason: "stop" });
+      },
+    );
+  });
   it("runs an ordinary Pi turn without inventing an explicit maxTokens limit", async () => {
     const deps: ProviderDependencies = {
       useRunLimits: true,

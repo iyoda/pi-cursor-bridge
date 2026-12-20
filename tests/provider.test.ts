@@ -6,6 +6,7 @@ import {
   isRetryableAssistantError,
   normalizeContext,
   type AssistantMessageEvent,
+  type ToolCall,
   type Model,
 } from "@earendil-works/pi-ai";
 import {
@@ -63,6 +64,206 @@ function stream(
     { apiKey: "test-key", ...options },
   );
 }
+
+function repeatedTurns(count: number, varyCommand = false) {
+  const messages: Parameters<StreamFn>[1]["messages"][number][] = [];
+  for (let i = 0; i < count; i++) {
+    const calls = ["read", "read", "bash"].map((name, j): ToolCall => ({
+      type: "toolCall" as const,
+      id: `${i}-${j}`,
+      name,
+      arguments:
+        name === "bash"
+          ? { command: varyCommand ? `check ${i}` : "check" }
+          : i % 2
+            ? { path: `${j}`, limit: 1 }
+            : { limit: 1, path: `${j}` },
+    }));
+    messages.push({
+      role: "assistant",
+      model: model.id,
+      provider: model.provider,
+      api: model.api,
+      stopReason: "toolUse",
+      timestamp: i,
+      content: [{ type: "text", text: `Step ${i}` }, ...calls],
+      usage: {
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 0,
+        cost: { ...model.cost, total: 0 },
+      },
+    });
+    for (const call of calls.reverse())
+      messages.push({
+        role: "toolResult",
+        toolCallId: call.id,
+        toolName: call.name,
+        content: [{ type: "text", text: `observation ${call.id.slice(-1)}` }],
+        isError: false,
+        timestamp: i,
+      });
+  }
+  return messages;
+}
+
+describe("repeated tools", () => {
+  async function promptFor(messages: ReturnType<typeof repeatedTurns>) {
+    const deps = dependencies();
+    const context = normalizeContext({ messages });
+    const before = structuredClone(context.messages);
+    const result = await stream(deps, {}, { context }).result();
+    expect(result.stopReason).toBe("stop");
+    expect(context.messages).toEqual(before);
+    expect(deps.complete).toHaveBeenCalledTimes(1);
+    return vi.mocked(deps.complete).mock.calls[0]![0].prompt;
+  }
+
+  it("treats results as observations and warns only after three turns", async () => {
+    const early = await promptFor(repeatedTurns(2));
+    expect(early).toContain("Tool results are observations");
+    expect(early).not.toContain("Change approach");
+    expect(await promptFor(repeatedTurns(3))).toContain("Change approach");
+    expect(await promptFor(repeatedTurns(4))).toContain("Change approach");
+  });
+
+  it("warns but keeps sending when one operation repeats alongside new work", async () => {
+    const prompt = await promptFor(repeatedTurns(5, true));
+    expect(prompt.split("\n")[0]).not.toContain("Change approach");
+    expect(prompt).toContain("Change approach");
+  });
+
+  it("resets on user input, model changes, incomplete batches and mismatched IDs", async () => {
+    const turns = repeatedTurns(5);
+    const user = { role: "user", content: "continue", timestamp: 10 } as const;
+    for (const messages of [
+      [...turns, user],
+      [...turns.slice(0, 12), user, ...turns.slice(12)],
+      turns.slice(0, -1),
+    ]) {
+      expect(await promptFor(messages)).not.toContain("Change approach");
+    }
+    const last = turns.at(-1)!;
+    if (last.role !== "toolResult") throw new Error("expected result");
+    const id = last.toolCallId;
+    last.toolCallId = "missing";
+    expect(await promptFor(turns)).not.toContain("Change approach");
+    last.toolCallId = id;
+    const assistant = turns.at(-4)!;
+    if (assistant.role !== "assistant") throw new Error("expected assistant");
+    assistant.model = "other";
+    expect(await promptFor(turns)).not.toContain("Change approach");
+  });
+
+  it("checks result content and error state for every repeated call", async () => {
+    const turns = repeatedTurns(5);
+    for (const result of turns.slice(-3)) {
+      if (result.role !== "toolResult") throw new Error("expected result");
+      result.isError = true;
+    }
+    expect(await promptFor(turns)).not.toContain("Change approach");
+    for (const result of turns.slice(-3)) {
+      if (result.role !== "toolResult") throw new Error("expected result");
+      result.isError = false;
+      result.content = [{ type: "text", text: "changed" }];
+    }
+    expect(await promptFor(turns)).not.toContain("Change approach");
+  });
+
+  const toolUpdate = {
+    role: "system" as const,
+    timestamp: 10,
+    content: "",
+    toolsAdded: [
+      { name: "extra", description: "Other", parameters: { type: "object" } },
+    ],
+  };
+
+  it.each(["between", "tail"])(
+    "preserves warnings across tool-only updates (%s)",
+    async (position) => {
+      const messages = repeatedTurns(3);
+      messages.splice(position === "tail" ? messages.length : 8, 0, toolUpdate);
+      const prompt = await promptFor(messages);
+      expect(prompt).toContain("Change approach");
+      expect(JSON.parse(prompt.split("\n")[0]!).tools).toMatchObject([
+        { name: "extra" },
+      ]);
+    },
+  );
+
+  it.each(["between", "tail"])(
+    "still pauses across tool-only updates (%s)",
+    async (position) => {
+      const messages = repeatedTurns(5);
+      messages.splice(
+        position === "tail" ? messages.length : 8,
+        0,
+        toolUpdate,
+        {
+          role: "system",
+          content: [],
+          toolsRemoved: [{ name: "extra" }],
+          timestamp: 11,
+        },
+      );
+      const deps = dependencies();
+      const result = await stream(
+        deps,
+        {},
+        { context: normalizeContext({ messages }) },
+      ).result();
+      expect(result.errorMessage).toContain("5 consecutive turns");
+      expect(deps.complete).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["between", "tail"])(
+    "preserves both thresholds when Pi strips hidden tool declarations (%s)",
+    async (position) => {
+      const messages = repeatedTurns(3);
+      const empty = { role: "system" as const, content: "", timestamp: 10 };
+      messages.splice(position === "tail" ? messages.length : 8, 0, empty);
+      expect(await promptFor(messages)).toContain("Change approach");
+      messages.push(...repeatedTurns(5).slice(12));
+      if (position === "tail") messages.push(empty);
+      const deps = dependencies();
+      const context = normalizeContext({ messages });
+      const result = await stream(deps, {}, { context }).result();
+      expect(result.stopReason).toBe("error");
+      expect(deps.complete).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps instruction changes as boundaries even alongside tool updates", async () => {
+    for (const update of [
+      { ...toolUpdate, content: "New instruction" },
+      {
+        ...toolUpdate,
+        content: [{ type: "text" as const, text: "New instruction" }],
+      },
+      { ...toolUpdate, sections: { rules: "New instruction" } },
+      { ...toolUpdate, sections: { rules: null } },
+    ]) {
+      expect(
+        await promptFor([...repeatedTurns(5), update, toolUpdate]),
+      ).not.toContain("Change approach");
+    }
+  });
+
+  it("pauses after five complete identical batches without dispatch or retry", async () => {
+    const deps = dependencies();
+    const context = normalizeContext({ messages: repeatedTurns(5) });
+    const result = await stream(deps, {}, { context }).result();
+    expect(result.stopReason).toBe("error");
+    expect(result.errorMessage).toContain("5 consecutive turns");
+    expect(result.content).toEqual([]);
+    expect(isRetryableAssistantError(result)).toBe(false);
+    expect(deps.complete).not.toHaveBeenCalled();
+  });
+});
 
 describe("Pi provider stream", () => {
   it("measures UTF-8 prompt sections without changing the dispatched prompt", async () => {

@@ -102,6 +102,8 @@ After `/cursor-sdk-refresh`, select a row shown by `/model`. A restart restores 
 6. Confirm that the Run was cancelled and attempt to dispose of the Agent before returning Pi's native tool call.
 7. Pi validates arguments, runs permission hooks, executes the tool, and supplies the real result on the next completion.
 
+**Repeated tools.** If the same tool, arguments, result content and error status recur in three consecutive tool turns, the next prompt asks the model to change approach. If the entire ordered batch repeats unchanged for five turns, the bridge returns a non-retryable error before the next SDK request. Send a new instruction to resume. The guard uses only the current transcript for the selected provider and model, not a saved counter. Tool declarations alone do not reset the count, but new system instructions or prompt section changes do. It can pause legitimate polling and miss changing or alternating calls. It does not prevent the first five executions or undo side effects.
+
 If cancellation cannot be confirmed, no executable tool request is returned. If cancellation is confirmed but disposal fails, Pi can still receive the tool call.
 Workspace removal is best-effort; late SDK writes or process exit can leave files behind.
 
