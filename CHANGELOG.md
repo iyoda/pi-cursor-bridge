@@ -2,7 +2,7 @@
 
 User-visible changes are recorded here. Headings match the `version` field in `package.json`.
 
-## [Unreleased]
+## [0.1.9]
 
 - Prompt the model to change approach after three consecutive turns repeat a call with the same result. After five identical tool batches and results, pause before the next Cursor request. Send a new instruction to resume.
 
