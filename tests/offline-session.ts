@@ -16,6 +16,7 @@ import {
   createCursorSdkProvider,
   type ProviderDependencies,
 } from "../src/provider.js";
+import { createCursorSdkRegistration } from "../src/registration.js";
 
 type CreateSessionInput = NonNullable<Parameters<typeof createAgentSession>[0]>;
 type StartedSession = {
@@ -40,6 +41,7 @@ export async function withOfflinePiSession(
       },
     ) => Promise<StartedSession>;
   }) => Promise<void>,
+  registration: "native" | "extension" = "native",
 ): Promise<void> {
   const directory = await mkdtemp(join(tmpdir(), prefix));
   let dispose: (() => void) | undefined;
@@ -55,7 +57,9 @@ export async function withOfflinePiSession(
       modelsStore: new InMemoryModelsStore(),
       refreshOnCreate: false,
     });
-    runtime.registerNativeProvider(createCursorSdkProvider(deps));
+    if (registration === "extension")
+      runtime.registerProvider("cursor-sdk", createCursorSdkRegistration(deps));
+    else runtime.registerNativeProvider(createCursorSdkProvider(deps));
     await run({
       directory,
       runtime,

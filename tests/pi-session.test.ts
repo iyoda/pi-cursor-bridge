@@ -111,7 +111,7 @@ describe("real Pi request compatibility", () => {
         });
         await session.prompt("Check status");
         expect(prompts).toHaveLength(5);
-        expect(prompts[3]).toContain("Change approach");
+        expect(prompts[3]?.match(/Change approach/g)).toHaveLength(1);
         expect(session.messages.at(-1)).toMatchObject({
           role: "assistant",
           stopReason: "error",
@@ -122,6 +122,7 @@ describe("real Pi request compatibility", () => {
         expect(prompts[5]).not.toContain("Change approach");
         expect(session.messages.at(-1)).toMatchObject({ stopReason: "stop" });
       },
+      "extension",
     );
   });
   it("runs an ordinary Pi turn without inventing an explicit maxTokens limit", async () => {

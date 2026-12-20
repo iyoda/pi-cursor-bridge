@@ -16,7 +16,20 @@ function recentBatches(
   while (batches.length < 5 && i > 0) {
     const results = new Map<string, Result>();
     let turn = messages[--i];
-    while (turn?.role === "toolResult" || turn?.role === "system") {
+    while (turn) {
+      // Replay omits failed replies. In particular, a previous pause must not
+      // itself unlock another request on the same branch.
+      if (
+        !results.size &&
+        turn.role === "assistant" &&
+        turn.provider === provider &&
+        turn.model === model &&
+        (turn.stopReason === "error" || turn.stopReason === "aborted")
+      ) {
+        turn = messages[--i];
+        continue;
+      }
+      if (turn.role !== "toolResult" && turn.role !== "system") break;
       if (turn.role === "system") {
         // Pi can attach a prompt section patch even when content is empty.
         const hasText =
