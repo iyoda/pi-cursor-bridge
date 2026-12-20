@@ -172,6 +172,87 @@ describe("repeated tools", () => {
     expect(await promptFor(turns)).not.toContain("Change approach");
   });
 
+  const toolUpdate = {
+    role: "system" as const,
+    timestamp: 10,
+    content: "",
+    toolsAdded: [
+      { name: "extra", description: "Other", parameters: { type: "object" } },
+    ],
+  };
+
+  it.each(["between", "tail"])(
+    "preserves warnings across tool-only updates (%s)",
+    async (position) => {
+      const messages = repeatedTurns(3);
+      messages.splice(position === "tail" ? messages.length : 8, 0, toolUpdate);
+      const prompt = await promptFor(messages);
+      expect(prompt).toContain("Change approach");
+      expect(JSON.parse(prompt.split("\n")[0]!).tools).toMatchObject([
+        { name: "extra" },
+      ]);
+    },
+  );
+
+  it.each(["between", "tail"])(
+    "still pauses across tool-only updates (%s)",
+    async (position) => {
+      const messages = repeatedTurns(5);
+      messages.splice(
+        position === "tail" ? messages.length : 8,
+        0,
+        toolUpdate,
+        {
+          role: "system",
+          content: [],
+          toolsRemoved: [{ name: "extra" }],
+          timestamp: 11,
+        },
+      );
+      const deps = dependencies();
+      const result = await stream(
+        deps,
+        {},
+        { context: normalizeContext({ messages }) },
+      ).result();
+      expect(result.errorMessage).toContain("5 consecutive turns");
+      expect(deps.complete).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["between", "tail"])(
+    "preserves both thresholds when Pi strips hidden tool declarations (%s)",
+    async (position) => {
+      const messages = repeatedTurns(3);
+      const empty = { role: "system" as const, content: "", timestamp: 10 };
+      messages.splice(position === "tail" ? messages.length : 8, 0, empty);
+      expect(await promptFor(messages)).toContain("Change approach");
+      messages.push(...repeatedTurns(5).slice(12));
+      if (position === "tail") messages.push(empty);
+      const deps = dependencies();
+      const context = normalizeContext({ messages });
+      const result = await stream(deps, {}, { context }).result();
+      expect(result.stopReason).toBe("error");
+      expect(deps.complete).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps instruction changes as boundaries even alongside tool updates", async () => {
+    for (const update of [
+      { ...toolUpdate, content: "New instruction" },
+      {
+        ...toolUpdate,
+        content: [{ type: "text" as const, text: "New instruction" }],
+      },
+      { ...toolUpdate, sections: { rules: "New instruction" } },
+      { ...toolUpdate, sections: { rules: null } },
+    ]) {
+      expect(
+        await promptFor([...repeatedTurns(5), update, toolUpdate]),
+      ).not.toContain("Change approach");
+    }
+  });
+
   it("pauses after five complete identical batches without dispatch or retry", async () => {
     const deps = dependencies();
     const context = normalizeContext({ messages: repeatedTurns(5) });

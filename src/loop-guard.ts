@@ -16,9 +16,19 @@ function recentBatches(
   while (batches.length < 5 && i > 0) {
     const results = new Map<string, Result>();
     let turn = messages[--i];
-    while (turn?.role === "toolResult") {
-      if (results.has(turn.toolCallId)) return batches;
-      results.set(turn.toolCallId, turn);
+    while (turn?.role === "toolResult" || turn?.role === "system") {
+      if (turn.role === "system") {
+        // Pi can attach a prompt section patch even when content is empty.
+        const hasText =
+          typeof turn.content === "string"
+            ? turn.content.length > 0
+            : turn.content.some((part) => part.text.length > 0);
+        // Hidden tool declarations can leave an empty system message.
+        if (hasText || Object.keys(turn.sections ?? {}).length) return batches;
+      } else {
+        if (results.has(turn.toolCallId)) return batches;
+        results.set(turn.toolCallId, turn);
+      }
       turn = messages[--i];
     }
     if (
