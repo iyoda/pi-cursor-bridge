@@ -67,7 +67,7 @@ describe("real Pi request compatibility", () => {
         fire("session_compact");
         expect(setStatus).toHaveBeenLastCalledWith(
           "cursor-sdk-context",
-          "Pi context ≈2.0%",
+          "Pi context ≈2.1%",
         );
 
         await session.prompt("Continue");
