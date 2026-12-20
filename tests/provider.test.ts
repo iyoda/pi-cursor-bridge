@@ -319,20 +319,56 @@ describe("repeated tools", () => {
     }
   });
 
+  it.each(["error", "aborted"] as const)(
+    "preserves both thresholds across a same-model %s between batches",
+    async (stopReason) => {
+      const turns = repeatedTurns(5);
+      const first = turns[0];
+      if (first?.role !== "assistant") throw new Error("expected assistant");
+      const interrupted = { ...first, content: [], stopReason };
+      const messages = repeatedTurns(3);
+      messages.splice(repeatedTurns(2).length, 0, interrupted);
+      expect(await promptFor(messages)).toContain("Change approach");
+      messages.push(...turns.slice(repeatedTurns(3).length));
+      const deps = dependencies();
+      const result = await guarded(
+        deps,
+        normalizeContext({ messages }),
+      ).result();
+      expect(result.errorMessage).toContain("5 consecutive turns");
+      expect(deps.complete).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["error", "aborted"] as const)(
+    "resets on a trailing %s from another model",
+    async (stopReason) => {
+      const messages = repeatedTurns(5);
+      const first = messages[0];
+      if (first?.role !== "assistant") throw new Error("expected assistant");
+      messages.push({ ...first, content: [], stopReason, model: "other" });
+      expect(await promptFor(messages)).not.toContain("Change approach");
+    },
+  );
+
   it("keeps a paused replay blocked until Pi supplies new input", async () => {
     const deps = dependencies();
     const messages = repeatedTurns(5);
     const paused = await guarded(deps, normalizeContext({ messages })).result();
     expect(paused.stopReason).toBe("error");
-    const retry = await guarded(
-      deps,
-      normalizeContext({ messages: [...messages, paused] }),
-    ).result();
-    expect(retry.errorMessage).toBe(paused.errorMessage);
-    expect(deps.complete).not.toHaveBeenCalled();
+    messages.push(paused);
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const retry = await guarded(
+        deps,
+        normalizeContext({ messages }),
+      ).result();
+      expect(retry.stopReason).toBe("error");
+      expect(retry.errorMessage).toBe(paused.errorMessage);
+      expect(deps.complete).not.toHaveBeenCalled();
+      messages.push(retry);
+    }
     await promptFor([
       ...messages,
-      paused,
       { role: "user", content: "Summarize", timestamp: 11 },
     ]);
   });
