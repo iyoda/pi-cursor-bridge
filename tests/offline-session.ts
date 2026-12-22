@@ -7,6 +7,7 @@ import {
 } from "@earendil-works/pi-ai";
 import {
   createAgentSession,
+  type ExtensionFactory,
   DefaultResourceLoader,
   ModelRuntime,
   SessionManager,
@@ -32,6 +33,8 @@ export async function withOfflinePiSession(
     runtime: ModelRuntime;
     start: (
       options: Pick<CreateSessionInput, "model" | "thinkingLevel"> & {
+        extension?: ExtensionFactory;
+        customTools?: CreateSessionInput["customTools"];
         compaction?: NonNullable<
           Parameters<typeof SettingsManager.inMemory>[0]
         >["compaction"];
@@ -74,6 +77,7 @@ export async function withOfflinePiSession(
           agentDir: directory,
           settingsManager: settings,
           noExtensions: true,
+          extensionFactories: options.extension ? [options.extension] : [],
           noSkills: true,
           noPromptTemplates: true,
           noThemes: true,
@@ -88,7 +92,9 @@ export async function withOfflinePiSession(
           modelRuntime: runtime,
           model: options.model,
           thinkingLevel: options.thinkingLevel,
-          noTools: "all",
+          noTools: options.customTools ? "builtin" : "all",
+          customTools: options.customTools,
+          tools: options.customTools?.map((t) => t.name),
           settingsManager: settings,
           resourceLoader: loader,
           sessionManager: manager,

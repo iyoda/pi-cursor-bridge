@@ -35,10 +35,12 @@ const opts = { apiKey: "fake", sessionId: "test", timeoutMs: 2000 };
 function fixture(mode = "normal") {
   const parkLoop = createParkLoop(mode === "split");
   const receive = vi.fn();
-  const dispose = vi.fn(async () => {});
+  const dispose = vi.fn(async () => {
+    if (mode === "cleanup") throw new Error("disposal failed");
+  });
   let status: BridgeRun["status"] = "running";
   const cancel = vi.fn(async () => {
-    status = "cancelled";
+    if (mode !== "unconfirmed") status = "cancelled";
   });
   const send = vi.fn();
   const createAgent: CompletionDependencies["createAgent"] = async (
@@ -280,3 +282,60 @@ it.each(["unchanged", "edited", "reordered"])(
     expect(h.dispose).toHaveBeenCalledOnce();
   },
 );
+
+it.each([
+  "unconfirmed",
+  "cleanup",
+  "overflow",
+  "lateAbort",
+  "aborted",
+  "manual",
+  "failed",
+  "lifecycle",
+  "session",
+  "credential",
+  "tools",
+  "arguments",
+  "result",
+  "delivery",
+])("does not restart a compacted Run on %s mismatch", async (change) => {
+  const h = fixture(change);
+  const controller = new AbortController();
+  const first = await h.run([user], { signal: controller.signal });
+  const event = {
+    reason: ["manual", "overflow"].includes(change) ? change : "threshold",
+  };
+  await h.parkLoop.beforeCompact(event);
+  if (change !== "failed") await h.parkLoop.afterCompact(event);
+  if (change === "lifecycle") await h.parkLoop.clear();
+  if (change === "aborted") controller.abort();
+  const call = first.content.at(-1)!;
+  if (change === "arguments" && call.type === "toolCall")
+    call.arguments = { different: true };
+  const history = [
+    { ...user, content: "checkpoint" },
+    first,
+    change === "result" ? { ...output, toolCallId: "different" } : output,
+  ];
+  const answer = await h.run(
+    history,
+    change === "session"
+      ? { sessionId: "another" }
+      : change === "credential"
+        ? { apiKey: "another" }
+        : change === "lateAbort"
+          ? { onPayload: () => controller.abort() }
+          : change === "delivery"
+            ? { onPayload: () => ({ prompt: "edited" }) }
+            : {},
+    change === "tools" ? [{ ...tool, description: "different" }] : [tool],
+  );
+  expect(answer.stopReason).toBe("error");
+  expect(
+    (await h.run([{ ...user, content: "checkpoint" }, first, output]))
+      .stopReason,
+  ).toBe("error");
+  expect(h.send).toHaveBeenCalledOnce();
+  expect(h.cancel).toHaveBeenCalledOnce();
+  expect(h.receive).not.toHaveBeenCalled();
+});

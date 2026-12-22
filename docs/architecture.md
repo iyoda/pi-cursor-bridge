@@ -1,6 +1,6 @@
 # Cursor SDK as a Pi model provider
 
-## 0.2.0: tool lifetime
+## 0.2.x: tool lifetime
 
 Version 0.2.0 implements two handoff strategies. The original decision below describes the replay contract, **not the 0.2.0 default**. Same-Run continuation changes the stop-before-handoff guarantee. Neither mode grants the SDK permission to execute a Pi tool.
 
@@ -12,6 +12,8 @@ Version 0.2.0 implements two handoff strategies. The original decision below des
 `src/index.ts` reads configuration and registers lifecycle handlers. `src/provider.ts` translates Pi streams, `src/tool-capture.ts` collects callbacks, and `src/park-loop.ts` checks the session, request identity, projected history and complete batch before resolving any callback. `src/bridge.ts` owns Run termination and `src/agent-owner.ts` handles workspace cleanup. Cross-turn reuse in `src/text-reuse.ts` is separate and excludes tools.
 
 `src/registration.ts` supplies `checkToolLoop` as extension policy. It reads Pi’s original transcript before trimming, payload hooks or SDK delivery. For `multi`, the three-turn reminder goes into a copy of the last result in capture order. Five identical batches stop the Run before any fifth-batch callback resolves. The fifth Pi execution has already happened: this is not a transaction or permission check.
+
+Since 0.2.1, a successful Pi threshold compaction can authorize one fresh Run, not a callback on the old Run. This requires confirmation that the compaction interruption won the race with SDK termination and cleanup succeeded. The next request must match the original identity and complete pending batch. Ordinary history changes, manual compaction and overflow recovery do not authorize this transition.
 
 An interrupted parked handoff does **not** satisfy the fresh-provider test below: a result alone cannot recover a lost callback. A new user instruction can start a fresh Run from Pi history. [Recovery](../README.md#tool-handoff-modes) · [Measured trade-offs](live-validation-results.md) · [Alternative designs](tool-loop-survey.md)
 

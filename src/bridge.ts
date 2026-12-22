@@ -398,6 +398,16 @@ export async function runCompletion(
       // Pi can retry on the original error text even without a retry marker.
       throw new Error("SDK run termination could not be confirmed.", { cause });
     }
+    // A timeout or SDK failure can race the compaction hook during cleanup.
+    // Only acknowledge the cancellation that actually interrupted this wait.
+    if (
+      request.park &&
+      request.signal?.aborted &&
+      failure === request.signal.reason &&
+      !cleanupFailure &&
+      run?.status === "cancelled"
+    )
+      request.park.confirmCancellation();
     throw cause;
   }
   if (completed) {

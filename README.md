@@ -191,6 +191,8 @@ Both continuation modes require a session ID, tools, a user turn and no forwarde
 
 ### If continuation is interrupted
 
+**Automatic threshold compaction:** Pi can compact between executing tools and returning their results. After confirmed cancellation and successful compaction, the bridge can start one fresh Run using Pi's compacted history if the session, model, credential, instructions, tools and complete pending batch still match. It does not invoke Pi tools again or deliver results to the discarded Run. The new model request can still ask for another operation. This exception does not apply to manual compaction or overflow recovery.
+
 If Pi returns a tool result but the matching Run is gone (for example, after a restart), an otherwise eligible continuation stops with `automatic replay suppressed`. The bridge does not start a new Run for that result. Check Pi's history and any external effects, then send a **new instruction** describing what is already done. To use replay for a future task, start Pi with `PI_CURSOR_SDK_PARK_TOOL=0` before the first call. This does not undo an operation.
 
 ## Text-only Agent reuse
