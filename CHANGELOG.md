@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## [0.2.1]
+
+- Allow a fresh Run after Pi automatically compacts a pending tool turn at its context threshold. Require confirmed cancellation, successful compaction and a matching batch. Other invalidated continuations still stop without replay.
+
 ## [0.2.0]
 
 ### Changed defaults

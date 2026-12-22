@@ -60,7 +60,16 @@ export default function cursorSdkExtension(pi: ExtensionAPI): void {
     parkMode === "1" || parkMode === "multi"
       ? createParkLoop(parkMode === "multi")
       : undefined;
-  if (parkLoop) pi.on("agent_end", parkLoop.clear);
+  if (parkLoop) {
+    pi.on("agent_end", parkLoop.clear);
+    pi.on("session_before_compact", parkLoop.beforeCompact);
+    pi.on("session_compact", parkLoop.afterCompact);
+    pi.on("session_compact_failed", parkLoop.clear);
+  }
+  if (textReuse) {
+    pi.on("session_before_compact", textReuse.clear);
+    pi.on("session_compact", textReuse.clear);
+  }
   for (const lifecycle of [textReuse, parkLoop]) {
     if (!lifecycle) continue;
     pi.on("session_start", lifecycle.clear);
@@ -68,9 +77,7 @@ export default function cursorSdkExtension(pi: ExtensionAPI): void {
     pi.on("session_before_switch", lifecycle.clear);
     pi.on("session_before_fork", lifecycle.clear);
     pi.on("session_before_tree", lifecycle.clear);
-    pi.on("session_before_compact", lifecycle.clear);
     pi.on("session_tree", lifecycle.clear);
-    pi.on("session_compact", lifecycle.clear);
     pi.on("model_select", lifecycle.clear);
     pi.on("thinking_level_select", lifecycle.clear);
   }

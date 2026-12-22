@@ -17,6 +17,7 @@ export interface ParkClient {
     text: string,
   ): Promise<SDKCustomToolResult[]>;
   invalidate(): void;
+  confirmCancellation(): void;
 }
 type Input = {
   note?: string;
@@ -67,8 +68,60 @@ function deferred<T>() {
 }
 const interrupted = () =>
   new Error(
-    "Cursor tool continuation invalidated; automatic replay suppressed.",
+    "Cursor tool continuation invalidated; automatic replay suppressed. Check completed tools and send a new instruction to continue.",
   );
+
+type Pending = Pick<CapturedCall, "id" | "name">[];
+type Checkpoint = {
+  key: string;
+  pending: Pending;
+  expected: string;
+  signal?: AbortSignal;
+};
+function matchBatch(
+  input: Input,
+  pending: Pending,
+  expected: string | undefined,
+) {
+  const { messages } = input.context;
+  if (!expected) return;
+  const offset = -(pending.length + 1);
+  const assistant = messages.at(offset);
+
+  if (
+    assistant?.role !== "assistant" ||
+    assistant.provider !== input.model.provider ||
+    assistant.model !== input.model.id ||
+    assistant.stopReason !== "toolUse" ||
+    handoffHash(assistant) !== expected
+  )
+    return;
+  // Results can arrive in completion order. Validate the whole set before
+  // releasing any callback, and resolve in SDK capture order, never by position.
+  const byId = new Map<
+    string,
+    { content: { type: "text"; text: string }[]; isError: boolean }
+  >();
+  for (const tool of messages.slice(-pending.length)) {
+    if (
+      tool.role !== "toolResult" ||
+      byId.has(tool.toolCallId) ||
+      !pending.some(
+        (c) => c.id === tool.toolCallId && c.name === tool.toolName,
+      ) ||
+      !tool.content.every((p) => p.type === "text")
+    )
+      return;
+    byId.set(tool.toolCallId, {
+      content: tool.content.map((p) => ({
+        type: "text" as const,
+        text: p.text,
+      })),
+      isError: tool.isError,
+    });
+  }
+  return pending.map(({ id }) => ({ id, result: byId.get(id)! }));
+}
 
 function start(
   key: string,
@@ -83,13 +136,17 @@ function start(
   let result = deferred<SDKCustomToolResult[]>();
   let target = request;
   let expected: string | undefined;
-  let pending: Pick<CapturedCall, "id" | "name">[] | undefined;
+  let pending: Pending | undefined;
+  let cancelled = false;
   let reserved = false;
   const invalidate = () => controller.abort(interrupted());
   const abort = () => controller.abort(target.signal?.reason);
   target.signal?.addEventListener("abort", abort, { once: true });
   const park: ParkClient = {
     invalidate,
+    confirmCancellation() {
+      cancelled = true;
+    },
     multi,
     pause(calls, text) {
       controller.signal.throwIfAborted();
@@ -135,8 +192,16 @@ function start(
   return {
     initial,
     stop,
+    async checkpoint(): Promise<Checkpoint | undefined> {
+      // Never carry a live SDK callback across Pi's compaction boundary.
+      const snapshot =
+        pending && expected && !reserved && !controller.signal.aborted
+          ? { key, pending, expected, signal: target.signal }
+          : undefined;
+      await stop();
+      return cancelled ? snapshot : undefined;
+    },
     match(input: Input, nextKey: string) {
-      const { messages } = input.context;
       if (
         reserved ||
         controller.signal.aborted ||
@@ -145,43 +210,10 @@ function start(
         !input.enabled
       )
         return;
-      const offset = -(pending.length + 1);
-      const assistant = messages.at(offset);
       const transcript = input.replay.transcript;
-      if (
-        assistant?.role !== "assistant" ||
-        assistant.provider !== input.model.provider ||
-        assistant.model !== input.model.id ||
-        assistant.stopReason !== "toolUse" ||
-        hash(transcript.slice(0, offset)) !== history ||
-        handoffHash(assistant) !== expected
-      )
-        return;
-      // Results can arrive in completion order. Validate the whole set before
-      // releasing any callback, and resolve in SDK capture order, never by position.
-      const byId = new Map<
-        string,
-        { content: { type: "text"; text: string }[]; isError: boolean }
-      >();
-      for (const tool of messages.slice(-pending.length)) {
-        if (
-          tool.role !== "toolResult" ||
-          byId.has(tool.toolCallId) ||
-          !pending.some(
-            (c) => c.id === tool.toolCallId && c.name === tool.toolName,
-          ) ||
-          !tool.content.every((p) => p.type === "text")
-        )
-          return;
-        byId.set(tool.toolCallId, {
-          content: tool.content.map((p) => ({
-            type: "text" as const,
-            text: p.text,
-          })),
-          isError: tool.isError,
-        });
-      }
-      const batch = pending.map(({ id }) => ({ id, result: byId.get(id)! }));
+      if (hash(transcript.slice(0, -(pending.length + 1))) !== history) return;
+      const batch = matchBatch(input, pending, expected);
+      if (!batch) return;
       // Parked turns have no new prompt. Annotate a copy only after the
       // entire batch matches, before onPayload inspects the actual callback data.
       if (input.note) {
@@ -233,17 +265,40 @@ function start(
 export function createParkLoop(multi = false) {
   let active: ReturnType<typeof start> | undefined;
   let epoch = 0;
+  let compacting: Checkpoint | undefined;
+  let compacted: Checkpoint | undefined;
   async function clear() {
+    compacting = compacted = undefined;
     epoch++;
     await active?.stop();
   }
   return {
     multi,
     clear,
+    async beforeCompact(event: { reason: string }) {
+      if (event.reason !== "threshold" || !active) return clear();
+      const generation = ++epoch;
+      compacting = compacted = undefined;
+      const snapshot = await active.checkpoint();
+      if (epoch === generation) compacting = snapshot;
+    },
+    async afterCompact(event: { reason: string }) {
+      if (event.reason !== "threshold" || active || !compacting) return clear();
+      compacted = compacting;
+      compacting = undefined;
+    },
     prepare(input: Input) {
+      // Summary requests have no tools. Only the first request after Pi
+      // reports success can start a fresh Run from the compacted projection.
+      const checkpoint = compacted;
+      compacted = undefined;
       const { sessionId, replay, identity, model } = input;
-      if (!active && (!sessionId || !input.enabled || !replay.tools.length))
+      if (!active && (!sessionId || !input.enabled || !replay.tools.length)) {
+        if (checkpoint && input.context.messages.at(-1)?.role === "toolResult")
+          throw interrupted();
         return;
+      }
+      compacting = undefined;
       const key = hash([
         sessionId,
         model.provider,
@@ -259,8 +314,16 @@ export function createParkLoop(multi = false) {
         throw interrupted();
       }
       const last = input.context.messages.at(-1);
-      if (last?.role === "toolResult") throw interrupted();
-      if (last?.role !== "user") return;
+      if (last?.role === "toolResult") {
+        if (
+          checkpoint?.key !== key ||
+          checkpoint.signal?.aborted ||
+          !matchBatch(input, checkpoint.pending, checkpoint.expected)
+        )
+          throw interrupted();
+      } else if (last?.role !== "user") return;
+      const previousSignal =
+        last?.role === "toolResult" ? checkpoint?.signal : undefined;
       const history = hash(replay.transcript);
       const generation = epoch;
       let owner: ReturnType<typeof start> | undefined;
@@ -270,7 +333,12 @@ export function createParkLoop(multi = false) {
           await owner?.stop();
         },
         run(request: CompletionRequest, complete: Complete) {
-          if (active || generation !== epoch || request.signal?.aborted)
+          if (
+            active ||
+            generation !== epoch ||
+            request.signal?.aborted ||
+            previousSignal?.aborted
+          )
             throw interrupted();
           epoch++;
           owner = start(key, history, multi, request, complete, () => {
