@@ -4,29 +4,56 @@ import {
   type TranscriptContext,
 } from "@earendil-works/pi-ai";
 
-const TOOL_RESULT_LIMIT = 8192;
+import { DEFAULT_CONFIG } from "./config.js";
 const OMISSION =
   "\n[... historical tool output omitted from this request ...]\n";
 
-function clipToolResult(text: string): string | undefined {
-  if (Buffer.byteLength(text) <= TOOL_RESULT_LIMIT) return undefined;
-  const bytes = Buffer.from(text);
-  const half = Math.floor(
-    (TOOL_RESULT_LIMIT - Buffer.byteLength(OMISSION)) / 2,
-  );
+// One UTF-16 unit takes at least one UTF-8 byte on average, so a
+// bounded window covers the entire retained edge, even for ASCII.
+function resultEdge(
+  parts: readonly { text: string }[],
+  fromEnd: boolean,
+  limit: number,
+) {
+  let edge = "";
+  for (let i = 0; i < parts.length; i++) {
+    if (i) edge = fromEnd ? "\n" + edge : edge + "\n";
+    const remaining = limit + 1 - edge.length;
+    if (!remaining) break;
+    const text = parts[fromEnd ? parts.length - 1 - i : i]!.text;
+    edge = fromEnd
+      ? text.slice(-remaining) + edge
+      : edge + text.slice(0, remaining);
+    if (edge.length > limit) break;
+  }
+  return edge;
+}
+
+function clipToolResult(
+  parts: readonly { text: string }[],
+  limit: number,
+): string | undefined {
+  const start = resultEdge(parts, false, limit);
+  if (start.length <= limit && Buffer.byteLength(start) <= limit)
+    return undefined;
+  const first = Buffer.from(start);
+  const last =
+    start.length <= limit ? first : Buffer.from(resultEdge(parts, true, limit));
+  const half = Math.floor((limit - Buffer.byteLength(OMISSION)) / 2);
   let head = half;
-  let tail = bytes.length - half;
+  let tail = last.length - half;
   // Never cut a UTF-8 code point in half.
-  while ((bytes[head]! & 0xc0) === 0x80) head--;
-  while ((bytes[tail]! & 0xc0) === 0x80) tail++;
+  while ((first[head]! & 0xc0) === 0x80) head--;
+  while ((last[tail]! & 0xc0) === 0x80) tail++;
   return (
-    bytes.toString("utf8", 0, head) + OMISSION + bytes.toString("utf8", tail)
+    first.toString("utf8", 0, head) + OMISSION + last.toString("utf8", tail)
   );
 }
 
 export function buildPrompt(
   context: TranscriptContext,
   trimToolResults = false,
+  toolResultLimit = DEFAULT_CONFIG.toolResultLimit,
 ) {
   const latestUser = trimToolResults
     ? context.messages.findLastIndex((message) => message.role === "user")
@@ -90,7 +117,7 @@ export function buildPrompt(
             index < completedTurn &&
             !message.isError &&
             content.every((part) => part.type === "text")
-              ? clipToolResult(content.map((part) => part.text).join("\n"))
+              ? clipToolResult(content, toolResultLimit)
               : undefined;
           return [
             {

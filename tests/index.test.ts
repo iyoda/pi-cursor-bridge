@@ -84,6 +84,44 @@ describe("cursor-sdk extension wiring", () => {
     );
   });
 
+  it.each([
+    [undefined, "Request independent calls together"],
+    ["multi", "Request independent calls together"],
+    ["1", "Request at most one tool"],
+    ["0", "Tools are capture-only"],
+    ["unknown", "Tools are capture-only"],
+  ] as const)(
+    "selects the tool handoff at startup (flag %s)",
+    async (flag, note) => {
+      vi.stubEnv("PI_CURSOR_SDK_PARK_TOOL", flag);
+      const create = vi
+        .spyOn(Agent, "create")
+        .mockRejectedValue(new Error("no network"));
+      const onPayload = vi.fn(() => {
+        throw new Error("stop before dispatch");
+      });
+      await providerConfig().streamSimple!(
+        model,
+        normalizeContext({
+          tools: [
+            {
+              name: "echo",
+              description: "echo",
+              parameters: { type: "object" },
+            },
+          ],
+          messages: [{ role: "user", content: "hello", timestamp: 1 }],
+        }),
+        { apiKey: "fixture-key", sessionId: "fixture-session", onPayload },
+      ).result();
+      expect(onPayload).toHaveBeenCalledWith(
+        expect.objectContaining({ prompt: expect.stringContaining(note) }),
+        model,
+      );
+      expect(create).not.toHaveBeenCalled();
+    },
+  );
+
   it("sends login and model listing through the official Cursor SDK", async () => {
     const login = vi.spyOn(Cursor.auth, "login").mockResolvedValue({
       apiKey: "wired-key",
@@ -186,10 +224,11 @@ describe("cursor-sdk extension wiring", () => {
     },
   );
 
-  it.each([undefined, "1"])(
-    "reuses only an opted-in text successor (flag %s)",
+  it.each([undefined, "1", "0"])(
+    "reuses a matching text successor by default (flag %s)",
     async (flag) => {
       vi.stubEnv("PI_CURSOR_SDK_REUSE_TEXT_AGENT", flag);
+      const enabled = flag !== "0";
       vi.stubEnv("PI_CURSOR_SDK_PAYLOAD_METRICS", "1");
       vi.stubEnv("PI_CURSOR_SDK_TRACE", "1");
       const sends = vi.fn();
@@ -256,7 +295,7 @@ describe("cursor-sdk extension wiring", () => {
       );
       expect(sent.map((event) => event.sendMode)).toEqual([
         "full-replay",
-        flag ? "delta" : "full-replay",
+        enabled ? "delta" : "full-replay",
       ]);
       expect(sent[0].attemptId).toEqual(expect.any(String));
       expect(sent[1].attemptId).not.toBe(sent[0].attemptId);
@@ -271,16 +310,20 @@ describe("cursor-sdk extension wiring", () => {
       ).toEqual(sent.map(({ attemptId, sendMode }) => [attemptId, sendMode]));
       expect(
         traces.filter((event) => event.phase === "agent-retained"),
-      ).toHaveLength(flag ? 2 : 0);
+      ).toHaveLength(enabled ? 2 : 0);
       expect(recorded[1]).toMatchObject({
         status: "finished",
         firstTextMs: null,
         sendMode: sent[1].sendMode,
+        performance: expect.objectContaining({
+          promptMs: expect.any(Number),
+          agentCreateMs: enabled ? null : expect.any(Number),
+        }),
       });
       expect(JSON.stringify(diagnostics)).not.toMatch(
         /fixture-key|test-session|original fixture|follow-up/,
       );
-      if (flag) {
+      if (enabled) {
         expect(create).toHaveBeenCalledTimes(1);
         expect(sends).toHaveBeenLastCalledWith("follow-up");
         expect(onPayload).toHaveBeenLastCalledWith(
@@ -337,7 +380,8 @@ describe("cursor-sdk extension wiring", () => {
             status: "finished",
             wait: async () => ({
               status: "finished",
-              result: "private-answer-fixture",
+              result:
+                "private-delta-fixture".repeat(2) + "private-answer-fixture",
             }),
             stream,
           };
@@ -466,6 +510,11 @@ describe("cursor-sdk extension wiring", () => {
           attemptId: expect.any(String),
           sendMode: "full-replay",
           firstTextMs: null,
+          performance: expect.objectContaining({
+            promptMs: expect.any(Number),
+            cacheReadRatio: null,
+            promptToFirstTextMs: null,
+          }),
           status: "finished",
         });
         const [fd, line] = write.mock.calls[0]!;

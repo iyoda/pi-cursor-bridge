@@ -21,10 +21,41 @@ interface AttemptMetrics {
   attemptId: string;
   sendMode: "full-replay" | "delta";
 }
+type Mark =
+  | "schema-start"
+  | "schema-end"
+  | "park"
+  | "resume"
+  | "create"
+  | "created"
+  | "tool-captured"
+  | "captured"
+  | "quiet"
+  | "cancel-requested"
+  | "cancel-end"
+  | "cleanup"
+  | "cleaned";
+interface PerformanceMetrics {
+  promptMs: number | null;
+  schemaMs: number | null;
+  parkMs: number | null;
+  batches: number;
+  toolCalls: number;
+  observedModelCalls: number;
+  modelCallInputs: number[];
+  agentCreateMs: number | null;
+  promptToFirstTextMs: number | null;
+  toolWaitMs: number | null;
+  quietTimeout: boolean;
+  cancelMs: number | null;
+  cleanupMs: number | null;
+  cacheReadRatio: number | null;
+}
 type AttemptResultMetrics = AttemptMetrics & {
   status:
     "finished" | "length" | "tool-capture" | "aborted" | "timeout" | "error";
   firstTextMs: number | null;
+  performance: PerformanceMetrics;
 };
 
 type UsageCounts = Pick<
@@ -65,7 +96,33 @@ export interface AttemptHooks {
 }
 
 /** Best-effort diagnostics only; the bridge owns cancellation and tool handoff. */
-export function createAttemptObserver(deps: AttemptHooks) {
+export function createAttemptObserver(
+  deps: AttemptHooks,
+  promptStartedAt?: number,
+  promptMs?: number,
+) {
+  const marks: Partial<Record<Mark, number>> = {};
+  let promptToFirstTextMs: number | null = null;
+  let parkMs: number | null = null,
+    toolWaitMs: number | null = null,
+    batches = 0;
+  function mark(key: Mark) {
+    if (!deps.noteUsage) return;
+    const now = performance.now();
+    if (key === "resume" && marks.park !== undefined) {
+      parkMs = (parkMs ?? 0) + (now - marks.park);
+      delete marks.park;
+    } else if (key === "captured" && marks["tool-captured"] !== undefined) {
+      batches++;
+      toolWaitMs = (toolWaitMs ?? 0) + (now - marks["tool-captured"]);
+      delete marks["tool-captured"];
+    } else marks[key] ??= now;
+  }
+  function duration(start: Mark, end: Mark) {
+    const a = marks[start],
+      b = marks[end];
+    return a === undefined || b === undefined ? null : b - a;
+  }
   let attempt: AttemptMetrics | undefined;
   let dispatchedAt: number | undefined;
   let firstTextMs: number | null = null;
@@ -91,10 +148,15 @@ export function createAttemptObserver(deps: AttemptHooks) {
   }
   function firstText() {
     if (dispatchedAt === undefined || firstTextMs !== null) return;
-    firstTextMs = Math.round(performance.now() - dispatchedAt);
+    const now = performance.now();
+    firstTextMs = Math.round(now - dispatchedAt);
+    if (promptStartedAt !== undefined)
+      promptToFirstTextMs = now - promptStartedAt;
     trace({ phase: "first-text" });
   }
   function trace(entry: TracePhase) {
+    if (entry.phase === "tool-captured" || entry.phase === "cancel-requested")
+      mark(entry.phase);
     if (
       !attempt ||
       dispatchedAt === undefined ||
@@ -122,6 +184,7 @@ export function createAttemptObserver(deps: AttemptHooks) {
     toolCalls: number,
     modelCalls: number,
     usage?: TokenUsage,
+    observed?: ReadonlyMap<string, Pick<TokenUsage, "inputTokens">>,
   ) {
     trace({
       phase: "terminal",
@@ -131,7 +194,38 @@ export function createAttemptObserver(deps: AttemptHooks) {
       modelCalls,
     });
     if (!attempt || !deps.noteUsage) return;
-    const result = { ...attempt, status, firstTextMs };
+    const result = {
+      ...attempt,
+      status,
+      firstTextMs,
+      performance: {
+        promptMs: promptMs ?? null,
+        schemaMs: duration("schema-start", "schema-end"),
+        parkMs,
+        batches,
+        toolCalls,
+        observedModelCalls: modelCalls,
+        modelCallInputs: observed
+          ? Array.from(observed.values(), (item) => item.inputTokens).slice(
+              0,
+              64,
+            )
+          : [],
+        agentCreateMs: duration("create", "created"),
+        promptToFirstTextMs,
+        toolWaitMs,
+        quietTimeout: marks.quiet !== undefined,
+        cancelMs: duration("cancel-requested", "cancel-end"),
+        cleanupMs: duration("cleanup", "cleaned"),
+        cacheReadRatio:
+          usage &&
+          source !== "estimate" &&
+          source !== "unreported" &&
+          usage.inputTokens > 0
+            ? usage.cacheReadTokens / usage.inputTokens
+            : null,
+      },
+    };
     try {
       if (source === "unreported" || !usage) {
         deps.noteUsage({ source: "unreported" }, result);
@@ -156,6 +250,7 @@ export function createAttemptObserver(deps: AttemptHooks) {
 
   return {
     dispatch,
+    mark,
     firstText,
     trace,
     recordUsage,

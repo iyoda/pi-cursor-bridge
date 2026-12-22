@@ -63,11 +63,11 @@ pi --no-extensions --no-builtin-tools --no-mcp --no-skills \
 - Check that the next completion, which receives Pi's tool result, is the final response.
 - Check that the same tool is not repeated unnecessarily.
 - Also try two independent calls and check that the returned calls match the execution count.
-  Because the extension stops at the first capture, returning both calls in the same completion is not required.
+  With the default `multi`, check that one Run handles both calls, either in a batch or sequentially.
 
 ### Bounded tool handoff probe
 
-From a source checkout, run `npm ci --ignore-scripts` and `npm run build`. First run
+The probe explicitly selects cancel-and-replay unless given another variant. From a source checkout, run `npm ci --ignore-scripts` and `npm run build`. First run
 `node scripts/tool-roundtrip.mjs --rehearse`: it loads the built extension with a real Pi session but replaces SDK Agent creation with a fake. It does not read a saved key. This script is not shipped in the npm package.
 
 Only after satisfying the account and billing preconditions above and approving **at most two live bridge sends**, set `CURSOR_API_KEY` in the environment and run `node scripts/tool-roundtrip.mjs --live` once. Do not retry a failure automatically. The probe pins the installed versions, starts with private temporary settings and an empty working directory, disables Pi retries and compaction, and allows only the synthetic `smoke_echo` tool. A duplicate execution or third completion is refused. The result is a fresh marker, absent from the initial request. The probe requires two distinct send/usage pairs (confirmed tool capture then finish), one Pi execution, exact result recall, and no request-owned workspace left after the cleanup sweeps. Its wall-clock watchdog is not a billing cap. A failed live probe retains its private directory in case SDK cleanup is incomplete; inspect it locally and delete it only after the SDK has stopped. Record only the summary and versions, not raw SDK output.
@@ -99,7 +99,27 @@ For an explicitly approved comparison, allow up to four bridge sends per build: 
 
 Record SDK import and package discovery separately from authenticated inference. For each live attempt, record completion status, time to first text (or unavailable), whether cancellation was acknowledged, tool execution count, and any SDK-reported usage. Mark missing usage rather than substituting estimates, and do not infer billed cost from these counters. Keep the existing pin if either build fails the comparison or if the comparison has not been run.
 
+## Comparing one tool round trip
+
+Build from the lockfile. Rehearse without credentials using `node scripts/tool-roundtrip.mjs --rehearse baseline`, then repeat with `prefix` and `park`. The modes are independent. The first two require two SDK sends and a confirmed cancellation; `park` requires one SDK send and a matching Pi tool-result callback. Each checks exactly one Pi execution and the exact marker. The probe prints numeric summaries rather than raw events.
+
+For a separately approved comparison under the billing and isolation conditions above, replace `--rehearse` with `--live` once per arm (at most five total bridge sends). Stop on any failure. A single send can contain several model calls. Do not enable the parked mode for tools with side effects or assume that an aborted continuation undoes the Pi operation.
+
+## Comparing two dependent tools and cost
+
+With the lockfile build, use `node scripts/tool-roundtrip.mjs --rehearse chain` for cancel/replay and `node scripts/tool-roundtrip.mjs --rehearse multi` for same-Run continuation. The first tool returns a fresh challenge required by the second. Pi must execute both once and return the exact final marker. `node scripts/tool-roundtrip.mjs --rehearse stress` leaves `PI_CURSOR_SDK_PARK_TOOL` unset to exercise the default and uses a real Pi session and fake SDK: 50 turns, three batches of two calls each, with synthetic source text. Stress explicitly rejects live mode.
+
+Only with separate approval and the preconditions above, use `--live chain` and `--live multi` once each. The caps are three and one SDK sends respectively, not model-call caps. Stop on any failure. After a successful run the isolated worker waits five seconds and calls `Agent.getUsage()` once per probe-created Agent. Timing excludes these lookups. Only aggregate cents are printed, not account information or Agent IDs. Missing cost or empty usage on any Agent gives `null` totals. `chargedCents` is the server-reported charge at lookup time; `rawCostCents` is undiscounted token cost, not a payment. Billing can lag. The extension itself makes no billing requests.
+
+## Comparing configuration defaults
+
+Run `node scripts/tool-roundtrip.mjs --rehearse tools-full`, then repeat with `tools-default`, `text-full` and `text-default`. The two tool arms inject an identical completed synthetic turn with 33,120 bytes of old text and compare full replay fields against compact names plus the default 16 KiB cap, without changing the `multi` handoff. The text arms compare fresh Agents with a retained Agent and require exact marker recall. `text-default` must dispatch a delta. Each worker clears retained Agents before checking its private workspace.
+
+For a separately approved live comparison using the preconditions above, replace `--rehearse` with `--live` once per arm. Allow at most six SDK sends total (1 + 1 + 2 + 2) and a usage lookup per Agent. Stop on the first failure. Rehearsals never use a real credential.
+
 ## Comparing prompt layouts
+
+For the historical replay comparison, explicitly set `PI_CURSOR_SDK_PARK_TOOL=0`, `PI_CURSOR_SDK_TRIM_TOOL_RESULTS=0`, `PI_CURSOR_SDK_COMPACT_TOOL_DEFINITIONS=0` and `PI_CURSOR_SDK_REUSE_TEXT_AGENT=0` in both arms. Unset flags no longer reproduce that baseline.
 
 After separate approval for live inference, use the same build, explicit `cursor-sdk/auto` and Thinking setting, synthetic inputs, and one fixed tool as above. Use fresh private directories for each arm and keep retry, auto-compaction, clipping, and compact tool definitions off. Enable `PI_CURSOR_SDK_PAYLOAD_METRICS=1` for both arms and set `PI_CURSOR_SDK_STABLE_PROMPT_PREFIX=1` only for the candidate. Use different fixed synthetic markers per arm to reduce cross-arm cache reuse; keep each marker and the rest of the input stable within its arm. Do not assume this guarantees a cold cache on Cursor's side.
 
@@ -111,7 +131,7 @@ First inspect the SDK-side prompt from the affected send, not just the Pi sessio
 
 Before changing the default prompt or the tool handoff, compare the existing behavior against one change: append an explicit handoff note after the existing harness notes **only** on the send carrying the synthetic tool's result. Say that Pi has already executed the call, the trailing result should be used to answer the latest user request, and another action may still be requested if the task requires it. Do not forbid identical tool calls in production; they may be intentional.
 
-Use one in-memory, no-I/O tool returning a synthetic value that does not appear in the first prompt. Keep the same SDK/model, tool schema, prompts, and cancel-and-replay lifecycle in both arms. Disable retry, compaction, and text Agent reuse. With separate live approval, allow at most two sends per arm (four total), stop an arm if the tool is requested again, never execute it a second time, and do not allow a third send. Record SDK requests and actual Pi executions separately, check exact result recall, and distinguish a repeated request from a different error or missing result. A single pair is a diagnostic, not proof of a lasting model behavior change. The offline rehearsal should also inject a second callback to prove that it cannot execute the tool or trigger another SDK send.
+Use one in-memory, no-I/O tool returning a synthetic value that does not appear in the first prompt. Set `PI_CURSOR_SDK_PARK_TOOL=0` and keep the same SDK/model, tool schema, prompts, and cancel-and-replay lifecycle in both arms. Disable retry, compaction, and text Agent reuse. With separate live approval, allow at most two sends per arm (four total), stop an arm if the tool is requested again, never execute it a second time, and do not allow a third send. Record SDK requests and actual Pi executions separately, check exact result recall, and distinguish a repeated request from a different error or missing result. A single pair is a diagnostic, not proof of a lasting model behavior change. The offline rehearsal should also inject a second callback to prove that it cannot execute the tool or trigger another SDK send.
 
 ## Recording template
 

@@ -1,5 +1,85 @@
 # Live validation results
 
+These are point-in-time observations, not release guarantees. For today’s defaults see [configuration](../README.md#configuration-and-defaults). For reproduction and stop conditions see the [checklist](live-validation.md).
+
+## 0.2.0 release candidate: Cursor SDK 1.7.0 and Pi 1.11.0
+
+**Passed 2026-12-23 (JST).** Clean lockfile build on Node 26.15.1, `cursor-sdk/auto`, Thinking off. Three isolated synthetic probes, four SDK sends, no retries. All returned the expected markers exactly and left no bridge workspace. The two tool probes used only an in-memory test tool.
+
+| Probe           | SDK sends | Pi tool executions | Observed model calls | Prompt bytes per send | Elapsed (ms) |
+| --------------- | --------: | -----------------: | -------------------: | --------------------: | -----------: |
+| `multi`         |         1 |                  2 |                    4 |                  1274 |        10465 |
+| `tools-default` |         1 |                  1 |                    3 |                 17795 |        10246 |
+| `text-default`  |         2 |                  0 |                    2 |               975, 68 |        10656 |
+
+The dependent calls completed in one Run. The historical fixture produced a 16,509-byte result field including JSON framing and a 23-byte tool list. The second text turn used a delta and recalled the first marker. These are smoke tests, not a speed comparison. Parallel batches and long sessions remain offline-only checks.
+
+## Configuration defaults: 16 KiB history, compact schemas and text reuse
+
+**Live on 2026-12-23 (JST).** Isolated lockfile build on Node 26.15.1, Pi 1.9.0, Cursor SDK 1.5.6, `cursor-sdk/auto`, Thinking off. Approved saved Pi credential, six SDK sends, one trial per arm in table order, no retries. All four fresh sessions returned the exact expected markers with no leftover bridge workspace. Each tool arm used the default `multi` handoff and one no-I/O tool. Each tool-free arm used two turns, with the second asking for the first marker without repeating it.
+
+| Probe         | Pi time (ms) | Prompt bytes per send | SDK input | Cache read | Uncached input | Output | Raw US cents | Charged US cents |
+| ------------- | -----------: | --------------------- | --------: | ---------: | -------------: | -----: | -----------: | ---------------: |
+| tools-full    |        11604 | 34378                 |     38674 |      28032 |          10642 |    643 |       3.9158 |                0 |
+| tools-default |        11632 | 17538                 |     29620 |      22016 |           7604 |    492 |       2.9168 |                0 |
+| text-full     |        12513 | 718, 938              |     10430 |       5376 |           5054 |    807 |       1.7638 |                0 |
+| text-default  |        12030 | 718, 68               |     11041 |       7808 |           3233 |    868 |       1.5578 |                0 |
+
+The combined tool defaults reduced prompt bytes by 48.98% and SDK input by 23.41%, with essentially unchanged elapsed time. Historical result JSON fell from 33,243 to 16,509 bytes; the tools field fell from 129 to 23 bytes. This is not a test of choosing among many tools or recalling omitted text. Text reuse sent one delta and reduced follow-up bytes by 92.75%. Text input increased 5.86% while uncached input fell 36.03%. All cache writes were zero. Cost records covered all five Agents; these are server snapshots, not a final invoice. Do not generalize savings from a single fixed-order comparison.
+
+## Phase 5: two dependent calls, model usage and cost
+
+**Live on 2026-12-23 (JST).** One `chain` then one `multi` probe, Node 26.15.1, Pi 1.9.0, Cursor SDK 1.5.6, `cursor-sdk/auto`, Thinking off. With the approved Pi credential, each isolated session called the no-I/O tool with a fixed seed, then with a fresh challenge returned by the first call. Both returned the exact final marker, executed twice in Pi and left no bridge workspace. No retry, compaction or quiet timeout. Four SDK sends total. This tests sequential dependence, not live parallel scheduling.
+
+| Metric                                       | Cancel and replay |     Multi continuation |
+| -------------------------------------------- | ----------------: | ---------------------: |
+| Pi round trip (ms)                           |             30921 |                  14100 |
+| SDK sends / observed model calls             |             3 / 3 |                  1 / 4 |
+| Agent creation sum (ms)                      |              4514 |                   2448 |
+| First text per send (ms)                     | 3832, 4931, 13080 |                   6250 |
+| SDK prompt bytes (excludes callback results) |              4687 |                   1017 |
+| Inputs per observed model call               |  6699, 6945, 7220 | 6688, 7530, 7652, 7820 |
+| SDK input / cache read / cache write         |  20864 / 7808 / 0 |      29690 / 25600 / 0 |
+| Uncached input / output                      |      13056 / 3180 |            4090 / 1155 |
+| Agent cost records                           |            3 of 3 |                 1 of 1 |
+| Raw token cost (US cents)                    |             5.986 |                  2.791 |
+| Charged at lookup (US cents)                 |                 0 |                      0 |
+
+Per-call inputs sum exactly to the reported totals in this pair. One extra model call plus larger later contexts explain the additional 8,826 input tokens; the events do not establish why the SDK made that call. The extra input was offset by more cache reads and fewer output tokens. `multi` spent 10.93 ms parked across two handoffs. Fixed order, cache warmth, model routing and output length confound this single observation. The 53.37% lower raw token cost is not a discount on a bill: both charged amounts were zero in the SDK snapshots. Billing may update later.
+
+Offline `stress` passed: 50 synthetic turns, 150 two-call batches, 300 Pi tool executions, 50 mock SDK sends. This is not a prolonged live coding session. Parallel out-of-order replies, stale history, rejected batches and call limits also have offline regression tests.
+
+## Single-tool round trip: baseline, stable prefix and parked Run
+
+**Live on 2026-12-23 (JST).** Isolated lockfile build, Node 26.15.1, Pi 1.9.0, Cursor SDK 1.5.6, `cursor-sdk/auto`, Thinking off. The bounded `scripts/tool-roundtrip.mjs` probe used the operator-approved saved Pi credential, a private workspace per arm, fresh synthetic markers, one no-I/O tool, no Pi retries or compaction, and no historical filler. Do not compare these totals with the larger historical-output fixture below. Each variant passed offline rehearsal first. All three returned the exact marker with one Pi execution, no repeat and no remaining bridge workspace.
+
+| Variant  | SDK sends | Round trip (ms) | Agent creation sum (ms) | First text per send (ms) | Prompt bytes | SDK input | Cache read | Uncached input | SDK output |
+| -------- | --------: | --------------: | ----------------------: | ------------------------ | -----------: | --------: | ---------: | -------------: | ---------: |
+| baseline |         2 |           14979 |                    4037 | 3954 / 5369              |         2130 |     13503 |       7936 |           5567 |       1049 |
+| prefix   |         2 |           16335 |                    4237 | 3796 / 6257              |         2141 |     13506 |       7936 |           5570 |       1033 |
+| park     |         1 |           12963 |                    2493 | 6126                     |          808 |     21328 |      16256 |           5072 |        762 |
+
+Round trip measures `session.prompt()` through the Pi reply, not process launch or delayed workspace sweeps. The first two arms cancelled the capture before handoff and replayed the result. Park returned the result to a pending SDK callback after 8.13 ms and finished without a second dispatch. Its prompt bytes do not include the callback result. All arms reported usage (zero cache writes); cancelled captures use SDK model-call counters, finished runs use SDK run counters. One SDK send can contain multiple model calls. Schema preparation took 0.011–0.046 ms per send. No quiet deadline fired.
+
+One sample per variant, fixed order, shared upstream caches, auto routing and different generated text prevent causal or billing conclusions. Park reduced measured wall time by 13.46% but increased SDK input by 57.95%; uncached input decreased by 8.89%. Keep both alternatives opt-in. After this live probe, small changes to pending-state cleanup, hashing and the probe assertions were verified offline only.
+
+## Pi 1.9.0 / Cursor SDK 1.5.6: historical output trimming and compact tool definitions
+
+**Live comparison passed on 2026-12-23 (JST).** Node 26.15.1, lockfile-pinned Pi 1.9.0 and SDK 1.5.6 in an isolated build, `cursor-sdk/auto`, Thinking off. The operator approved the saved Pi credential. A temporary variant of the bounded round-trip probe added a completed synthetic turn with 16,560 ASCII bytes of old tool output. Both arms used fresh settings, workspaces and agents, metrics on, Pi retry and compaction off. Baseline ran first. Combined enabled `PI_CURSOR_SDK_TRIM_TOOL_RESULTS=1` and `PI_CURSOR_SDK_COMPACT_TOOL_DEFINITIONS=1`. No other savings flags were enabled.
+
+Each arm passed offline rehearsal and made exactly two live bridge sends. Each capture confirmed cancellation before Pi executed the no-I/O tool once. Both replies matched their fresh marker exactly, with no repeats or leftover bridge workspaces. Capture usage came from SDK model-call events and final usage from the SDK run. Cache writes were zero throughout.
+
+| Arm / send         | Prompt bytes | SDK input | SDK output | Cache read | Agent creation (ms) | Dispatch to first text (ms) | Prompt start to first text (ms) |
+| ------------------ | -----------: | --------: | ---------: | ---------: | ------------------: | --------------------------: | ------------------------------: |
+| Baseline / capture |        17811 |      9649 |        311 |       2688 |                2388 |                        4751 |                            7140 |
+| Baseline / answer  |        18392 |      9902 |       1207 |       2688 |                1229 |                        9205 |                           10434 |
+| Combined / capture |         9339 |      8170 |        301 |       3968 |                3091 |                        3757 |                            6849 |
+| Combined / answer  |         9900 |      8412 |       1060 |       2688 |                1099 |                        6915 |                            8015 |
+
+Capture wait was 0.20 vs 0.52 ms, cancellation 19.07 vs 39.74 ms, and capture cleanup including cancellation 42.54 vs 46.58 ms. Neither quiet timer fired. Answer cleanup took 226.81 vs 226.22 ms. Prompt generation was under 0.2 ms on every send.
+
+Aggregate SDK input fell from 19,551 to 16,582 tokens (15.19%). Weighted cache reads were 27.50% vs 40.14%; uncached input was 14,175 vs 9,926. These are not billed amounts. One pair in a fixed order cannot separate cache warming, model routing, differing generated output or the effects of the two flags. The first-text numbers are per send, not full round-trip durations. Both were opt-in at the time; see the later defaults comparison above.
+
 ## Pi 1.8.0 / Cursor SDK 1.5.3 and 1.5.6
 
 **Live comparison passed on 2026-12-10.** Pi resolved its configured `cursor-sdk` credential with the operator's approval. Both SDKs loaded the same bridge bundle on Node 26.14.0 and Pi 1.8.0. Each made four sends to `cursor-sdk/auto`, with Thinking off and fresh private settings and workspaces. The tool round trip also passed offline before the live comparison.

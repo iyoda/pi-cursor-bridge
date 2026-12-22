@@ -52,8 +52,13 @@ const content = (turn: number) => [
 
 const modes = {
   baseline: {},
+  combined: {
+    trimToolResults: true,
+    toolResultLimit: 8192,
+    compactToolDefinitions: true,
+  },
   stablePrefix: { stablePrefix: true },
-  oldResultsCap: { trimToolResults: true },
+  oldResultsCap: { trimToolResults: true, toolResultLimit: 8192 },
   compactSchema: { compactToolDefinitions: true },
 } satisfies Record<string, ProviderDependencies["savings"]>;
 type Mode = keyof typeof modes;
@@ -73,13 +78,14 @@ const jsonBytes = (value: unknown) => utf8(JSON.stringify(value) ?? "");
 
 async function measure(mode: Mode) {
   const metrics: SendMetrics[] = [];
+  const timings: object[] = [];
   const observed: SendMetrics[] = [];
   const preservation: boolean[] = [];
   const toolDefinitionsMatch: boolean[] = [];
   let previous: Buffer | undefined;
   let commonPrefixBytes = 0;
   const expectedReplayTools =
-    mode === "compactSchema"
+    "compactToolDefinitions" in modes[mode]
       ? tools.map(({ name }) => ({ name }))
       : toolDefinitions;
   const checkResults = (replay: Replay, turn: number, followUp: boolean) => {
@@ -95,7 +101,11 @@ async function measure(mode: Mode) {
           result.isError !== (index === errorTurn)
         )
           return false;
-        if (mode !== "oldResultsCap" || index === turn || index === errorTurn)
+        if (
+          !("trimToolResults" in modes[mode]) ||
+          index === turn ||
+          index === errorTurn
+        )
           return isDeepStrictEqual(result.content, content(index));
         const text = (result.content as { text: string }[])[0]?.text;
         return (
@@ -121,6 +131,9 @@ async function measure(mode: Mode) {
       },
       complete: (request) =>
         runCompletion(request, {
+          noteUsage(usage, attempt) {
+            timings.push({ event: "cursor-sdk-usage", ...usage, ...attempt });
+          },
           noteSend: (event) => {
             metrics.push(event);
           },
@@ -202,7 +215,10 @@ async function measure(mode: Mode) {
                       toolCall: { type: "shell", args: { command: "true" } },
                     },
                   });
-                }
+                } else
+                  await opts?.onDelta?.({
+                    update: { type: "text-delta", text: "完了🙂" },
+                  });
                 const run: BridgeRun = {
                   get status() {
                     return status;
@@ -312,6 +328,10 @@ async function measure(mode: Mode) {
     totals.promptToolsBytes += event.promptBreakdown!.promptToolsBytes;
     totals.sdkCustomToolsJsonBytes += event.sdkCustomToolsJsonBytes;
   }
+  expect(timings).toHaveLength(metrics.length);
+  if (process.env.P2_SAVINGS_REPORT === "1")
+    for (const timing of timings)
+      console.info(JSON.stringify({ ...timing, mode }));
   return { ...totals, commonPrefixBytes };
 }
 
@@ -320,6 +340,7 @@ it("benchmarks independent replay savings at the offline SDK send boundary", asy
   const stablePrefix = await measure("stablePrefix");
   const oldResultsCap = await measure("oldResultsCap");
   const compactSchema = await measure("compactSchema");
+  const combined = await measure("combined");
   const saved = (variant: typeof baseline) =>
     baseline.promptBytes - variant.promptBytes;
   expect(stablePrefix.commonPrefixBytes).toBeGreaterThan(
@@ -329,6 +350,7 @@ it("benchmarks independent replay savings at the offline SDK send boundary", asy
     ...baseline,
     commonPrefixBytes: stablePrefix.commonPrefixBytes,
   });
+  expect(saved(combined)).toBe(saved(oldResultsCap) + saved(compactSchema));
   expect(saved(oldResultsCap)).toBeGreaterThan(0);
   expect(saved(compactSchema)).toBeGreaterThan(0);
   expect(oldResultsCap).toEqual({
@@ -352,7 +374,7 @@ it("benchmarks independent replay savings at the offline SDK send boundary", asy
       ),
     });
     console.info(
-      `P2_SAVINGS ${JSON.stringify({ baseline: report(baseline), stablePrefix: report(stablePrefix), oldResultsCap: report(oldResultsCap), compactSchema: report(compactSchema) })}`,
+      `P2_SAVINGS ${JSON.stringify({ baseline: report(baseline), stablePrefix: report(stablePrefix), oldResultsCap: report(oldResultsCap), compactSchema: report(compactSchema), combined: report(combined) })}`,
     );
   }
 });
