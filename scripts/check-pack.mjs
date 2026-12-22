@@ -39,6 +39,7 @@ const expected = [
   "docs/live-validation-results.md",
   "docs/live-validation.md",
   "docs/p2-offline-savings.md",
+  "docs/performance-roadmap.md",
   "examples/smoke-tools.ts",
   "examples/cursor-budget-settings.json",
   "package.json",

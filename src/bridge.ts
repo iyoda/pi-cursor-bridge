@@ -1,12 +1,21 @@
-import { randomUUID } from "node:crypto";
-import { mkdtemp, rm, stat } from "node:fs/promises";
+import { DEFAULT_CONFIG, type BridgeConfig } from "./config.js";
+import { createToolCapture } from "./tool-capture.js";
+import {
+  bounded,
+  retainAgent,
+  defaultWorkspaceRemoval,
+  removePrivateWorkspace,
+  type WorkspaceRemovalHooks,
+} from "./agent-owner.js";
+export type { WorkspaceRemovalHooks } from "./agent-owner.js";
+import type { ParkClient } from "./park-loop.js";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { JsonlLocalAgentStore } from "@cursor/sdk";
 import {
   abortAfter,
   COMPLETION_TIMEOUT_ERROR,
-  DEFAULT_CLEANUP_TIMEOUT_MS,
   DEFAULT_COMPLETION_TIMEOUT_MS,
   formatFailure,
   untilAborted,
@@ -17,7 +26,6 @@ import type {
   SDKAgent,
   Run,
   ModelSelection,
-  SDKCustomTool,
   TokenUsage,
 } from "@cursor/sdk";
 import type { Tool } from "@earendil-works/pi-ai";
@@ -30,15 +38,22 @@ import {
 export type { PromptBreakdown, SendMetrics } from "./attempt-observer.js";
 
 export interface CompletionRequest {
+  park?: ParkClient;
   apiKey: string;
   maxOutputTokens?: number;
   model: ModelSelection;
   prompt: string;
+  promptStartedAt?: number;
+  promptMs?: number;
   promptBreakdown?: PromptBreakdown | null;
   tools: Tool[];
   signal?: AbortSignal;
   timeoutMs?: number;
   cleanupTimeoutMs?: number;
+  captureLimits?: Pick<
+    BridgeConfig,
+    "maxBatch" | "maxCalls" | "preambleQuietMs"
+  >;
   onDelta?: NonNullable<Parameters<SDKAgent["send"]>[1]>["onDelta"];
   /** Restarts the caller's idle timer. Summary updates are not forwarded through onDelta. */
   refreshIdle?: () => void;
@@ -62,11 +77,6 @@ export interface BridgeAgent {
   ): Promise<BridgeRun>;
   [Symbol.asyncDispose](): Promise<void>;
 }
-/** Timer and removal used for a workspace the SDK store recreates after rm. */
-export interface WorkspaceRemovalHooks {
-  schedule(callback: () => void, ms: number): { unref?: () => void };
-  remove(path: string): Promise<void>;
-}
 export interface CompletionDependencies extends AttemptHooks {
   createAgent(options: AgentOptions): Promise<BridgeAgent>;
   workspaceRemoval?: WorkspaceRemovalHooks;
@@ -84,20 +94,6 @@ export interface CompletionResult {
 }
 /** Same chars/4 split Pi uses when a message has no reported usage. */
 const ESTIMATED_CHARS_PER_TOKEN = 4;
-/**
- * After execute(), close the preamble if tool-call-started never arrives and
- * no later delta starts. Each later delta restarts the wait. The same
- * deadline abandons a delta that never returns.
- */
-const PREAMBLE_QUIET_MS = 1_000;
-/**
- * Executes already queued behind the first marker still belong to this batch.
- * The wait restarts when another execute arrives, and stops after a few quiet
- * turns. The limit keeps a callback that never settles from holding the handoff.
- */
-const QUEUED_CAPTURE_TURNS = 8;
-const QUEUED_CAPTURE_LIMIT = 64;
-
 /**
  * When a cancelled capture has no SDK usage, estimate the context
  * that will actually be sent next time: the prompt, the assistant text, and
@@ -172,7 +168,7 @@ export async function runCompletion(
   const removal = deps.workspaceRemoval ?? defaultWorkspaceRemoval;
   request.signal?.throwIfAborted();
   const timeoutMs = request.timeoutMs ?? DEFAULT_COMPLETION_TIMEOUT_MS;
-  const cleanupMs = request.cleanupTimeoutMs ?? DEFAULT_CLEANUP_TIMEOUT_MS;
+  const cleanupMs = request.cleanupTimeoutMs ?? DEFAULT_CONFIG.cleanupTimeoutMs;
   validateTimeout(timeoutMs);
   validateTimeout(cleanupMs);
   const deadline = abortAfter(
@@ -185,36 +181,32 @@ export async function runCompletion(
   let agent: BridgeAgent | undefined;
   let run: BridgeRun | undefined;
   let finished = false;
-  let accepting = true;
+
   let reused = false;
   let dispatched = false;
-  const observer = createAttemptObserver(deps);
+  const observer = createAttemptObserver(
+    deps,
+    request.promptStartedAt,
+    request.promptMs,
+  );
   const { trace } = observer;
   let sawSummary = false;
   let observingSummaries = true;
   let summaryObservation: Promise<boolean> | undefined;
   let cleanupDeferred = false;
   let disposal: Promise<void> | undefined;
-  const calls: CapturedCall[] = [];
-  const releases: (() => void)[] = [];
-  const deltaWaiters: (() => void)[] = [];
-  const toolWaiters: (() => void)[] = [];
-  const startedIds = new Set<string>();
-  const modelCalls = new Map<string, Omit<TokenUsage, "totalTokens">>();
-  let preamble = "";
-  let pendingDeltas = 0;
-  let drainScheduled = false;
-  let preambleOpen = true;
-  let armQuiet: () => void = () => {};
+  const capture = createToolCapture(
+    request,
+    signal,
+    observer,
+    deadline.refresh,
+  );
+  const { calls, modelCalls } = capture;
   let completed: CompletionResult | undefined;
   let failure: unknown;
   let cleanupFailure: unknown;
   let cancelFailed = false;
   let raced: { status?: string; error?: unknown } | undefined;
-  let captured!: () => void;
-  const handoff = new Promise<undefined>((resolve) => {
-    captured = () => resolve(undefined);
-  });
   try {
     const previous = request.textReuse?.take();
     if (previous) {
@@ -228,46 +220,12 @@ export async function runCompletion(
       );
     }
     signal.throwIfAborted();
-    const customTools: Record<string, SDKCustomTool> = Object.fromEntries(
-      request.tools.map((tool, index) => [
-        `pi_tool_${index}`,
-        {
-          description: `${tool.name}: ${tool.description}`,
-          inputSchema: JSON.parse(JSON.stringify(tool.parameters)),
-          execute(
-            args: CapturedCall["arguments"],
-            context: { toolCallId?: string },
-          ) {
-            if (!accepting || signal.aborted)
-              return Promise.reject(new Error("Cursor run is closed."));
-            const toolCallId = context.toolCallId;
-            calls.push({
-              id: toolCallId ?? `pi-sdk-${randomUUID()}`,
-              name: tool.name,
-              arguments: args,
-            });
-            if (calls.length === 1) trace({ phase: "tool-captured" });
-            // A marker for this call can arrive before execute(). Another
-            // call's marker must not close the preamble.
-            if (toolCallId !== undefined && startedIds.has(toolCallId))
-              closePreamble();
-            if (!drainScheduled) {
-              drainScheduled = true;
-              void captureBatch().catch(() => captured());
-            }
-            return new Promise<never>((_resolve, reject) => {
-              releases.push(() =>
-                reject(
-                  new Error("Execution delegated to Pi; SDK run cancelled."),
-                ),
-              );
-            });
-          },
-        },
-      ]),
-    );
+    observer.mark("schema-start");
+    const customTools = capture.tools();
+    observer.mark("schema-end");
     signal.throwIfAborted();
     if (!agent) {
+      observer.mark("create");
       const creation = deps.createAgent({
         apiKey: request.apiKey,
         model: request.model,
@@ -283,6 +241,7 @@ export async function runCompletion(
         },
       });
       agent = await acquire(creation, (lateAgent) => cleanup(lateAgent));
+      observer.mark("created");
     }
     signal.throwIfAborted();
     observer.dispatch(reused, () => ({
@@ -296,54 +255,49 @@ export async function runCompletion(
       ...(request.maxOutputTokens !== undefined && {
         limits: { maxOutputTokens: request.maxOutputTokens },
       }),
-      onDelta: (event) => {
-        pendingDeltas += 1;
-        const update = event.update;
-        // Usage can arrive after the tool marker closes text delivery.
-        if (
-          accepting &&
-          !signal.aborted &&
-          update.type === "model-call-completed"
-        ) {
-          modelCalls.set(update.modelCallId, update.usage);
-        }
-        const include = preambleOpen;
-        if (update.type === "tool-call-started") {
-          startedIds.add(update.callId);
-          // The first marker after capture closes the preamble. Its callId
-          // can differ from toolCallId; a marker that arrived earlier is
-          // matched in execute() instead.
-          if (drainScheduled && preambleOpen) closePreamble();
-        } else if (drainScheduled && preambleOpen) {
-          armQuiet();
-        }
-        const delivery = (async () => {
-          try {
-            if (!accepting || signal.aborted || !include) return;
-            if (update.type === "text-delta" && update.text.length)
-              observer.firstText();
-            deadline.refresh();
-            await request.onDelta?.(event);
-            if (update.type === "text-delta") preamble += update.text;
-          } finally {
-            pendingDeltas -= 1;
-            if (pendingDeltas === 0) {
-              for (const waiter of deltaWaiters.splice(0)) waiter();
-            }
-          }
-        })();
-        return delivery;
-      },
+      onDelta: capture.onDelta,
     });
     const owner = agent;
     const active = await acquire(sending, (lateRun) => cleanup(owner, lateRun));
     run = active;
     trace({ phase: "run-acquired" });
     summaryObservation = observeSummaries(active);
-    const result = await untilAborted(
-      Promise.race([run.wait(), handoff]),
+    const terminal = run.wait();
+    let result = await untilAborted(
+      Promise.race([terminal, capture.handoff]),
       signal,
     );
+    while (request.park && calls.length) {
+      if (
+        result ||
+        active.status !== "running" ||
+        sawSummary ||
+        !capture.canPark
+      )
+        throw new Error("Cannot park an ambiguous Cursor run.");
+      signal.throwIfAborted();
+      observer.mark("park");
+      const continuation = capture.pause();
+      const next = await untilAborted(
+        Promise.race([
+          continuation,
+          terminal.then(() => {
+            throw new Error("Cursor ended while awaiting a Pi tool result.");
+          }),
+        ]),
+        signal,
+      );
+      signal.throwIfAborted();
+      if (active.status !== "running" || sawSummary)
+        throw new Error("Cursor changed while awaiting a Pi tool result.");
+      deadline.refresh();
+      observer.mark("resume");
+      capture.resume(next);
+      result = await untilAborted(
+        Promise.race([terminal, capture.handoff]),
+        signal,
+      );
+    }
     if (result && typeof result === "object") raced = result;
     signal.throwIfAborted();
     if (
@@ -359,7 +313,7 @@ export async function runCompletion(
         usage: result.usage,
       };
     } else if (calls.length) {
-      await untilAborted(handoff, signal);
+      await untilAborted(capture.handoff, signal);
       signal.throwIfAborted();
     } else {
       finished = true;
@@ -373,7 +327,7 @@ export async function runCompletion(
     failure = error;
   } finally {
     deadline.clear();
-    accepting = false;
+    capture.close();
     try {
       request.releaseIdle?.();
     } catch {
@@ -400,7 +354,7 @@ export async function runCompletion(
         !signal.aborted &&
         completed?.stopReason !== "length" &&
         !sawSummary &&
-        startedIds.size === 0 &&
+        !capture.sawTool &&
         completed?.text?.trim()
       ) {
         request.textReuse.hold(
@@ -408,6 +362,7 @@ export async function runCompletion(
         );
         trace({ phase: "agent-retained" });
       } else if (!cleanupDeferred || agent) {
+        observer.mark("cleanup");
         await cleanup(agent, run, !cleanupDeferred);
       }
     } catch (error) {
@@ -415,6 +370,8 @@ export async function runCompletion(
       // A failed run keeps this error as its cause, including a retained workspace.
       cleanupFailure = error;
       trace({ phase: "cleanup-failed" });
+    } finally {
+      observer.mark("cleaned");
     }
   }
   if (failure) {
@@ -447,26 +404,34 @@ export async function runCompletion(
     observer.recordUsage(
       completed.stopReason ?? "finished",
       completed.usage ? "sdk-run" : "unreported",
-      calls.length,
+      capture.callCount,
       modelCalls.size,
       completed.usage,
+      modelCalls,
     );
     return completed;
   }
   if (!cancelFailed && run?.status === "cancelled") {
+    if (capture.conflictingCall) {
+      recordFailure();
+      throw new Error(
+        "Cursor reused a tool call ID with conflicting calls; no tools were handed off.",
+      );
+    }
     const reported = sumModelCallUsage(modelCalls);
     const usage =
-      reported ?? estimateCaptureUsage(request.prompt, preamble, calls);
+      reported ?? estimateCaptureUsage(request.prompt, capture.preamble, calls);
     observer.recordUsage(
       "tool-capture",
       reported ? "sdk-model-calls" : "estimate",
-      calls.length,
+      capture.callCount,
       modelCalls.size,
       usage,
+      modelCalls,
     );
     return {
       calls: [...calls],
-      ...(preamble ? { text: preamble } : {}),
+      ...(capture.preamble ? { text: capture.preamble } : {}),
       usage,
     };
   }
@@ -482,8 +447,10 @@ export async function runCompletion(
     observer.recordUsage(
       timedOut ? "timeout" : signal.aborted ? "aborted" : "error",
       "unreported",
-      calls.length,
+      capture.callCount,
       modelCalls.size,
+      undefined,
+      modelCalls,
     );
   }
 
@@ -509,6 +476,7 @@ export async function runCompletion(
         if (message.type !== "summary") continue;
         if (!sawSummary) trace({ phase: "summary-observed" });
         sawSummary = true;
+        request.park?.invalidate();
         deadline.refresh();
         try {
           request.refreshIdle?.();
@@ -518,83 +486,9 @@ export async function runCompletion(
       }
       return true;
     } catch {
-      // Observation must not change the completion result.
+      // A broken observer cannot verify context continuity for a parked Run.
+      request.park?.invalidate();
       return false;
-    }
-  }
-
-  async function textBeforeTools(): Promise<void> {
-    // execute() can run before the SDK flushes the text that precedes the
-    // tool call. That text stays ahead of tool-call-started in the delta
-    // stream, so keep accepting until the first marker after capture starts.
-    // A marker that already arrived for this toolCallId closes in execute(),
-    // so that order does not wait out the quiet period. A different call's
-    // earlier marker does not. One second without a later delta, or a delta
-    // that never returns, closes the preamble anyway. The marker restarts
-    // that second so a delta already in flight can finish.
-    let quiet = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const arm = () => {
-      clearTimeout(timer);
-      timer = setTimeout(() => {
-        quiet = true;
-        preambleOpen = false;
-        for (const waiter of toolWaiters.splice(0)) waiter();
-        for (const waiter of deltaWaiters.splice(0)) waiter();
-      }, PREAMBLE_QUIET_MS);
-    };
-    armQuiet = arm;
-    arm();
-    try {
-      while (preambleOpen && !quiet) {
-        await new Promise<void>((resolve) => {
-          if (!preambleOpen || quiet) resolve();
-          else toolWaiters.push(resolve);
-        });
-      }
-      while (pendingDeltas > 0 && !quiet) {
-        await new Promise<void>((resolve) => {
-          deltaWaiters.push(resolve);
-          if (pendingDeltas === 0 || quiet) resolve();
-        });
-      }
-    } finally {
-      clearTimeout(timer);
-      armQuiet = () => {};
-      preambleOpen = false;
-    }
-  }
-
-  function closePreamble(): void {
-    if (!preambleOpen) return;
-    preambleOpen = false;
-    // In-flight deltas keep a full quiet budget after the marker.
-    armQuiet();
-    for (const waiter of toolWaiters.splice(0)) waiter();
-  }
-
-  async function captureBatch(): Promise<void> {
-    try {
-      await textBeforeTools();
-      // A later execute can be queued a few turns after the marker. Each new
-      // call restarts the wait. Cleanup still cancels the run before those
-      // promises reject, so the SDK does not see a tool failure first.
-      let idleTurns = 0;
-      for (
-        let turn = 0;
-        idleTurns < QUEUED_CAPTURE_TURNS &&
-        turn < QUEUED_CAPTURE_LIMIT &&
-        !signal.aborted;
-        turn += 1
-      ) {
-        const seen = calls.length;
-        await new Promise<void>((resolve) => {
-          setImmediate(resolve);
-        });
-        idleTurns = calls.length === seen ? idleTurns + 1 : 0;
-      }
-    } finally {
-      captured();
     }
   }
 
@@ -628,13 +522,14 @@ export async function runCompletion(
       trace({ phase: "cancel-requested" });
       try {
         const cancellation = activeRun.cancel();
-        for (const release of releases) release();
+        capture.release();
         await bounded(cancellation, cleanupMs);
       } catch (error) {
         trace({ phase: "cancel-result", outcome: "failed" });
         cancelFailed = true;
         errors.push(error);
       }
+      observer.mark("cancel-end");
       if (observer.tracing && !cancelFailed) {
         let confirmed = false;
         try {
@@ -648,7 +543,7 @@ export async function runCompletion(
         });
       }
     }
-    for (const release of releases) release();
+    capture.release();
     if (owner) {
       try {
         disposal ??= bounded(
@@ -681,144 +576,5 @@ export async function runCompletion(
         cancelFailed ? { cause: { retainedWorkspace: workspace } } : undefined,
       );
     }
-  }
-}
-
-function retainAgent(
-  agent: BridgeAgent,
-  workspace: string,
-  timeoutMs: number,
-  removal: WorkspaceRemovalHooks,
-): AgentOwner {
-  return {
-    agent,
-    workspace,
-    async dispose() {
-      try {
-        await bounded(
-          Promise.resolve().then(() => agent[Symbol.asyncDispose]()),
-          timeoutMs,
-        );
-      } finally {
-        await removePrivateWorkspace(workspace, removal);
-      }
-    },
-  };
-}
-
-const workspaceRemoval = {
-  recursive: true,
-  force: true,
-  // The SDK store can write state/*.ndjson again while rmdir is in progress.
-  maxRetries: 5,
-  retryDelay: 20,
-} as const;
-
-// A queued store write can recreate the directory after rm has returned.
-const WORKSPACE_SWEEP_MS = [30, 200, 1_000] as const;
-
-// Captured at load so replacing global timers cannot leave a retry pending.
-const realSetTimeout = setTimeout;
-const realSetImmediate = setImmediate;
-
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    realSetTimeout(resolve, ms);
-  });
-}
-
-const defaultWorkspaceRemoval: WorkspaceRemovalHooks = {
-  schedule(callback, ms) {
-    return realSetTimeout(callback, ms);
-  },
-  remove(path) {
-    return rm(path, { ...workspaceRemoval });
-  },
-};
-
-async function removePrivateWorkspace(
-  workspace: string,
-  removal: WorkspaceRemovalHooks = defaultWorkspaceRemoval,
-): Promise<void> {
-  // Never derive deletion targets in the shared Cursor project store.
-  try {
-    await deleteWorkspace(workspace, removal);
-  } finally {
-    sweepWorkspaceLater(workspace, removal);
-  }
-}
-
-function sweepWorkspaceLater(
-  path: string,
-  removal: WorkspaceRemovalHooks,
-): void {
-  for (const wait of WORKSPACE_SWEEP_MS) {
-    const timer = removal.schedule(() => {
-      void removal.remove(path).catch(() => {
-        // A later sweep retries. The caller already finished.
-      });
-    }, wait);
-    timer.unref?.();
-  }
-}
-
-async function pathExists(path: string): Promise<boolean> {
-  try {
-    await stat(path);
-    return true;
-  } catch (error) {
-    const code =
-      error && typeof error === "object" && "code" in error
-        ? String(error.code)
-        : "";
-    if (code === "ENOENT") return false;
-    throw error;
-  }
-}
-
-async function deleteWorkspace(
-  path: string,
-  removal: WorkspaceRemovalHooks,
-): Promise<void> {
-  const started = Date.now();
-  let attempt = 0;
-  for (;;) {
-    try {
-      await removal.remove(path);
-    } catch (error) {
-      const code =
-        error && typeof error === "object" && "code" in error
-          ? String(error.code)
-          : "";
-      const retryable =
-        code === "ENOTEMPTY" || code === "EBUSY" || code === "EPERM";
-      if (!retryable || attempt >= 20 || Date.now() - started >= 1_000) {
-        throw error;
-      }
-      attempt += 1;
-      await delay(Math.min(50 * attempt, 200));
-      continue;
-    }
-    // The JSONL store can rewrite state/*.ndjson as soon as rm returns.
-    await new Promise<void>((resolve) => {
-      realSetImmediate(resolve);
-    });
-    if (!(await pathExists(path))) return;
-    if (attempt >= 20 || Date.now() - started >= 1_000) {
-      // The caller schedules the later sweep once. Scheduling it here as well
-      // would remove the same path twice.
-      return;
-    }
-    attempt += 1;
-    await delay(Math.min(50 * attempt, 200));
-  }
-}
-
-async function bounded<T>(operation: Promise<T>, ms: number): Promise<T> {
-  const deadline = abortAfter(ms, "SDK cleanup timed out.");
-  try {
-    return await untilAborted(operation, deadline.signal);
-  } finally {
-    deadline.clear();
   }
 }

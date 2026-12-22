@@ -100,11 +100,16 @@ export function createTextReuse() {
         return replayOnly();
       const key = fingerprint([sessionId, identity, replay.instructions]);
       const previous = idle;
+      // Serialize the prior messages only once, before onPayload can mutate them.
+      const priorJson = JSON.stringify(replay.transcript.slice(0, -1));
       const matches =
         previous?.key === key &&
-        previous.history === fingerprint(replay.transcript.slice(0, -1));
-      // Capture the dispatched projection before onPayload can mutate Pi's messages.
-      const sentTranscript = JSON.stringify(replay.transcript);
+        previous.history ===
+          createHash("sha256").update(priorJson).digest("hex");
+      const openTranscript =
+        priorJson.slice(0, -1) +
+        (prior.length ? "," : "") +
+        JSON.stringify(replay.transcript.at(-1));
       idle = undefined;
       active++;
       const epoch = generation;
@@ -150,7 +155,7 @@ export function createTextReuse() {
               key,
               owner: retained,
               history: createHash("sha256")
-                .update(sentTranscript.slice(0, -1))
+                .update(openTranscript)
                 .update(
                   `,${JSON.stringify({ role: "assistant", content: assistantContent })}]`,
                 )

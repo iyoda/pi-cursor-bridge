@@ -1,6 +1,8 @@
 # Tool-loop survey
 
-Recorded on 2026-12-21 (JST). This note compares how Cursor/SDK host bridges resolve the tool loop, and explains what "park" means. It is a survey of local checkouts and published implementations, not a live inference result.
+**Historical snapshot, 2026-12-21 (JST).** “This repository” below refers to the replay implementation at the time of the survey. The development checkout now parks SDK callbacks by default (`multi`); set `PI_CURSOR_SDK_PARK_TOOL=0` for the replay path described here. See [current architecture](architecture.md) and [validation results](live-validation-results.md).
+
+This note compares how Cursor/SDK host bridges resolve the tool loop, and explains what "park" means. It is a survey of local checkouts and published implementations, not a live inference result.
 
 The Cursor SDK is an agent runtime, not a model-inference API. A custom tool's `execute()` (or an MCP `CallTool`) blocks the same agent run until it returns. When the host (Pi or Hermes) is the real executor, a bridge has two practical options:
 
@@ -74,7 +76,7 @@ Private `agent.v1` delivers MCP exec and the bridge parks. When Pi returns a res
 
 Pi tools are registered as `pi_tool_N`. `execute()` records the call and does not return a result. After the first batch is recorded, Pi's native tool call is returned only when run cancellation is confirmed. The next completion sends JSON history to a new Agent. Harness notes say tools are capture-only and that host Pi will execute them after this run stops.
 
-```256:262:src/bridge.ts
+```ts
             if (!drainScheduled) {
               drainScheduled = true;
               void captureBatch().catch(() => captured());
@@ -85,7 +87,7 @@ Pi tools are registered as `pi_tool_N`. `execute()` records the call and does no
                   new Error("Execution delegated to Pi; SDK run cancelled."),
 ```
 
-The model does not see a tool result inside the same run. Replayed history has to be read as already executed. [Live validation results](live-validation-results.md) record one unexpected repeated tool request after the result was replayed (2026-11-27). A later handoff-note comparison did not reproduce that repeat, even without the note, so the note's effect is not established. The production prompt is unchanged.
+The model does not see a tool result inside the same run. Replayed history has to be read as already executed. [Live validation results](live-validation-results.md) record one unexpected repeated tool request after the result was replayed (2026-11-27). A later handoff-note comparison did not reproduce that repeat, even without the note, so the note's effect is not established. The production prompt was unchanged in that experiment.
 
 ### `hermes-cursor-sdk`
 

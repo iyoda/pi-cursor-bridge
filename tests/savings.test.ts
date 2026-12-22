@@ -1,3 +1,4 @@
+import { buildPrompt } from "../src/prompt.js";
 import { describe, expect, it, vi } from "vitest";
 import { normalizeContext } from "@earendil-works/pi-ai";
 import type { Model } from "@earendil-works/pi-ai";
@@ -55,7 +56,11 @@ const context = normalizeContext({
   ],
 });
 async function request(
-  savings?: { trimToolResults?: boolean; compactToolDefinitions?: boolean },
+  savings?: {
+    trimToolResults?: boolean;
+    toolResultLimit?: number;
+    compactToolDefinitions?: boolean;
+  },
   toolChoice?: "none",
 ) {
   const complete = vi.fn(async (_request: CompletionRequest) => ({
@@ -84,6 +89,49 @@ async function request(
 }
 
 describe("Cursor usage savings", () => {
+  it("preserves multipart separators and ASCII boundaries at the replay limit", () => {
+    const marker =
+      "\n[... historical tool output omitted from this request ...]\n";
+    const half = Math.floor((16384 - Buffer.byteLength(marker)) / 2);
+    for (const size of [16384, 16385, 1000000]) {
+      const content = ["a", "x".repeat(size - 4), "b"].map((text) => ({
+        type: "text" as const,
+        text,
+      }));
+      const { transcript } = buildPrompt(
+        normalizeContext({
+          messages: [
+            { ...result("old"), content },
+            assistant("stop"),
+            { role: "user", content: "next", timestamp: 3 },
+          ],
+        }),
+        true,
+      );
+      const edge = "x".repeat(half - 2);
+      expect(transcript[0]).toMatchObject({
+        content:
+          size === 16384
+            ? content
+            : [{ type: "text", text: `a\n${edge}${marker}${edge}\nb` }],
+      });
+    }
+  });
+  it.each([1024, 8193, 16384])(
+    "respects the %i byte cap without splitting Unicode or changing active results",
+    async (toolResultLimit) => {
+      const { json } = await request({
+        trimToolResults: true,
+        toolResultLimit,
+      });
+      const text = json.transcript[0].content[0].text;
+      expect(Buffer.byteLength(text)).toBeLessThanOrEqual(toolResultLimit);
+      expect(Buffer.byteLength(text)).toBeGreaterThan(toolResultLimit - 9);
+      expect(text).not.toContain("�");
+      expect(text).toContain("omitted");
+      expect(json.transcript.at(-1).content[0].text).toBe(big);
+    },
+  );
   it("clips only large successful historical tool results and leaves Pi history untouched", async () => {
     const full = await request();
     const { sent, json } = await request({ trimToolResults: true });
@@ -92,7 +140,7 @@ describe("Cursor usage savings", () => {
     expect(clip).toContain("omitted");
     expect(clip).not.toContain("�");
     expect(clip.endsWith("終")).toBe(true);
-    expect(Buffer.byteLength(clip)).toBeLessThanOrEqual(8192);
+    expect(Buffer.byteLength(clip)).toBeLessThanOrEqual(16384);
     expect(json.transcript[0].toolCallId).toBe("old");
     expect(json.transcript[1].content[0].text).toBe(big);
     for (const id of ["not-answered", "recent"]) {

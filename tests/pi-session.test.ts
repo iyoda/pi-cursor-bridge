@@ -32,15 +32,18 @@ describe("real Pi request compatibility", () => {
           model: runtime.getModel("cursor-sdk", "auto")!,
           thinkingLevel: "off",
         });
-        const handlers = new Map<
-          string,
-          (event: unknown, ctx: ExtensionContext) => void
-        >();
+        // Pi registers both the context indicator and Run lifecycle callbacks.
+        type Handler = (
+          event: unknown,
+          ctx: ExtensionContext,
+        ) => void | Promise<void>;
+        const handlers = new Map<string, Handler[]>();
         extension({
-          on: (
-            event: string,
-            handler: (event: unknown, ctx: ExtensionContext) => void,
-          ) => handlers.set(event, handler),
+          on(event: string, handler: Handler) {
+            const listeners = handlers.get(event) ?? [];
+            listeners.push(handler);
+            handlers.set(event, listeners);
+          },
           registerCommand() {},
           registerProvider() {},
         } as unknown as ExtensionAPI);
@@ -52,8 +55,10 @@ describe("real Pi request compatibility", () => {
           sessionManager: manager,
           getContextUsage: () => session.getContextUsage(),
         } as unknown as ExtensionContext;
-        const fire = (event: string) =>
-          handlers.get(event)?.({ type: event }, ctx);
+        const fire = async (event: string) => {
+          for (const handler of handlers.get(event) ?? [])
+            await handler({ type: event }, ctx);
+        };
 
         await session.prompt("A".repeat(64_000));
         expect(session.getContextUsage()?.percent).not.toBeNull();
@@ -64,7 +69,7 @@ describe("real Pi request compatibility", () => {
         });
         manager.appendCompaction("S".repeat(2560), kept, 20_000);
         expect(session.getContextUsage()?.percent).toBeNull();
-        fire("session_compact");
+        await fire("session_compact");
         expect(setStatus).toHaveBeenLastCalledWith(
           "cursor-sdk-context",
           "Pi context ≈2.1%",
@@ -72,7 +77,7 @@ describe("real Pi request compatibility", () => {
 
         await session.prompt("Continue");
         expect(session.getContextUsage()?.percent).not.toBeNull();
-        fire("agent_end");
+        await fire("agent_end");
         expect(setStatus).toHaveBeenLastCalledWith(
           "cursor-sdk-context",
           undefined,

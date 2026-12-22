@@ -18,7 +18,7 @@ The SDK may also write transcripts under `$CURSOR_DATA_DIR/projects` (default: `
 
 ## Supported versions
 
-Security fixes apply to the current `0.1.0` development release.
+Security fixes apply to the current development release.
 Node.js and Pi versions follow the [README requirements](README.md#requirements-and-startup).
 
 ## Dependencies

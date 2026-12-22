@@ -1,10 +1,26 @@
 # Changelog
 
-User-visible changes are recorded here. Headings match the `version` field in `package.json`.
+## Unreleased
+
+## [0.2.0]
+
+### Changed defaults
+
+- Use `multi` for eligible tool turns. Pi still checks permissions and executes tools. The SDK Run now waits for sequential or parallel results, up to 8 calls per batch and 32 per Run by default. `PI_CURSOR_SDK_PARK_TOOL=0` restores cancel-and-replay; `1` allows one call per Run.
+- Send tool names in the replay while retaining full SDK registrations. Shorten eligible historical results to 16 KiB without modifying Pi history. Reuse compatible Agents on tool-free text follow-ups. See [migration and rollback](README.md#upgrading-from-01x) for individual switches and the 0.1.x behavior.
+
+### Reliability and diagnostics
+
+- Preserve the repeated-tool pause across failed replies. In `multi`, warn after three matching turns and cancel before delivering a fifth identical batch of results. Pi may already have executed those operations. Check side effects before resuming with a new instruction.
+- Reject divergent streamed and final text. Match preambles split by Thinking without accepting changed text. Reject duplicate call IDs in parked Runs; deduplicate identical IDs and reject conflicts in replay mode.
+- Validate limits for historical output, tool batches, Runs, preamble waits and cleanup. Avoid redundant history serialization and unnecessary quiet timers.
+- Include safe quota metadata on model refresh failures. Add opt-in phase timings, cache-read ratios and per-model-call usage diagnostics. See [measurement guidance](README.md#measure-payload-size).
+
+### Dependencies
+
+- Update Cursor SDK to 1.7.0 and the Pi development baseline to 1.11.0. Pi peer ranges are unchanged.
 
 ## [0.1.9]
-
-- Follow-up (unreleased): keep the repeated-tool pause in effect when replaying the same history with the previous pause error. A new user instruction still resets the guard.
 
 - Prompt the model to change approach after three consecutive turns repeat a call with the same result. After five identical tool batches and results, pause before the next Cursor request. Send a new instruction to resume.
 

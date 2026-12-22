@@ -6,7 +6,6 @@ import {
 
 export const MAX_TIMEOUT_MS = 2_147_483_647;
 export const DEFAULT_COMPLETION_TIMEOUT_MS = 180_000;
-export const DEFAULT_CLEANUP_TIMEOUT_MS = 5_000;
 export const COMPLETION_TIMEOUT_ERROR = "Cursor completion timed out.";
 
 export function abortAfter(
@@ -121,7 +120,7 @@ const count = (value: unknown): number | undefined =>
     : undefined;
 
 /** Retry delay and `X-RateLimit-*` window from an SDK RateLimitError. */
-function rateLimitDetails(value: unknown): string | undefined {
+export function rateLimitDetails(value: unknown): string | undefined {
   if (!(value instanceof RateLimitError)) return undefined;
   const { retryAfterMs, rateLimit } = value;
   const parts: string[] = [];

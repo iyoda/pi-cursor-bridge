@@ -1,3 +1,4 @@
+import { readConfig } from "./config.js";
 import { writeSync } from "node:fs";
 import { Agent, configureCursorSdk, Cursor } from "@cursor/sdk";
 import {
@@ -8,6 +9,7 @@ import {
 import { runCompletion } from "./bridge.js";
 import { CatalogRefreshError, CURSOR_SDK_PROVIDER } from "./catalog.js";
 import { createCursorSdkRegistration } from "./registration.js";
+import { createParkLoop } from "./park-loop.js";
 import { createTextReuse } from "./text-reuse.js";
 import { createTraceSink } from "./trace-sink.js";
 
@@ -44,26 +46,34 @@ function registerContextEstimate(pi: ExtensionAPI): void {
 
 export default function cursorSdkExtension(pi: ExtensionAPI): void {
   registerContextEstimate(pi);
-  const tracing = process.env.PI_CURSOR_SDK_TRACE === "1";
+  const config = readConfig();
+  const {
+    trace: tracing,
+    parkTool: parkMode,
+    payloadMetrics: measurePayload,
+    cleanupTimeoutMs,
+  } = config;
   // Process-wide SDK setting: set it only on opt-in, never reset a host value.
   if (tracing) configureCursorSdk({ local: { diagnosticLogs: true } });
-  const textReuse =
-    process.env.PI_CURSOR_SDK_REUSE_TEXT_AGENT === "1"
-      ? createTextReuse()
+  const textReuse = config.reuseTextAgent ? createTextReuse() : undefined;
+  const parkLoop =
+    parkMode === "1" || parkMode === "multi"
+      ? createParkLoop(parkMode === "multi")
       : undefined;
-  if (textReuse) {
-    pi.on("session_start", textReuse.clear);
-    pi.on("session_shutdown", textReuse.clear);
-    pi.on("session_before_switch", textReuse.clear);
-    pi.on("session_before_fork", textReuse.clear);
-    pi.on("session_before_tree", textReuse.clear);
-    pi.on("session_before_compact", textReuse.clear);
-    pi.on("session_tree", textReuse.clear);
-    pi.on("session_compact", textReuse.clear);
-    pi.on("model_select", textReuse.clear);
-    pi.on("thinking_level_select", textReuse.clear);
+  if (parkLoop) pi.on("agent_end", parkLoop.clear);
+  for (const lifecycle of [textReuse, parkLoop]) {
+    if (!lifecycle) continue;
+    pi.on("session_start", lifecycle.clear);
+    pi.on("session_shutdown", lifecycle.clear);
+    pi.on("session_before_switch", lifecycle.clear);
+    pi.on("session_before_fork", lifecycle.clear);
+    pi.on("session_before_tree", lifecycle.clear);
+    pi.on("session_before_compact", lifecycle.clear);
+    pi.on("session_tree", lifecycle.clear);
+    pi.on("session_compact", lifecycle.clear);
+    pi.on("model_select", lifecycle.clear);
+    pi.on("thinking_level_select", lifecycle.clear);
   }
-  const measurePayload = process.env.PI_CURSOR_SDK_PAYLOAD_METRICS === "1";
   const noteTrace = tracing ? createTraceSink() : undefined;
   const writeMetrics = (event: string, metrics: object) =>
     writeSync(2, `${JSON.stringify({ event, ...metrics })}\n`);
@@ -73,27 +83,31 @@ export default function cursorSdkExtension(pi: ExtensionAPI): void {
     CURSOR_SDK_PROVIDER,
     createCursorSdkRegistration({
       measurePayload,
-      useRunLimits: process.env.PI_CURSOR_SDK_RUN_LIMITS === "1",
+      useRunLimits: config.runLimits,
       textReuse,
+      parkLoop,
       savings: {
-        trimToolResults: process.env.PI_CURSOR_SDK_TRIM_TOOL_RESULTS === "1",
-        compactToolDefinitions:
-          process.env.PI_CURSOR_SDK_COMPACT_TOOL_DEFINITIONS === "1",
-        stablePrefix: process.env.PI_CURSOR_SDK_STABLE_PROMPT_PREFIX === "1",
+        trimToolResults: config.trimToolResults,
+        toolResultLimit: config.toolResultLimit,
+        compactToolDefinitions: config.compactToolDefinitions,
+        stablePrefix: config.stablePrefix,
       },
       complete: (request) =>
-        runCompletion(request, {
-          createAgent: (options) => Agent.create(options),
-          noteSend: measurePayload
-            ? (metrics, attempt) =>
-                writeMetrics("cursor-sdk-send", { ...metrics, ...attempt })
-            : undefined,
-          noteUsage: measurePayload
-            ? (metrics, result) =>
-                writeMetrics("cursor-sdk-usage", { ...metrics, ...result })
-            : undefined,
-          noteTrace,
-        }),
+        runCompletion(
+          { ...request, cleanupTimeoutMs, captureLimits: config },
+          {
+            createAgent: (options) => Agent.create(options),
+            noteSend: measurePayload
+              ? (metrics, attempt) =>
+                  writeMetrics("cursor-sdk-send", { ...metrics, ...attempt })
+              : undefined,
+            noteUsage: measurePayload
+              ? (metrics, result) =>
+                  writeMetrics("cursor-sdk-usage", { ...metrics, ...result })
+              : undefined,
+            noteTrace,
+          },
+        ),
       listModels: async (apiKey, signal) => {
         signal.throwIfAborted();
         const models = await Cursor.models.list({ apiKey });

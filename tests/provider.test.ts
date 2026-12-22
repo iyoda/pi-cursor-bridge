@@ -1192,6 +1192,29 @@ describe("Pi provider stream", () => {
     expect(restored.getModels().map(({ id }) => id)).toEqual(["good"]);
   });
 
+  it("only exposes safe quota details during a rate-limited model refresh", async () => {
+    const deps = dependencies();
+    vi.mocked(deps.listModels).mockRejectedValue(
+      new RateLimitError("private test-key", {
+        retryAfterMs: 2500,
+        rateLimit: { limit: 10, remaining: 0 },
+      }),
+    );
+    const publish = vi.fn(async () => true);
+    await expect(
+      createCursorSdkProvider(deps).refreshModels({
+        credential: { type: "api_key", key: "test-key" },
+        allowNetwork: true,
+        signal: new AbortController().signal,
+        publish,
+      }),
+    ).rejects.toMatchObject({
+      name: "CatalogRefreshError",
+      message:
+        "Cursor model listing rate limited. (retry after 3 s; 0 of 10 requests left)",
+    });
+    expect(publish).not.toHaveBeenCalled();
+  });
   it("isolates a model listing failure from SDK exception details", async () => {
     const deps = dependencies();
     vi.mocked(deps.listModels).mockRejectedValue(
@@ -1378,6 +1401,26 @@ describe("Pi provider stream", () => {
     },
   );
 
+  it("rejects divergent final text instead of committing a draft or handing off tools", async () => {
+    const deps = dependencies();
+    vi.mocked(deps.complete).mockImplementation(async (request) => {
+      await request.onDelta?.({
+        update: { type: "text-delta", text: "draft" },
+      });
+      return {
+        text: "final answer",
+        calls: [{ id: "a", name: "read", arguments: {} }],
+      };
+    });
+    const events = await collect(stream(deps));
+    expect(events.at(-1)).toMatchObject({
+      type: "error",
+      error: { errorMessage: expect.stringContaining("disagreed") },
+    });
+    expect(
+      events.some((e) => e.type === "toolcall_end" || e.type === "done"),
+    ).toBe(false);
+  });
   it("accepts answer text delivered only through deltas", async () => {
     const deps = dependencies();
     vi.mocked(deps.complete).mockImplementation(async (request) => {

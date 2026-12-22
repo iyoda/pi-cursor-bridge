@@ -1,5 +1,7 @@
 # P2: Offline prompt payload comparison
 
+The historical `oldResultsCap` and `combined` fixtures explicitly use 8 KiB for comparability. The extension now defaults to 16 KiB; see [live validation results](live-validation-results.md).
+
 Run this from the repository after installing its dependencies:
 
 ```sh

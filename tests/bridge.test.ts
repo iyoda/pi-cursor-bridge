@@ -165,7 +165,12 @@ describe("official SDK completion", () => {
     expect(noteSend).toHaveBeenCalledTimes(2);
     expect(noteUsage).toHaveBeenCalledExactlyOnceWith(
       { source: "unreported" },
-      { ...noteSend.mock.calls[0]![1], status: "error", firstTextMs: null },
+      {
+        ...noteSend.mock.calls[0]![1],
+        performance: expect.any(Object),
+        status: "error",
+        firstTextMs: null,
+      },
     );
     expect(JSON.stringify(noteUsage.mock.calls)).not.toMatch(
       /private|秘密|test-key/,
@@ -232,8 +237,18 @@ describe("official SDK completion", () => {
       const second = noteSend.mock.calls[1]![1];
       expect(first.attemptId).not.toBe(second.attemptId);
       expect(noteUsage.mock.calls.map(([, meta]) => meta)).toEqual([
-        { ...second, status: "finished", firstTextMs: 0 },
-        { ...first, status: "finished", firstTextMs: 75 },
+        {
+          ...second,
+          performance: expect.any(Object),
+          status: "finished",
+          firstTextMs: 0,
+        },
+        {
+          ...first,
+          performance: expect.any(Object),
+          status: "finished",
+          firstTextMs: 75,
+        },
       ]);
     } finally {
       release();
@@ -911,6 +926,37 @@ describe("official SDK completion", () => {
     expect(second[1]).toBe("sdk-call");
     expect(new Set([...first, ...second])).toHaveProperty("size", 5);
   });
+  it.each([false, true])(
+    "guards duplicate IDs within a run (conflict: %s)",
+    async (conflict) => {
+      const h = harness();
+      const rejected = vi.fn();
+      h.send.mockImplementation(async (_message, opts) => {
+        const tool = h.options.local!.customTools!.pi_tool_0!;
+        for (const n of [1, conflict ? 2 : 1])
+          void Promise.resolve(
+            tool.execute({ n }, { toolCallId: "same" }),
+          ).catch(rejected);
+        await opts?.onDelta?.({ update: toolCallStarted("same") });
+        return h.run;
+      });
+      vi.mocked(h.run.wait).mockImplementation(() => new Promise(() => {}));
+      const result = runCompletion(
+        {
+          ...request,
+          tools: [{ name: "echo", description: "echo", parameters: {} }],
+        },
+        h,
+      );
+      if (conflict) await expect(result).rejects.toThrow(/conflicting calls/);
+      else
+        await expect(result).resolves.toMatchObject({
+          calls: [{ id: "same", name: "echo", arguments: { n: 1 } }],
+        });
+      expect(h.run.cancel).toHaveBeenCalledOnce();
+      expect(rejected).toHaveBeenCalledTimes(2);
+    },
+  );
   it("returns all synchronously captured calls only after cleanup", async () => {
     const h = harness();
     const rejected: unknown[] = [];
@@ -1068,6 +1114,11 @@ describe("official SDK completion", () => {
           sendMode: "full-replay",
           status: "tool-capture",
           firstTextMs: expect.any(Number),
+          performance: expect.objectContaining({
+            toolWaitMs: expect.any(Number),
+            cancelMs: expect.any(Number),
+            cleanupMs: expect.any(Number),
+          }),
         },
       );
       expect(h.run.cancel).toHaveBeenCalledOnce();
@@ -1564,6 +1615,11 @@ describe("official SDK completion", () => {
         sendMode: "full-replay",
         status: "finished",
         firstTextMs: expect.any(Number),
+        performance: expect.objectContaining({
+          agentCreateMs: expect.any(Number),
+          toolWaitMs: null,
+          cacheReadRatio: 0.2,
+        }),
       },
     );
     expect(deltas).toEqual(["hello"]);
