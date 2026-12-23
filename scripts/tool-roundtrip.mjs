@@ -20,12 +20,14 @@ const variant =
   process.argv[3] === "--worker"
     ? process.argv[4]
     : (process.argv[3] ?? "baseline");
+const recovery = ["steer", "tool-change"].includes(variant);
 const stress = variant === "stress";
 const textOnly = ["text-full", "text-default"].includes(variant);
 const historical = ["tools-full", "tools-default"].includes(variant);
 const compareDefaults = textOnly || historical;
 assert.ok(
   ["baseline", "prefix", "park", "chain", "multi"].includes(variant) ||
+    recovery ||
     compareDefaults ||
     (!live && stress),
 );
@@ -34,8 +36,9 @@ const park = variant === "park" || variant === "multi" || stress || historical;
 const rounds = stress ? 50 : textOnly ? 2 : 1,
   steps = stress ? 3 : textOnly ? 0 : paired ? 2 : 1,
   width = stress ? 2 : 1;
-const statuses =
-  park || textOnly
+const statuses = recovery
+  ? ["aborted", "finished"]
+  : park || textOnly
     ? Array(rounds).fill("finished")
     : [...Array(steps).fill("tool-capture"), "finished"];
 if (
@@ -84,6 +87,7 @@ if (process.argv[3] !== "--worker") {
             PI_CURSOR_SDK_COMPACT_TOOL_DEFINITIONS: "0",
           }),
           ...(!stress &&
+            !recovery &&
             !compareDefaults && {
               PI_CURSOR_SDK_TRIM_TOOL_RESULTS: "0",
               PI_CURSOR_SDK_COMPACT_TOOL_DEFINITIONS: "0",
@@ -114,6 +118,12 @@ if (process.argv[3] !== "--worker") {
     passed =
       sends.length === statuses.length &&
       usage.length === statuses.length &&
+      (!recovery ||
+        (sends[1].recovery === variant &&
+          usage[1].recovery === variant &&
+          sends[1].sendMode === "full-replay" &&
+          usage[0].performance.toolCalls === 1 &&
+          usage[1].performance.toolCalls === 0)) &&
       (!textOnly ||
         sends[1].sendMode ===
           (variant === "text-default" ? "delta" : "full-replay")) &&
@@ -310,7 +320,10 @@ async function probe() {
               return new Promise(() => {});
             } else assert.ok(prompt.includes(marker));
             status = "finished";
-            return { status, result: marker };
+            return {
+              status,
+              result: variant === "steer" ? `STEERED_${marker}` : marker,
+            };
           },
         };
       },
@@ -339,7 +352,7 @@ async function probe() {
           assert.ok(sends <= steps);
           assert.deepEqual(
             getCurrentTools(ctx.messages).map((t) => t.name),
-            activeTools,
+            variant === "tool-change" && sends === 1 ? [] : activeTools,
           );
           assert.equal(executions, sends * width);
           sends++;
@@ -467,6 +480,11 @@ async function probe() {
               assert.ok(!completed.has(slot));
               completed.add(slot);
               executions++;
+              if (variant === "steer")
+                await session.steer(
+                  "Use the result already returned by smoke_echo. Do not call any more tools. Prefix the marker with STEERED_ and return only that string.",
+                );
+              if (variant === "tool-change") session.setActiveToolsByName([]);
               return {
                 content: [{ type: "text", text: value(step, lane) }],
                 details: {},
@@ -508,7 +526,7 @@ async function probe() {
           .map((p) => p.text)
           .join("")
           .trim(),
-        marker,
+        variant === "steer" ? `STEERED_${marker}` : marker,
       );
     }
     console.log(`probe-ms=${Math.round(performance.now() - started)}`);

@@ -8,11 +8,16 @@ import {
 } from "../src/bridge.js";
 import { withOfflinePiSession } from "./offline-session.js";
 
-it.each([1, 4])(
-  "continues a real Pi turn across automatic compaction after %i tool calls",
-  async (width) => {
+it.each([
+  { width: 1, steer: false },
+  { width: 4, steer: false },
+  { width: 4, steer: true },
+])(
+  "continues a real Pi turn across automatic compaction after $width tool calls (steer=$steer)",
+  async ({ width, steer }) => {
     const parkLoop = createParkLoop(width > 1);
     const events: string[] = [];
+    const noteSend = vi.fn();
     const output = "current observation " + "x".repeat(24000);
     const createAgent: CompletionDependencies["createAgent"] = async (
       options,
@@ -23,6 +28,7 @@ it.each([1, 4])(
         const resume = prompt.includes("current observation");
         if (resume && !isSummary) {
           expect(prompt).toContain("checkpoint");
+          if (steer) expect(prompt).toContain("adjust after results");
           for (let i = 0; i < width; i++)
             expect(prompt).toContain(`${output}-${i}`);
         }
@@ -76,7 +82,7 @@ it.each([1, 4])(
         savings: { trimToolResults: true, compactToolDefinitions: true },
         login: vi.fn(),
         listModels: async () => [],
-        complete: (req) => runCompletion(req, { createAgent }),
+        complete: (req) => runCompletion(req, { createAgent, noteSend }),
       },
       async ({ runtime, start }) => {
         const { session } = await start({
@@ -102,6 +108,8 @@ it.each([1, 4])(
                 if (!args || typeof args !== "object" || !("index" in args))
                   throw new Error("Invalid fixture arguments");
                 events.push("execute");
+                if (steer && args.index === 0)
+                  await session.steer("adjust after results");
                 return {
                   content: [{ type: "text", text: `${output}-${args.index}` }],
                   details: {},
@@ -116,6 +124,11 @@ it.each([1, 4])(
           ...Array(width).fill("execute"),
           "cancel",
         ]);
+        expect(
+          noteSend.mock.calls.filter(
+            ([, attempt]) => attempt.recovery === "compaction",
+          ),
+        ).toHaveLength(1);
         expect(events).toContain("summary");
         expect(events).not.toContain("old callback");
         expect(events.filter((e) => e === "execute")).toHaveLength(width);

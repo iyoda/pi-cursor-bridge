@@ -17,7 +17,9 @@ export interface SendMetrics {
   toolCount: number;
 }
 
+export type RecoveryReason = "steer" | "tool-change" | "compaction";
 interface AttemptMetrics {
+  recovery?: RecoveryReason;
   attemptId: string;
   sendMode: "full-replay" | "delta";
 }
@@ -100,6 +102,7 @@ export function createAttemptObserver(
   deps: AttemptHooks,
   promptStartedAt?: number,
   promptMs?: number,
+  recovery?: RecoveryReason,
 ) {
   const marks: Partial<Record<Mark, number>> = {};
   let promptToFirstTextMs: number | null = null;
@@ -132,6 +135,7 @@ export function createAttemptObserver(
     if (deps.noteSend || deps.noteUsage || deps.noteTrace) {
       attempt = {
         attemptId: randomUUID(),
+        ...(recovery && { recovery }),
         sendMode: reused ? "delta" : "full-replay",
       };
     }

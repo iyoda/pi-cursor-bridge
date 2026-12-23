@@ -16,6 +16,7 @@ it("uses a frozen snapshot of only supported settings", () => {
     runLimits: false,
     payloadMetrics: false,
     trace: false,
+    textAgentIdleMs: 300000,
     toolResultLimit: 16384,
     maxBatch: 8,
     maxCalls: 32,
@@ -55,6 +56,7 @@ it("honors individual opt-outs and explicit diagnostic flags", () => {
   ).toMatchObject({ trace: false, parkTool: "0", reuseTextAgent: false });
 });
 it.each([
+  ["TEXT_AGENT_IDLE_MS", "textAgentIdleMs", 1000, 3600000],
   ["TOOL_RESULT_LIMIT", "toolResultLimit", 1024, 262144],
   ["MAX_CALLS", "maxCalls", 1, 64],
   ["MAX_BATCH", "maxBatch", 1, 16],

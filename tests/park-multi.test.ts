@@ -290,3 +290,17 @@ it("warns once per repeated multi batch, stops before fifth delivery and stays p
   expect(h.cancel).toHaveBeenCalledOnce();
   expect(h.dispose).toHaveBeenCalledOnce();
 });
+
+it("rejects steering when earlier results were edited between batches", async () => {
+  const h = fixture([[0], [1]]);
+  await h.step();
+  const prior = result(0);
+  h.messages.push(prior);
+  expect((await h.step()).stopReason).toBe("toolUse");
+  prior.content[0]!.text = "changed";
+  h.messages.push(result(1), { ...user, content: "adjust" });
+  expect((await h.step()).stopReason).toBe("error");
+  expect(h.send).toHaveBeenCalledOnce();
+  expect(h.receive).toHaveBeenCalledOnce();
+  expect(h.cancel).toHaveBeenCalledOnce();
+});

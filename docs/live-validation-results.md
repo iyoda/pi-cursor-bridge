@@ -2,6 +2,15 @@
 
 These are point-in-time observations, not release guarantees. For today’s defaults see [configuration](../README.md#configuration-and-defaults). For reproduction and stop conditions see the [checklist](live-validation.md).
 
+## 0.2.2: steering and tool changes
+
+**Passed 2026-12-23 (JST).** Pi 1.11.0, Cursor SDK 1.7.0, `cursor-sdk/auto`, Thinking off. Each isolated probe used one no-I/O Pi tool and two SDK sends. The first Run was cancelled, and the replacement sent the updated history. Both probes returned the exact expected marker without a second execution, retry or remaining bridge workspace.
+
+- `steer` (12,172 ms): the response used the new prefix requested during execution.
+- `tool-change` (28,174 ms): Pi removed the tool and the replacement answered using the prior observation with no active tools.
+
+These are single functional checks, not performance comparisons. No cost lookup was made. Long-running recovery and parallel batches remain offline tests.
+
 ## 0.2.0 release candidate: Cursor SDK 1.7.0 and Pi 1.11.0
 
 **Passed 2026-12-23 (JST).** Clean lockfile build on Node 26.15.1, `cursor-sdk/auto`, Thinking off. Three isolated synthetic probes, four SDK sends, no retries. All returned the expected markers exactly and left no bridge workspace. The two tool probes used only an in-memory test tool.

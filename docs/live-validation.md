@@ -111,6 +111,10 @@ With the lockfile build, use `node scripts/tool-roundtrip.mjs --rehearse chain` 
 
 Only with separate approval and the preconditions above, use `--live chain` and `--live multi` once each. The caps are three and one SDK sends respectively, not model-call caps. Stop on any failure. After a successful run the isolated worker waits five seconds and calls `Agent.getUsage()` once per probe-created Agent. Timing excludes these lookups. Only aggregate cents are printed, not account information or Agent IDs. Missing cost or empty usage on any Agent gives `null` totals. `chargedCents` is the server-reported charge at lookup time; `rawCostCents` is undiscounted token cost, not a payment. Billing can lag. The extension itself makes no billing requests.
 
+## Checking steering and tool changes
+
+Rehearse `node scripts/tool-roundtrip.mjs --rehearse steer` and `node scripts/tool-roundtrip.mjs --rehearse tool-change`. The first queues an instruction during tool execution, the second disables the only tool. Each requires one execution, a cancelled first Run (bridge status `aborted`), a full replay with the matching recovery reason, and exact recall. Under the account and billing preconditions above, use `--live` only after explicit approval for two sends per case, with no retry. Stop on failure.
+
 ## Comparing configuration defaults
 
 Run `node scripts/tool-roundtrip.mjs --rehearse tools-full`, then repeat with `tools-default`, `text-full` and `text-default`. The two tool arms inject an identical completed synthetic turn with 33,120 bytes of old text and compare full replay fields against compact names plus the default 16 KiB cap, without changing the `multi` handoff. The text arms compare fresh Agents with a retained Agent and require exact marker recall. `text-default` must dispatch a delta. Each worker clears retained Agents before checking its private workspace.
