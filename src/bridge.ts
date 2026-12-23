@@ -33,12 +33,14 @@ import type { Tool } from "@earendil-works/pi-ai";
 import {
   createAttemptObserver,
   type AttemptHooks,
+  type RecoveryReason,
   type PromptBreakdown,
 } from "./attempt-observer.js";
 export type { PromptBreakdown, SendMetrics } from "./attempt-observer.js";
 
 export interface CompletionRequest {
   park?: ParkClient;
+  recovery?: RecoveryReason;
   apiKey: string;
   maxOutputTokens?: number;
   model: ModelSelection;
@@ -188,6 +190,7 @@ export async function runCompletion(
     deps,
     request.promptStartedAt,
     request.promptMs,
+    request.recovery,
   );
   const { trace } = observer;
   let sawSummary = false;
@@ -377,6 +380,14 @@ export async function runCompletion(
   if (failure) {
     recordFailure();
     const cause = attachCleanupCause(failure, cleanupFailure);
+    if (request.recovery && dispatched && !request.signal?.aborted) {
+      // The replacement send may already have reached Cursor. Do not let Pi
+      // classify the underlying transport message as an invitation to repeat it.
+      throw new Error(
+        "Cursor recovery send did not complete; automatic replay suppressed. Check completed tools before continuing.",
+        { cause },
+      );
+    }
     if (reused && dispatched && !request.signal?.aborted) {
       throw new Error(
         "Reused Cursor send did not complete; automatic replay was suppressed.",

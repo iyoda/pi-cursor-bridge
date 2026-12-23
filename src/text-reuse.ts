@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { TranscriptContext } from "@earendil-works/pi-ai";
+import { DEFAULT_CONFIG } from "./config.js";
 import type { AgentOwner } from "./bridge.js";
 import type { buildPrompt } from "./prompt.js";
 
@@ -27,16 +28,32 @@ async function discard(owner?: AgentOwner) {
   }
 }
 
-export function createTextReuse() {
+export function createTextReuse(idleMs = DEFAULT_CONFIG.textAgentIdleMs) {
   let idle: Entry | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  function takeIdle() {
+    clearTimeout(timer);
+    timer = undefined;
+    const entry = idle;
+    idle = undefined;
+    return entry;
+  }
+  // Embedded hosts may dispose a session without a session_shutdown hook.
+  // Keep the timer outside the lease so it cannot retain the full transcript.
+  function publishIdle(entry: Entry) {
+    idle = entry;
+    timer = setTimeout(() => {
+      if (idle === entry) void discard(takeIdle()?.owner);
+    }, idleMs);
+    timer.unref();
+  }
   let generation = 0;
   let active = 0;
   let retireReservation: (() => Promise<void>) | undefined;
 
   async function clear() {
     generation++;
-    const previous = idle;
-    idle = undefined;
+    const previous = takeIdle();
     await Promise.all([discard(previous?.owner), retireReservation?.()]);
   }
 
@@ -110,7 +127,7 @@ export function createTextReuse() {
         priorJson.slice(0, -1) +
         (prior.length ? "," : "") +
         JSON.stringify(replay.transcript.at(-1));
-      idle = undefined;
+      takeIdle();
       active++;
       const epoch = generation;
       let available = previous?.owner;
@@ -167,7 +184,7 @@ export function createTextReuse() {
               if (signal.aborted || epoch !== generation) {
                 return discard(entry.owner).finally(release);
               }
-              idle = entry;
+              publishIdle(entry);
               release();
             };
           } finally {

@@ -55,7 +55,9 @@ export default function cursorSdkExtension(pi: ExtensionAPI): void {
   } = config;
   // Process-wide SDK setting: set it only on opt-in, never reset a host value.
   if (tracing) configureCursorSdk({ local: { diagnosticLogs: true } });
-  const textReuse = config.reuseTextAgent ? createTextReuse() : undefined;
+  const textReuse = config.reuseTextAgent
+    ? createTextReuse(config.textAgentIdleMs)
+    : undefined;
   const parkLoop =
     parkMode === "1" || parkMode === "multi"
       ? createParkLoop(parkMode === "multi")

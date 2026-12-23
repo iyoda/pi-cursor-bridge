@@ -7,6 +7,7 @@ export interface BridgeConfig {
   runLimits: boolean;
   payloadMetrics: boolean;
   trace: boolean;
+  textAgentIdleMs: number;
   toolResultLimit: number;
   maxBatch: number;
   maxCalls: number;
@@ -22,6 +23,7 @@ export const DEFAULT_CONFIG: Readonly<BridgeConfig> = Object.freeze({
   runLimits: false,
   payloadMetrics: false,
   trace: false,
+  textAgentIdleMs: 300_000,
   toolResultLimit: 16_384,
   maxBatch: 8,
   maxCalls: 32,
@@ -64,6 +66,12 @@ export function readConfig(
     runLimits: flag("RUN_LIMITS", d.runLimits),
     payloadMetrics: flag("PAYLOAD_METRICS", d.payloadMetrics),
     trace: flag("TRACE", d.trace),
+    textAgentIdleMs: integer(
+      "TEXT_AGENT_IDLE_MS",
+      d.textAgentIdleMs,
+      1000,
+      3600000,
+    ),
     toolResultLimit: integer(
       "TOOL_RESULT_LIMIT",
       d.toolResultLimit,

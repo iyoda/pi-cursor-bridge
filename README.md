@@ -151,21 +151,22 @@ PI_CURSOR_SDK_REUSE_TEXT_AGENT=0 pi
 
 The extension reads these environment variables once at startup. Restart Pi after changing them. No flags are required. For switches, `1` enables and `0` disables; other explicit strings disable the switch. For numeric settings use decimal digits without units. Invalid or out-of-range numbers fall back to the listed default. `MAX_BATCH` cannot exceed the effective `MAX_CALLS`.
 
-| Environment variable                     | Default | Meaning or range                                                           |
-| ---------------------------------------- | ------- | -------------------------------------------------------------------------- |
-| `PI_CURSOR_SDK_PARK_TOOL`                | `multi` | `multi`, `1` or `0`; see tool handoff modes below                          |
-| `PI_CURSOR_SDK_COMPACT_TOOL_DEFINITIONS` | `1`     | Keep names only in the JSON replay, not the SDK registration               |
-| `PI_CURSOR_SDK_TRIM_TOOL_RESULTS`        | `1`     | Shorten successful historical text results in the replay                   |
-| `PI_CURSOR_SDK_REUSE_TEXT_AGENT`         | `1`     | Reuse a compatible Agent for tool-free text follow-ups                     |
-| `PI_CURSOR_SDK_STABLE_PROMPT_PREFIX`     | `0`     | Put tool definitions before the transcript                                 |
-| `PI_CURSOR_SDK_RUN_LIMITS`               | `0`     | Forward an explicit output budget on supported accounts                    |
-| `PI_CURSOR_SDK_PAYLOAD_METRICS`          | `0`     | Emit per-send metrics on stderr                                            |
-| `PI_CURSOR_SDK_TRACE`                    | `0`     | Enable attempt trace and SDK diagnostics                                   |
-| `PI_CURSOR_SDK_TOOL_RESULT_LIMIT`        | `16384` | 1024–262144 UTF-8 bytes per eligible result, including the omission marker |
-| `PI_CURSOR_SDK_MAX_BATCH`                | `8`     | 1–16 calls per `multi` batch                                               |
-| `PI_CURSOR_SDK_MAX_CALLS`                | `32`    | 1–64 calls per `multi` Run, not a billing cap                              |
-| `PI_CURSOR_SDK_PREAMBLE_QUIET_MS`        | `1000`  | 100–5000 ms; shorter waits can miss delayed preamble text                  |
-| `PI_CURSOR_SDK_CLEANUP_TIMEOUT_MS`       | `5000`  | 1000–30000 ms for cancellation and disposal, each separately               |
+| Environment variable                     | Default  | Meaning or range                                                           |
+| ---------------------------------------- | -------- | -------------------------------------------------------------------------- |
+| `PI_CURSOR_SDK_PARK_TOOL`                | `multi`  | `multi`, `1` or `0`; see tool handoff modes below                          |
+| `PI_CURSOR_SDK_COMPACT_TOOL_DEFINITIONS` | `1`      | Keep names only in the JSON replay, not the SDK registration               |
+| `PI_CURSOR_SDK_TRIM_TOOL_RESULTS`        | `1`      | Shorten successful historical text results in the replay                   |
+| `PI_CURSOR_SDK_REUSE_TEXT_AGENT`         | `1`      | Reuse a compatible Agent for tool-free text follow-ups                     |
+| `PI_CURSOR_SDK_STABLE_PROMPT_PREFIX`     | `0`      | Put tool definitions before the transcript                                 |
+| `PI_CURSOR_SDK_RUN_LIMITS`               | `0`      | Forward an explicit output budget on supported accounts                    |
+| `PI_CURSOR_SDK_PAYLOAD_METRICS`          | `0`      | Emit per-send metrics on stderr                                            |
+| `PI_CURSOR_SDK_TRACE`                    | `0`      | Enable attempt trace and SDK diagnostics                                   |
+| `PI_CURSOR_SDK_TOOL_RESULT_LIMIT`        | `16384`  | 1024–262144 UTF-8 bytes per eligible result, including the omission marker |
+| `PI_CURSOR_SDK_MAX_BATCH`                | `8`      | 1–16 calls per `multi` batch                                               |
+| `PI_CURSOR_SDK_MAX_CALLS`                | `32`     | 1–64 calls per `multi` Run, not a billing cap                              |
+| `PI_CURSOR_SDK_PREAMBLE_QUIET_MS`        | `1000`   | 100–5000 ms; shorter waits can miss delayed preamble text                  |
+| `PI_CURSOR_SDK_TEXT_AGENT_IDLE_MS`       | `300000` | 1000–3600000 ms before retiring an unused text-only Agent                  |
+| `PI_CURSOR_SDK_CLEANUP_TIMEOUT_MS`       | `5000`   | 1000–30000 ms for cancellation and disposal, each separately               |
 
 ### Usage and trade-offs
 
@@ -187,7 +188,11 @@ Set `PI_CURSOR_SDK_PARK_TOOL` before starting Pi. Restart after changing it. Liv
 
 In `multi` and `1` modes, Pi receives the calls **without cancelling the Run**. SDK callbacks wait for the next matching Pi completion instead of replaying the conversation. `onPayload` sees the actual continuation: `{content, isError}` for one result or `[{id, result}, ...]` in capture order for several. Result delivery is all-or-nothing, but Pi tool execution is not transactional. **Do not blindly retry a side effect** if a later call fails. A duplicate ID, late call while parked, incomplete batch or exceeded limit stops the Run. The Agent is disposed after the answer; reuse does not extend across user turns.
 
-Both continuation modes require a session ID, tools, a user turn and no forwarded output limit. With no active Run, a new user request without these prerequisites uses ordinary replay. There is one active reservation per extension. A changed session, projected history, credential, model, instructions, tool definitions, edited payload, SDK summary, interruption or competing request invalidates the continuation. The idle deadline still applies while waiting for Pi. SDK usage is recorded on the final Run, not double-counted at each handoff. See [measured trade-offs](docs/live-validation-results.md) and the [roadmap](docs/performance-roadmap.md).
+Both continuation modes require a session ID, tools, a user turn and no forwarded output limit. With no active Run, a new user request without these prerequisites uses ordinary replay. There is one active reservation per extension. A competing provider request with another explicit session ID is rejected without cancelling the active owner. A session switch, incompatible history, credential, model, instructions, tool definitions, edited payload, SDK summary, interruption or competing same-session request invalidates the continuation. The idle deadline still applies while waiting for Pi. SDK usage is recorded on the final Run, not double-counted at each handoff. See [measured trade-offs](docs/live-validation-results.md) and the [roadmap](docs/performance-roadmap.md).
+
+### Steering and tool updates
+
+If Pi appends a steering message or tool declaration change after a complete batch, the bridge checks the original transcript, credentials, model, instructions, tools and call IDs. It cancels the old Run and waits for confirmed cancellation and cleanup **before** starting a fresh Run with Pi’s updated history and available tools. The old callbacks do not receive the results. A normal follow-up queued for after the answer does not interrupt the Run. A replacement can increase usage and the model may request further operations. If the replacement send fails ambiguously, the bridge suppresses automatic replay.
 
 ### If continuation is interrupted
 
@@ -197,7 +202,7 @@ If Pi returns a tool result but the matching Run is gone (for example, after a r
 
 ## Text-only Agent reuse
 
-Incremental sends are enabled by default. Set `PI_CURSOR_SDK_REUSE_TEXT_AGENT=0` to disable them and avoid retaining a text-only Agent between turns. The bridge keeps at most one idle Agent per extension instance. A follow-up can send only the new user text when Pi's session, projected history, instructions, credential, and resolved model still match. Any active tool disables this cross-turn reuse; `multi` can still continue tools within one Run. For a text-only test, launch Pi with `--no-tools --no-mcp`.
+Incremental sends are enabled by default. Set `PI_CURSOR_SDK_REUSE_TEXT_AGENT=0` to disable them and avoid retaining a text-only Agent between turns. The bridge keeps at most one idle Agent per extension instance. Its idle timer restarts after a successful turn and defaults to five minutes. After expiry the next turn uses full history. Embedded hosts should emit `session_shutdown` before disposing a session: raw `session.dispose()` does not guarantee immediate cleanup. The timer does not keep a process alive or guarantee cleanup on exit. A follow-up can send only the new user text when Pi's session, projected history, instructions, credential, and resolved model still match. Any active tool disables this cross-turn reuse; `multi` can still continue tools within one Run. For a text-only test, launch Pi with `--no-tools --no-mcp`.
 
 Pi remains the source of truth. The replay is checked against both user turns and finalized assistant text, so regenerating an answer invalidates the old Agent even if the user messages are unchanged. Session changes, branching, compaction, model or Thinking changes, interruptions, and overlapping requests invalidate reuse. Overlapping requests use full replay and do not seed a new continuation while another request is pending. Lifecycle events release an Agent reserved for a send that has not started; the bridge still owns cleanup once the send has started. The bridge also discards the Agent after an observed SDK summary or a failed or ambiguous run. If a reused send may already have reached Cursor, the bridge does not automatically replay it. `onPayload` observes the actual delta; if it rewrites a delta, the bridge stops before sending and discards the Agent. The next request can use full replay. `PI_CURSOR_SDK_PAYLOAD_METRICS=1` reports the bytes handed to the SDK, with `promptBreakdown: null` for a delta.
 
@@ -210,6 +215,8 @@ Start Pi with `PI_CURSOR_SDK_PAYLOAD_METRICS=1` to print a `cursor-sdk-send` JSO
 Alongside the attempt ID and mode, this event reports UTF-8 byte sizes and the registered tool count. `promptBreakdown` separates instructions, history other than tool results, tool results, tool definitions in the prompt, harness notes, and JSON framing. If `onPayload` changes the prompt, its total is measured but the breakdown is `null`. `sdkCustomToolsJsonBytes` measures the JSON representation of the registered tool definitions separately (callbacks are not included); it is not part of `promptBytes`.
 
 Join `cursor-sdk-send` and `cursor-sdk-usage` by `attemptId`, a random ID generated locally for each SDK send. Both carry `sendMode`: `full-replay` (fresh Agent, including any `onPayload` override) or `delta` (continuation on a reused Agent).
+
+A replacement send includes `recovery` (`steer`, `tool-change` or `compaction`). The performance report counts these dispatches under `recoveries`, not as additional tool executions or proof of a successful answer.
 
 `cursor-sdk-usage` describes the bridge outcome: `finished`, `length` (output budget reached), `tool-capture` (confirmed cancellation for Pi tool handoff), `aborted`, `timeout` (bridge or Pi idle deadline), or `error`. `firstTextMs` measures from SDK dispatch to the first accepted non-empty SDK text delta, not model selection, hook delivery, thinking output, or time to a final-only answer. It is `null` if no such delta arrived. A failed or interrupted attempt may still have first-text timing.
 

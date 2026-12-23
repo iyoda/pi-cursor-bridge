@@ -339,3 +339,82 @@ it.each([
   expect(h.cancel).toHaveBeenCalledOnce();
   expect(h.receive).not.toHaveBeenCalled();
 });
+
+it.each(["aborted", "overlap"])(
+  "keeps the owner alive when a different session is %s",
+  async (mode) => {
+    const h = fixture();
+    const first = await h.run([user]);
+    const side = await h.run([user], {
+      sessionId: "foreign",
+      signal: mode === "aborted" ? AbortSignal.abort() : undefined,
+    });
+    expect(side.stopReason).toBe(mode === "aborted" ? "aborted" : "error");
+    expect(h.cancel).not.toHaveBeenCalled();
+    expect((await h.run([user, first, output])).stopReason).toBe("stop");
+    expect(h.receive).toHaveBeenCalledOnce();
+    expect(h.send).toHaveBeenCalledOnce();
+  },
+);
+
+it.each([
+  "cleanup",
+  "unconfirmed",
+  "credential",
+  "history",
+  "result",
+  "arguments",
+  "payload",
+  "invalidate",
+  "limit",
+  "missing",
+])("does not restart steering after %s failure", async (mode) => {
+  const h = fixture(mode);
+  const first = await h.run([user]);
+  const call = first.content.at(-1)!;
+  if (mode === "arguments" && call.type === "toolCall")
+    call.arguments = { other: true };
+  const answer = await h.run(
+    [
+      mode === "history" ? { ...user, content: "wrong" } : user,
+      first,
+      ...(mode === "missing"
+        ? []
+        : [mode === "result" ? { ...output, toolCallId: "wrong" } : output]),
+      { ...user, content: "adjust" },
+    ],
+    {
+      ...(mode === "credential" && { apiKey: "changed" }),
+      ...(mode === "limit" && { toolChoice: "none" as const }),
+      ...(mode === "payload" && { onPayload: () => ({ prompt: "edited" }) }),
+      ...(mode === "invalidate" && { onPayload: () => h.parkLoop.clear() }),
+    },
+  );
+  expect(answer.stopReason).toBe("error");
+  expect(h.send).toHaveBeenCalledOnce();
+  expect(h.receive).not.toHaveBeenCalled();
+  expect(h.cancel).toHaveBeenCalledOnce();
+});
+
+it("does not dispatch a replacement if the session changes during cancellation", async () => {
+  const h = fixture();
+  const first = await h.run([user]);
+  const cancel = h.cancel.getMockImplementation()!;
+  let entered!: () => void, release!: () => void;
+  const cancelling = new Promise<void>((done) => (entered = done));
+  const blocked = new Promise<void>((done) => (release = done));
+  h.cancel.mockImplementationOnce(async () => {
+    entered();
+    await blocked;
+    await cancel();
+  });
+  const answer = h.run([user, first, output, { ...user, content: "adjust" }]);
+  await cancelling;
+  const clearing = h.parkLoop.clear();
+  release();
+  await clearing;
+  expect((await answer).stopReason).toBe("error");
+  expect(h.send).toHaveBeenCalledOnce();
+  expect(h.receive).not.toHaveBeenCalled();
+  expect(h.dispose).toHaveBeenCalledOnce();
+});

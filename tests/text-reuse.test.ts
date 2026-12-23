@@ -11,8 +11,8 @@ import { createCursorSdkProvider } from "../src/provider.js";
 import { createTextReuse } from "../src/text-reuse.js";
 import { withOfflinePiSession } from "./offline-session.js";
 
-function fixture() {
-  const cache = createTextReuse();
+function fixture(idleMs?: number) {
+  const cache = createTextReuse(idleMs);
   const sent: { id: number; prompt: string }[] = [];
   const disposed: number[] = [];
   const workspaces: string[] = [];
@@ -508,3 +508,37 @@ it.each([
     }
   },
 );
+
+it("expires the idle owner after raw Pi disposal without a shutdown event", async () => {
+  const h = fixture(1000);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    await withOfflinePiSession(
+      "pi-idle-expire-",
+      h.deps,
+      async ({ runtime, start }) => {
+        const { session } = await start({
+          model: runtime.getModel("cursor-sdk", "auto")!,
+          thinkingLevel: "off",
+        });
+        await session.prompt("first");
+        await vi.advanceTimersByTimeAsync(900);
+        await session.prompt("second");
+        expect(h.sent.map((s) => s.id)).toEqual([1, 1]);
+      },
+    );
+    await vi.advanceTimersByTimeAsync(999);
+    expect(h.disposed).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(h.disposed).toEqual([1]);
+  } finally {
+    vi.useRealTimers();
+    await h.cache.clear();
+  }
+  expect(h.disposed).toEqual([1]);
+  await vi.waitFor(async () => {
+    await expect(access(h.workspaces[0]!)).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+  });
+});

@@ -1,6 +1,10 @@
 import { createHash } from "node:crypto";
 import type { SDKCustomToolResult } from "@cursor/sdk";
-import type { TranscriptContext } from "@earendil-works/pi-ai";
+import {
+  getCurrentTools,
+  getCurrentSystemPrompt,
+  type TranscriptContext,
+} from "@earendil-works/pi-ai";
 import type {
   CapturedCall,
   CompletionRequest,
@@ -27,6 +31,7 @@ type Input = {
   replay: ReturnType<typeof buildPrompt>;
   model: { provider: string; id: string };
   enabled: boolean;
+  allowRestart: boolean;
 };
 type Complete = (request: CompletionRequest) => Promise<CompletionResult>;
 function hash(value: unknown) {
@@ -73,17 +78,63 @@ const interrupted = () =>
 
 type Pending = Pick<CapturedCall, "id" | "name">[];
 type Checkpoint = {
+  sessionId: string;
   key: string;
   pending: Pending;
   expected: string;
   signal?: AbortSignal;
 };
+function requestKey(
+  input: Input,
+  projection: Pick<Input["replay"], "instructions" | "tools"> = input.replay,
+) {
+  return hash([
+    input.sessionId,
+    input.model.provider,
+    input.model.id,
+    input.identity,
+    projection.instructions,
+    projection.tools,
+  ]);
+}
+
+// Pi can append steering or a loadout update *after* the complete results.
+// Verify the old declaration prefix independently of the new projection.
+function boundary(input: Input) {
+  const { messages } = input.context;
+  let end = messages.length,
+    users = 0,
+    tools = false;
+  while (end) {
+    const m = messages[end - 1]!;
+    if (m.role === "user") users++;
+    else if (
+      m.role === "system" &&
+      (m.toolsAdded?.length || m.toolsRemoved?.length)
+    )
+      tools = true;
+    else break;
+    end--;
+  }
+  if (end === messages.length || messages[end - 1]?.role !== "toolResult")
+    return;
+  const prefix = messages.slice(0, end);
+  return {
+    prefix,
+    users,
+    reason: tools ? ("tool-change" as const) : ("steer" as const),
+    key: requestKey(input, {
+      instructions: getCurrentSystemPrompt(prefix),
+      tools: getCurrentTools(prefix),
+    }),
+  };
+}
 function matchBatch(
   input: Input,
   pending: Pending,
   expected: string | undefined,
+  messages = input.context.messages,
 ) {
-  const { messages } = input.context;
   if (!expected) return;
   const offset = -(pending.length + 1);
   const assistant = messages.at(offset);
@@ -124,6 +175,7 @@ function matchBatch(
 }
 
 function start(
+  sessionId: string,
   key: string,
   history: string,
   multi: boolean,
@@ -191,12 +243,43 @@ function start(
   }
   return {
     initial,
+    sessionId,
     stop,
+    reserveChange(
+      input: Input,
+      change: NonNullable<ReturnType<typeof boundary>>,
+    ) {
+      if (
+        reserved ||
+        controller.signal.aborted ||
+        !pending ||
+        !input.allowRestart ||
+        key !== change.key ||
+        hash(
+          input.replay.transcript.slice(
+            0,
+            -(pending.length + 1 + change.users),
+          ),
+        ) !== history ||
+        !matchBatch(input, pending, expected, change.prefix)
+      )
+        return;
+      reserved = true;
+      return {
+        signal: target.signal,
+        async cancel() {
+          if (controller.signal.aborted || !pending) throw interrupted();
+          await stop();
+          if (!cancelled) throw interrupted();
+        },
+        stop,
+      };
+    },
     async checkpoint(): Promise<Checkpoint | undefined> {
       // Never carry a live SDK callback across Pi's compaction boundary.
       const snapshot =
         pending && expected && !reserved && !controller.signal.aborted
-          ? { key, pending, expected, signal: target.signal }
+          ? { sessionId, key, pending, expected, signal: target.signal }
           : undefined;
       await stop();
       return cancelled ? snapshot : undefined;
@@ -227,6 +310,7 @@ function start(
       reserved = true;
       return {
         delta,
+        recovery: undefined,
         stop,
         async run(next: CompletionRequest) {
           if (
@@ -275,6 +359,12 @@ export function createParkLoop(multi = false) {
   return {
     multi,
     clear,
+    async clearRequest(sessionId?: string) {
+      // A rejected request from another session must not kill the owner.
+      const owner = active ?? compacted ?? compacting;
+      if (owner && sessionId && owner.sessionId !== sessionId) return;
+      await clear();
+    },
     async beforeCompact(event: { reason: string }) {
       if (event.reason !== "threshold" || !active) return clear();
       const generation = ++epoch;
@@ -290,49 +380,64 @@ export function createParkLoop(multi = false) {
     prepare(input: Input) {
       // Summary requests have no tools. Only the first request after Pi
       // reports success can start a fresh Run from the compacted projection.
+      const { sessionId, replay } = input;
+      if (sessionId && active && active.sessionId !== sessionId)
+        throw interrupted();
       const checkpoint = compacted;
       compacted = undefined;
-      const { sessionId, replay, identity, model } = input;
-      if (!active && (!sessionId || !input.enabled || !replay.tools.length)) {
-        if (checkpoint && input.context.messages.at(-1)?.role === "toolResult")
-          throw interrupted();
+      const last = input.context.messages.at(-1);
+      const change = active || checkpoint ? boundary(input) : undefined;
+      if (
+        !active &&
+        !checkpoint &&
+        (!sessionId || !input.enabled || !replay.tools.length)
+      )
         return;
-      }
       compacting = undefined;
-      const key = hash([
-        sessionId,
-        model.provider,
-        model.id,
-        identity,
-        replay.instructions,
-        replay.tools,
-      ]);
+      const key = requestKey(input);
+      let restart: ReturnType<NonNullable<typeof active>["reserveChange"]>;
+      let recovery: CompletionRequest["recovery"];
       if (active) {
         const ticket = active.match(input, key);
         if (ticket) return ticket;
-        // The provider awaits clear() before emitting its terminal error.
-        throw interrupted();
-      }
-      const last = input.context.messages.at(-1);
-      if (last?.role === "toolResult") {
+        restart = change && active.reserveChange(input, change);
+        if (!restart) throw interrupted();
+        recovery = change?.reason;
+      } else if (last?.role === "toolResult" || (checkpoint && change)) {
         if (
-          checkpoint?.key !== key ||
+          !checkpoint ||
+          !input.allowRestart ||
+          checkpoint.key !== (change?.key ?? key) ||
           checkpoint.signal?.aborted ||
-          !matchBatch(input, checkpoint.pending, checkpoint.expected)
+          !matchBatch(
+            input,
+            checkpoint.pending,
+            checkpoint.expected,
+            change?.prefix,
+          )
         )
           throw interrupted();
-      } else if (last?.role !== "user") return;
+        recovery = "compaction";
+      } else if (last?.role !== "user" || !input.enabled) return;
+      if (!sessionId) throw interrupted();
       const previousSignal =
-        last?.role === "toolResult" ? checkpoint?.signal : undefined;
+        restart?.signal ?? (recovery ? checkpoint?.signal : undefined);
       const history = hash(replay.transcript);
       const generation = epoch;
       let owner: ReturnType<typeof start> | undefined;
       return {
         delta: undefined,
+        recovery,
         stop: async () => {
+          await restart?.stop();
           await owner?.stop();
         },
-        run(request: CompletionRequest, complete: Complete) {
+        async run(request: CompletionRequest, complete: Complete) {
+          if (restart) {
+            await restart.cancel();
+            // Do not keep a chain of retired Runs alive through the next owner.
+            restart = undefined;
+          }
           if (
             active ||
             generation !== epoch ||
@@ -341,9 +446,18 @@ export function createParkLoop(multi = false) {
           )
             throw interrupted();
           epoch++;
-          owner = start(key, history, multi, request, complete, () => {
-            if (active === owner) active = undefined;
-          });
+          if (!request.tools.length) return complete(request);
+          owner = start(
+            sessionId,
+            key,
+            history,
+            multi,
+            request,
+            complete,
+            () => {
+              if (active === owner) active = undefined;
+            },
+          );
           active = owner;
           return owner.initial;
         },

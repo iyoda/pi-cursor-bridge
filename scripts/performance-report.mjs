@@ -35,6 +35,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     groups.set(key, {
       attempts: 0,
       quietTimeouts: 0,
+      recoveries: { steer: 0, "tool-change": 0, compaction: 0 },
       batches: 0,
       toolCalls: 0,
       observedModelCalls: 0,
@@ -45,6 +46,11 @@ for await (const line of createInterface({ input: process.stdin })) {
     });
   const g = groups.get(key);
   g.attempts++;
+  if (
+    typeof row.recovery === "string" &&
+    Object.hasOwn(g.recoveries, row.recovery)
+  )
+    g.recoveries[row.recovery]++;
   for (const field of ["batches", "toolCalls", "observedModelCalls"]) {
     const count = row.performance[field];
     if (Number.isSafeInteger(count) && count >= 0) g[field] += count;
@@ -89,6 +95,7 @@ for (const [group, g] of groups) {
       group,
       attempts: g.attempts,
       quietTimeouts: g.quietTimeouts,
+      recoveries: g.recoveries,
       batches: g.batches,
       toolCalls: g.toolCalls,
       observedModelCalls: g.observedModelCalls,

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## [0.2.2]
+
+- Recover from steering and tool loadout changes after a validated tool batch. Confirm cancellation and cleanup before sending the updated Pi history. A rejected provider request from another explicit session no longer cancels the active Run.
+- Bound idle text Agent retention to five minutes by default (`PI_CURSOR_SDK_TEXT_AGENT_IDLE_MS`). Add recovery reasons to opt-in metrics and the performance report.
+
 ## [0.2.1]
 
 - Allow a fresh Run after Pi automatically compacts a pending tool turn at its context threshold. Require confirmed cancellation, successful compaction and a matching batch. Other invalidated continuations still stop without replay.
