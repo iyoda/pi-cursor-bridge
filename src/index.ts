@@ -21,12 +21,16 @@ function registerContextEstimate(pi: ExtensionAPI): void {
       ctx.model?.provider === CURSOR_SDK_PROVIDER
         ? ctx.getContextUsage()
         : undefined;
-    if (usage?.percent !== null || usage.contextWindow <= 0) {
+    if (
+      !usage ||
+      usage.contextWindow <= 0 ||
+      (usage.percent !== null && usage.percent <= 100)
+    ) {
       ctx.ui.setStatus(key, undefined);
       return;
     }
-    // Pi does not trust pre-compaction usage. Estimate only its current
-    // projected history, without changing provider usage or the native footer.
+    // After compaction the native percentage is unknown. A cumulative SDK
+    // total can also push it over 100%. Never rewrite Pi's usage to compensate.
     const { messages } = ctx.sessionManager.buildSessionProjection();
     const tokens = messages.reduce(
       (sum, message) => sum + estimateTokens(message),
@@ -34,7 +38,7 @@ function registerContextEstimate(pi: ExtensionAPI): void {
     );
     ctx.ui.setStatus(
       key,
-      `Pi context ≈${((100 * tokens) / usage.contextWindow).toFixed(1)}%`,
+      `${usage.percent === null ? "Pi context" : "Pi history"} ≈${((100 * tokens) / usage.contextWindow).toFixed(1)}%`,
     );
   };
   pi.on("session_start", update);

@@ -1,3 +1,8 @@
+import {
+  describeRecoveryFailure,
+  RecoveryFailure,
+  type RecoveryDiagnostic,
+} from "./recovery-failure.js";
 import { DEFAULT_CONFIG, type BridgeConfig } from "./config.js";
 import { createToolCapture } from "./tool-capture.js";
 import {
@@ -210,6 +215,8 @@ export async function runCompletion(
   const { calls, modelCalls } = capture;
   let completed: CompletionResult | undefined;
   let failure: unknown;
+  let diagnostic: RecoveryDiagnostic | undefined;
+  let ambiguous = false;
   let cleanupFailure: unknown;
   let cancelFailed = false;
   let raced: { status?: string; error?: unknown } | undefined;
@@ -279,8 +286,10 @@ export async function runCompletion(
         active.status !== "running" ||
         sawSummary ||
         !capture.canPark
-      )
+      ) {
+        ambiguous = true;
         throw new Error("Cannot park an ambiguous Cursor run.");
+      }
       signal.throwIfAborted();
       observer.mark("park");
       const continuation = capture.pause();
@@ -323,14 +332,34 @@ export async function runCompletion(
       signal.throwIfAborted();
     } else {
       finished = true;
-      if (!result || result.status !== "finished")
+      if (!result || result.status !== "finished") {
+        // The replacement classifier needs the SDK code, not a formatted
+        // message. Keep the SDK value private even for malformed diagnostics.
+        if (request.recovery && !request.signal?.aborted)
+          throw result?.error ?? new Error("Cursor run did not finish.");
         throw new Error(
           formatFailure(result?.error, "Cursor run did not finish."),
         );
+      }
       completed = { calls: [], text: result.result, usage: result.usage };
     }
   } catch (error) {
-    failure = error;
+    failure = error ?? new Error("Cursor request failed.");
+    if (request.recovery && dispatched && !request.signal?.aborted) {
+      const idle =
+        signal.aborted &&
+        signal.reason instanceof Error &&
+        signal.reason.message === COMPLETION_TIMEOUT_ERROR;
+      diagnostic = describeRecoveryFailure(error, {
+        acquired: !!run,
+        output: capture.sawOutput,
+        tool: capture.sawTool || calls.length > 0,
+        idle,
+        hookFailed: capture.hookFailed,
+        ambiguous,
+        missingCallbacks: capture.missingCallbacks,
+      });
+    }
   } finally {
     deadline.clear();
     capture.close();
@@ -375,7 +404,7 @@ export async function runCompletion(
       observer.mark("cleaned");
     }
   }
-  if (failure) {
+  if (failure !== undefined) {
     // Only confirmed, cleaned up parked Runs may transfer observed usage.
     const retired =
       request.park &&
@@ -385,15 +414,16 @@ export async function runCompletion(
       run?.status === "cancelled";
     const observed = retired ? sumModelCallUsage(modelCalls) : undefined;
     recordFailure(observed);
-    const cause = attachCleanupCause(failure, cleanupFailure);
-    if (request.recovery && dispatched && !request.signal?.aborted) {
+    if (request.recovery && diagnostic) {
       // The replacement send may already have reached Cursor. Do not let Pi
       // classify the underlying transport message as an invitation to repeat it.
-      throw new Error(
-        "Cursor recovery send did not complete; automatic replay suppressed. Check completed tools before continuing.",
-        { cause },
-      );
+      const cause =
+        cleanupFailure === undefined
+          ? failure
+          : new AggregateError([failure, cleanupFailure]);
+      throw new RecoveryFailure(request.recovery, diagnostic, cause);
     }
+    const cause = attachCleanupCause(failure, cleanupFailure);
     if (reused && dispatched && !request.signal?.aborted) {
       throw new Error(
         "Reused Cursor send did not complete; automatic replay was suppressed.",
@@ -470,6 +500,7 @@ export async function runCompletion(
       modelCalls.size,
       observed,
       modelCalls,
+      diagnostic,
     );
   }
 

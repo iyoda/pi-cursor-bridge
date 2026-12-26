@@ -1,3 +1,4 @@
+import { RecoveryFailure } from "./recovery-failure.js";
 import { createHash } from "node:crypto";
 import type { SDKCustomToolResult, TokenUsage } from "@cursor/sdk";
 import {
@@ -365,6 +366,7 @@ function start(
             return await reply;
           } catch (error) {
             if (limitError) throw limitError;
+            if (error instanceof RecoveryFailure) throw error;
             throw new Error(
               "Cursor tool continuation failed; automatic replay suppressed.",
               { cause: error },

@@ -35,6 +35,8 @@ for await (const line of createInterface({ input: process.stdin })) {
     groups.set(key, {
       attempts: 0,
       quietTimeouts: 0,
+      callbackWaits: 0,
+      peakModelCallInput: null,
       recoveries: { steer: 0, "tool-change": 0, compaction: 0, rollover: 0 },
       batches: 0,
       toolCalls: 0,
@@ -51,7 +53,15 @@ for await (const line of createInterface({ input: process.stdin })) {
     Object.hasOwn(g.recoveries, row.recovery)
   )
     g.recoveries[row.recovery]++;
-  for (const field of ["batches", "toolCalls", "observedModelCalls"]) {
+  const peak = row.performance.peakModelCallInput;
+  if (Number.isSafeInteger(peak) && peak >= 0)
+    g.peakModelCallInput = Math.max(g.peakModelCallInput ?? 0, peak);
+  for (const field of [
+    "callbackWaits",
+    "batches",
+    "toolCalls",
+    "observedModelCalls",
+  ]) {
     const count = row.performance[field];
     if (Number.isSafeInteger(count) && count >= 0) g[field] += count;
   }
@@ -95,6 +105,8 @@ for (const [group, g] of groups) {
       group,
       attempts: g.attempts,
       quietTimeouts: g.quietTimeouts,
+      callbackWaits: g.callbackWaits,
+      peakModelCallInput: g.peakModelCallInput,
       recoveries: g.recoveries,
       batches: g.batches,
       toolCalls: g.toolCalls,

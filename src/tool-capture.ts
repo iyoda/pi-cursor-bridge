@@ -27,6 +27,9 @@ export function createToolCapture(
   const { preambleQuietMs, maxBatch, maxCalls } =
     request.captureLimits ?? DEFAULT_CONFIG;
   let accepting = true;
+  let sawOutput = false;
+  let hookFailed = false;
+  let wakeBatch: (() => void) | undefined;
   const calls: CapturedCall[] = [];
   const capturedIds = new Map<string, CapturedCall>();
   let conflictingCall = false;
@@ -101,6 +104,21 @@ export function createToolCapture(
     for (const waiter of toolWaiters.splice(0)) waiter();
   }
 
+  // setImmediate turns can elapse before the SDK dispatches the next
+  // announced callback. Wait only for a known deficit, never infer calls.
+  function waitForAnnounced(ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      function done() {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", done);
+        wakeBatch = undefined;
+        resolve();
+      }
+      const timer = setTimeout(done, ms);
+      wakeBatch = done;
+      signal.addEventListener("abort", done, { once: true });
+    });
+  }
   async function captureBatch(): Promise<void> {
     try {
       await textBeforeTools();
@@ -108,10 +126,12 @@ export function createToolCapture(
       // call restarts the wait. Cleanup still cancels the run before those
       // promises reject, so the SDK does not see a tool failure first.
       let idleTurns = 0;
+      let until: number | undefined;
       for (
         let turn = 0;
         idleTurns < QUEUED_CAPTURE_TURNS &&
         turn < QUEUED_CAPTURE_LIMIT &&
+        accepting &&
         !signal.aborted;
         turn += 1
       ) {
@@ -120,6 +140,24 @@ export function createToolCapture(
           setImmediate(resolve);
         });
         idleTurns = calls.length === seen ? idleTurns + 1 : 0;
+        if (
+          idleTurns === QUEUED_CAPTURE_TURNS &&
+          request.park?.multi &&
+          accepting &&
+          !signal.aborted &&
+          startedIds.size > calls.length &&
+          startedIds.size <= maxBatch
+        ) {
+          // One shared deadline per batch, including any later announcements.
+          if (until === undefined) {
+            observer.mark("callback-wait");
+            until = performance.now() + Math.min(250, preambleQuietMs);
+          }
+          const left = Math.ceil(until - performance.now());
+          if (left <= 0) break;
+          await waitForAnnounced(left);
+          if (calls.length !== seen) idleTurns = 0;
+        }
       }
     } finally {
       observer.mark("captured");
@@ -146,6 +184,15 @@ export function createToolCapture(
       return !!startedIds.size;
     },
 
+    get sawOutput() {
+      return sawOutput;
+    },
+    get hookFailed() {
+      return hookFailed;
+    },
+    get missingCallbacks() {
+      return startedIds.size > calls.length;
+    },
     get canPark() {
       return (
         resolvers.length === calls.length &&
@@ -180,6 +227,7 @@ export function createToolCapture(
     },
     close() {
       accepting = false;
+      wakeBatch?.();
     },
     release() {
       for (const release of releases.splice(0)) release();
@@ -235,6 +283,7 @@ export function createToolCapture(
               } else {
                 capturedIds.set(call.id, call);
                 calls.push(call);
+                if (calls.length >= startedIds.size) wakeBatch?.();
                 if (calls.length === 1) trace({ phase: "tool-captured" });
               }
               // A marker for this call can arrive before execute(). Another
@@ -286,10 +335,21 @@ export function createToolCapture(
       const delivery = (async () => {
         try {
           if (!accepting || signal.aborted || !include) return;
+          if (
+            (update.type === "text-delta" ||
+              update.type === "thinking-delta") &&
+            update.text.length
+          )
+            sawOutput = true;
           if (update.type === "text-delta" && update.text.length)
             observer.firstText();
           refresh();
-          await request.onDelta?.(event, signal);
+          try {
+            await request.onDelta?.(event, signal);
+          } catch (error) {
+            hookFailed = true;
+            throw error;
+          }
           if (update.type === "text-delta") preamble += update.text;
         } finally {
           pendingDeltas -= 1;

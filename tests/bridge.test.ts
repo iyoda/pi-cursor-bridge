@@ -1601,3 +1601,100 @@ describe("official SDK completion", () => {
     await expect(access(h.options.local!.cwd!)).rejects.toThrow();
   });
 });
+
+describe("replacement failures", () => {
+  it.each([
+    ["dispatch", "transport", "ECONNRESET"],
+    ["awaiting-output", "access", "unauthenticated"],
+    ["awaiting-output", "quota", "resource_exhausted"],
+    ["awaiting-output", "run-budget", "run_limit_reached"],
+    ["awaiting-output", "context", "context_length_exceeded"],
+    ["awaiting-output", "sdk", "private_unknown_code"],
+    ["streaming", "transport", "connection_stalled"],
+    ["streaming", "stream-hook", "private_hook"],
+  ] as const)(
+    "reports %s / %s without exposing %s or enabling Pi retries",
+    async (stage, category, code) => {
+      const h = harness(),
+        noteUsage = vi.fn(),
+        noteTrace = vi.fn();
+      const message = "PRIVATE: 503 rate limit; overloaded; trace id";
+      h.send.mockImplementation(async (_, opts) => {
+        if (stage === "dispatch") throw Object.assign(Error(message), { code });
+        if (stage === "streaming")
+          await opts?.onDelta?.({
+            update: { type: "thinking-delta", text: "PRIVATE" },
+          });
+        return h.run;
+      });
+      vi.mocked(h.run.wait).mockResolvedValue({
+        id: "r",
+        status: "error",
+        result: "",
+        error: { message, code },
+      });
+      const error = await runCompletion(
+        {
+          ...request,
+          recovery: "compaction",
+          onDelta: () => {
+            if (category === "stream-hook") throw Error(message);
+          },
+        },
+        { ...h, noteUsage, noteTrace },
+      ).catch((e: Error) => e);
+      if (!(error instanceof Error)) throw Error("unexpected success");
+      expect(error.message).toContain(`compaction / ${stage} / ${category}`);
+      expect(error.message).toContain("automatic replay suppressed");
+      expect(error.message).not.toContain(code);
+      expect(
+        isRetryableAssistantError({
+          stopReason: "error",
+          errorMessage: markRetryableTransportFailure(error.message),
+        } as AssistantMessage),
+      ).toBe(false);
+      expect(noteUsage.mock.calls[0]![1]).toMatchObject({
+        failure: { stage, category },
+      });
+      expect(
+        JSON.stringify([
+          error.message,
+          noteUsage.mock.calls,
+          noteTrace.mock.calls,
+        ]),
+      ).not.toContain("PRIVATE");
+      expect(h.send).toHaveBeenCalledOnce();
+      expect(h.dispose).toHaveBeenCalledOnce();
+    },
+  );
+  it("keeps a malformed SDK error private even when cleanup fails", async () => {
+    const h = harness(),
+      noteTrace = vi.fn();
+    const failure = Object.freeze(
+      Object.defineProperty(Error("PRIVATE"), "code", {
+        get() {
+          throw Error("PRIVATE 503");
+        },
+      }),
+    );
+    h.send.mockRejectedValue(failure);
+    h.dispose.mockRejectedValue(Error("PRIVATE disposal failed"));
+    await expect(
+      runCompletion({ ...request, recovery: "rollover" }, { ...h, noteTrace }),
+    ).rejects.toThrow("rollover / dispatch / sdk");
+    expect(noteTrace).toHaveBeenCalledWith(
+      expect.objectContaining({ phase: "cleanup-failed" }),
+    );
+    expect(JSON.stringify(noteTrace.mock.calls)).not.toContain("PRIVATE");
+  });
+
+  it("does not expose a retryable idle deadline after a replacement Run was acquired", async () => {
+    const h = harness();
+    h.send.mockResolvedValue(h.run);
+    vi.mocked(h.run.wait).mockImplementation(() => new Promise(() => {}));
+    await expect(
+      runCompletion({ ...request, recovery: "tool-change", timeoutMs: 100 }, h),
+    ).rejects.toThrow("tool-change / awaiting-output / idle");
+    expect(h.run.cancel).toHaveBeenCalledOnce();
+  });
+});

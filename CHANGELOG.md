@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## [0.2.4]
+
+- Distinguish replacement dispatch, waiting, streaming and tool handoff failures with fixed diagnostic labels. Keep automatic replay suppressed.
+- In `multi`, wait briefly for announced but delayed SDK callbacks before rejecting a partial batch. Report callback waits and peak observed model input in opt-in metrics.
+- Show an independent Pi history estimate if cumulative usage puts the native indicator above 100%. Do not change accounting or compaction thresholds.
+
 ## [0.2.3]
 
 - In `multi`, switch Runs at a verified tool boundary when the next maximum-size batch would not fit. Allow three capacity switches per chain by default (`PI_CURSOR_SDK_MAX_ROLLOVERS=0` disables them). Each switch sends updated history and may increase usage.

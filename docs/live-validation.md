@@ -148,6 +148,10 @@ node scripts/tool-roundtrip.mjs --rehearse long-multi
 
 Replace `--rehearse` with `--live` for **one arm at a time** in the order above. Never loop or retry. Stop on failure, repeated requests, leftover workspace, missing usage or charge, a mismatch, or an uncertain remaining balance. Check Cursor’s account usage before proceeding; billing can lag. Record only versions and aggregate counters. `repeated` tracks a second request after rollover; the fixture refuses a second execution. `missingReports` counts expected sends without SDK token reports. `usageMatches` compares all Pi assistant totals with the sum of reported input and output per send; `null` means incomplete, not zero. `modelCallReports` counts attempts using potentially partial model-call usage. A matching total does not prove all SDK events arrived. Report `chargedCents` separately from `rawCostCents` and never treat either as a token count.
 
+## Large rollover regression (offline)
+
+Run `npm test -- rollover-recovery`. Real Pi 1.12.0 uses a synthetic Grok 256k catalog entry and a fake SDK. The tool returns roughly 250 KB of synthetic UTF-8 text across batches of 4, 5, 5, 5, 5 and 5. Confirm that the replacement includes all observations and that two additional callbacks 20 ms apart reach Pi together. Missing callbacks, an abort and transport failures before and after resuming the replacement must not cause another send. These scenarios are not live Grok results and cannot establish the cause of a past service failure.
+
 ## Checking steering and tool changes
 
 Rehearse `node scripts/tool-roundtrip.mjs --rehearse steer` and `node scripts/tool-roundtrip.mjs --rehearse tool-change`. The first queues an instruction during tool execution, the second disables the only tool. Each requires one execution, a cancelled first Run (bridge status `aborted`), a full replay with the matching recovery reason, and exact recall. Under the account and billing preconditions above, use `--live` only after explicit approval for two sends per case, with no retry. Stop on failure.
