@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## [0.2.6]
+
+- Distinguish a lost SDK Run during Pi tool execution from a mismatching continuation. Preserve observed usage for one matching failed reply during or after cleanup, without resending the request or releasing stale callbacks.
+- Fix a false incomplete-batch rejection when local SDK 1.7.0 closes a step between a tool listing and the next step’s tool starts. Check the larger count against capacity. Recognize a smaller or larger dispatch count only after a complete group of MCP starts in the adjacent step, before any callback. For batches carried across that boundary without a shared nonempty model-call ID, verify every start against its callback. Include a bounded reason and counts in batch errors, without IDs or arguments.
+
 ## [0.2.5]
 
 - In `multi`, remove the default eight-call batch cap. Switch Runs after a verified batch reaches or crosses 32 calls (`PI_CURSOR_SDK_ROLLOVER_AT`) and reject the whole batch if it would exceed 64 calls in one Run (`PI_CURSOR_SDK_MAX_CALLS`). The model prompt is unchanged. Larger batches can increase concurrent work in Pi.

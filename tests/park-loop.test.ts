@@ -63,6 +63,19 @@ function fixture(mode = "normal") {
         });
         await opts?.onDelta?.({ update: { type: "text-delta", text: "more" } });
       }
+      if (mode === "idle-usage")
+        await opts?.onDelta?.({
+          update: {
+            type: "model-call-completed",
+            modelCallId: "private",
+            usage: {
+              inputTokens: 100,
+              outputTokens: 2,
+              cacheReadTokens: 10,
+              cacheWriteTokens: 0,
+            },
+          },
+        });
       const pending = invoke();
       void pending.catch(() => {});
       if (mode === "parallel") void invoke().catch(() => {});
@@ -101,11 +114,12 @@ function fixture(mode = "normal") {
       };
     },
   });
+  const finished = vi.fn();
   const provider = createCursorSdkProvider({
     parkLoop,
     listModels: async () => [],
     login: vi.fn(),
-    complete: (req) => runCompletion(req, { createAgent }),
+    complete: (req) => runCompletion(req, { createAgent }).finally(finished),
   });
   const run = (
     messages: TranscriptContext["messages"],
@@ -120,7 +134,7 @@ function fixture(mode = "normal") {
         ...extra,
       })
       .result();
-  return { parkLoop, run, receive, send, cancel, dispose };
+  return { parkLoop, run, receive, send, cancel, dispose, finished };
 }
 
 it.each([false, true])(
@@ -199,6 +213,17 @@ it.each([
     change === "tool" ? [{ ...tool, description: "other" }] : [tool],
   );
   expect(answer.stopReason).toBe("error");
+  const reasons: Record<string, string> = {
+    fork: "history",
+    session: "session",
+    credential: "identity",
+    tool: "identity",
+    arguments: "handoff",
+    id: "batch",
+    lifecycle: "no-owner",
+  };
+  if (reasons[change])
+    expect(answer.errorMessage).toContain(`invalidated (${reasons[change]})`);
   await h.parkLoop.clear();
   expect(h.receive).not.toHaveBeenCalled();
   expect(h.send).toHaveBeenCalledOnce();
@@ -417,4 +442,46 @@ it("does not dispatch a replacement if the session changes during cancellation",
   expect(h.send).toHaveBeenCalledOnce();
   expect(h.receive).not.toHaveBeenCalled();
   expect(h.dispose).toHaveBeenCalledOnce();
+});
+
+it.each([
+  "match",
+  "history",
+  "id",
+  "session",
+  "credential",
+  "clear",
+  "arguments",
+])("consumes an idle failure at most once, with %s", async (mode) => {
+  const h = fixture("idle-usage");
+  const first = await h.run([user], { timeoutMs: 100 });
+  expect(first.stopReason).toBe("toolUse");
+  await vi.waitFor(() => expect(h.finished).toHaveBeenCalledOnce());
+  if (mode === "clear") await h.parkLoop.clear();
+  const changed = structuredClone(first);
+  const call = changed.content.at(-1)!;
+  if (mode === "arguments" && call.type === "toolCall")
+    call.arguments = { other: true };
+  const answer = await h.run(
+    [
+      mode === "history" ? { ...user, content: "other" } : user,
+      changed,
+      mode === "id" ? { ...output, toolCallId: "other" } : output,
+    ],
+    {
+      ...(mode === "session" ? { sessionId: "other" } : {}),
+      ...(mode === "credential" ? { apiKey: "other" } : {}),
+    },
+  );
+  expect(answer.stopReason).toBe("error");
+  expect(answer.usage.totalTokens).toBe(mode === "match" ? 102 : 0);
+  if (mode === "match") expect(answer.errorMessage).toContain("parked/idle");
+  const again = await h.run([user, first, output]);
+  expect(again).toMatchObject({
+    stopReason: "error",
+    usage: { totalTokens: 0 },
+  });
+  expect(h.receive).not.toHaveBeenCalled();
+  expect(h.send).toHaveBeenCalledOnce();
+  expect(h.cancel).toHaveBeenCalledOnce();
 });
