@@ -1,3 +1,4 @@
+import type { RecoveryDiagnostic } from "./recovery-failure.js";
 import { randomUUID } from "node:crypto";
 import type { TokenUsage } from "@cursor/sdk";
 
@@ -32,6 +33,7 @@ type Mark =
   | "create"
   | "created"
   | "tool-captured"
+  | "callback-wait"
   | "captured"
   | "quiet"
   | "cancel-requested"
@@ -46,6 +48,8 @@ interface PerformanceMetrics {
   toolCalls: number;
   observedModelCalls: number;
   modelCallInputs: number[];
+  peakModelCallInput: number | null;
+  callbackWaits: number;
   agentCreateMs: number | null;
   promptToFirstTextMs: number | null;
   toolWaitMs: number | null;
@@ -55,6 +59,7 @@ interface PerformanceMetrics {
   cacheReadRatio: number | null;
 }
 type AttemptResultMetrics = AttemptMetrics & {
+  failure?: RecoveryDiagnostic;
   status:
     "finished" | "length" | "tool-capture" | "aborted" | "timeout" | "error";
   firstTextMs: number | null;
@@ -86,6 +91,7 @@ type TracePhase =
   | { phase: "cancel-result"; outcome: "confirmed" | "unconfirmed" | "failed" }
   | {
       phase: "terminal";
+      failure?: RecoveryDiagnostic;
       status: AttemptResultMetrics["status"];
       usageSource: UsageMetrics["source"];
       toolCalls: number;
@@ -109,9 +115,14 @@ export function createAttemptObserver(
   let promptToFirstTextMs: number | null = null;
   let parkMs: number | null = null,
     toolWaitMs: number | null = null,
+    callbackWaits = 0,
     batches = 0;
   function mark(key: Mark) {
     if (!deps.noteUsage) return;
+    if (key === "callback-wait") {
+      callbackWaits++;
+      return;
+    }
     const now = performance.now();
     if (key === "resume" && marks.park !== undefined) {
       parkMs = (parkMs ?? 0) + (now - marks.park);
@@ -190,17 +201,23 @@ export function createAttemptObserver(
     modelCalls: number,
     usage?: TokenUsage,
     observed?: ReadonlyMap<string, Pick<TokenUsage, "inputTokens">>,
+    failure?: RecoveryDiagnostic,
   ) {
     trace({
       phase: "terminal",
+      ...(failure && { failure: { ...failure } }),
       status,
       usageSource: usage ? source : "unreported",
       toolCalls,
       modelCalls,
     });
     if (!attempt || !deps.noteUsage) return;
+    const inputs = observed
+      ? Array.from(observed.values(), (item) => item.inputTokens)
+      : [];
     const result = {
       ...attempt,
+      ...(failure && { failure: { ...failure } }),
       status,
       firstTextMs,
       performance: {
@@ -210,12 +227,11 @@ export function createAttemptObserver(
         batches,
         toolCalls,
         observedModelCalls: modelCalls,
-        modelCallInputs: observed
-          ? Array.from(observed.values(), (item) => item.inputTokens).slice(
-              0,
-              64,
-            )
-          : [],
+        modelCallInputs: inputs.slice(0, 64),
+        peakModelCallInput: inputs.length
+          ? inputs.reduce((a, b) => Math.max(a, b))
+          : null,
+        callbackWaits,
         agentCreateMs: duration("create", "created"),
         promptToFirstTextMs,
         toolWaitMs,

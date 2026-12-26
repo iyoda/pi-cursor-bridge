@@ -62,6 +62,19 @@ describe("real Pi request compatibility", () => {
 
         await session.prompt("A".repeat(64_000));
         expect(session.getContextUsage()?.percent).not.toBeNull();
+        const answer = session.messages.at(-1)!;
+        if (answer.role !== "assistant") throw Error("No assistant message");
+        manager.appendMessage({
+          ...answer,
+          usage: { ...answer.usage, input: 522000, totalTokens: 522020 },
+        });
+        expect(session.getContextUsage()?.percent).toBeGreaterThan(100);
+        await fire("agent_end");
+        expect(setStatus).toHaveBeenLastCalledWith(
+          "cursor-sdk-context",
+          expect.stringMatching(/^Pi history ≈\d+\.\d%$/),
+        );
+        expect(session.getContextUsage()?.tokens).toBe(522020);
         const kept = manager.appendMessage({
           role: "user",
           content: "B".repeat(2560),

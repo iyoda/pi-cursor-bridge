@@ -310,7 +310,9 @@ it.each([
         expect(sends).toHaveLength(2);
         expect(session.messages.at(-1)).toMatchObject({
           stopReason: "error",
-          errorMessage: expect.stringContaining("automatic replay"),
+          errorMessage: expect.stringContaining(
+            `${mode === "failedSend" ? "steer" : "rollover"} / dispatch / transport`,
+          ),
           usage: { totalTokens: 104 },
         });
         return;

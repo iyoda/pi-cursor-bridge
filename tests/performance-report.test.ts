@@ -22,6 +22,9 @@ it("weights SDK cache reads by input, omits missing samples and ignores unrelate
         firstTextMs,
         performance: {
           observedModelCalls: source === "sdk-run" ? 3 : 1,
+          callbackWaits: 1,
+          peakModelCallInput:
+            source === "estimate" ? "private-unknown-field" : inputTokens,
           toolCalls: 1,
           batches: 1,
         },
@@ -37,6 +40,8 @@ it("weights SDK cache reads by input, omits missing samples and ignores unrelate
   expect(JSON.parse(result)).toMatchObject({
     recoveries: { steer: 1, "tool-change": 0, compaction: 0, rollover: 1 },
     attempts: 3,
+    callbackWaits: 3,
+    peakModelCallInput: 80,
     observedModelCalls: 5,
     toolCalls: 3,
     batches: 3,
