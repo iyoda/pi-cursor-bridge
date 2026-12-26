@@ -1,3 +1,5 @@
+import { BatchState } from "./batch-state.js";
+import { exceedsCapacity, rolloverDue } from "./run-capacity.js";
 import { DEFAULT_CONFIG } from "./config.js";
 import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
@@ -24,21 +26,25 @@ export function createToolCapture(
   refresh: () => void,
 ) {
   const { trace } = observer;
-  const { preambleQuietMs, maxBatch, maxCalls } =
-    request.captureLimits ?? DEFAULT_CONFIG;
+  const limits = request.captureLimits ?? DEFAULT_CONFIG;
+  const { preambleQuietMs } = limits;
   let accepting = true;
+  let pendingLimit: ReturnType<typeof setImmediate> | undefined;
   let sawOutput = false;
   let hookFailed = false;
   let wakeBatch: (() => void) | undefined;
   const calls: CapturedCall[] = [];
   const capturedIds = new Map<string, CapturedCall>();
+  let evidence = new BatchState();
+  const batchStatus = () => evidence.status(calls.length);
+  const limitFor = (width: number) =>
+    exceedsCapacity(limits, capturedIds.size - calls.length, width);
   let conflictingCall = false;
   let parked = false;
   const resolvers: ((value: SDKCustomToolResult) => void)[] = [];
   const releases: (() => void)[] = [];
   const deltaWaiters: (() => void)[] = [];
   const toolWaiters: (() => void)[] = [];
-  const startedIds = new Set<string>();
   const modelCalls = new Map<string, Omit<TokenUsage, "totalTokens">>();
   let preamble = "";
   let pendingDeltas = 0;
@@ -77,13 +83,13 @@ export function createToolCapture(
     armQuiet = arm;
     arm();
     try {
-      while (preambleOpen && !quiet) {
+      while (accepting && preambleOpen && !quiet) {
         await new Promise<void>((resolve) => {
           if (!preambleOpen || quiet) resolve();
           else toolWaiters.push(resolve);
         });
       }
-      while (pendingDeltas > 0 && !quiet) {
+      while (accepting && pendingDeltas > 0 && !quiet) {
         await new Promise<void>((resolve) => {
           deltaWaiters.push(resolve);
           if (pendingDeltas === 0 || quiet) resolve();
@@ -140,13 +146,15 @@ export function createToolCapture(
           setImmediate(resolve);
         });
         idleTurns = calls.length === seen ? idleTurns + 1 : 0;
+        // A wide, staggered batch may exhaust the turn budget without
+        // ever going quiet. Give it the same bounded wait, not another drain.
         if (
-          idleTurns === QUEUED_CAPTURE_TURNS &&
-          request.park?.multi &&
+          (idleTurns === QUEUED_CAPTURE_TURNS ||
+            turn + 1 === QUEUED_CAPTURE_LIMIT) &&
+          (request.park?.multi || evidence.hasListing) &&
           accepting &&
           !signal.aborted &&
-          startedIds.size > calls.length &&
-          startedIds.size <= maxBatch
+          batchStatus() === "missing"
         ) {
           // One shared deadline per batch, including any later announcements.
           if (until === undefined) {
@@ -181,7 +189,7 @@ export function createToolCapture(
       return preamble;
     },
     get sawTool() {
-      return !!startedIds.size;
+      return evidence.announced > 0;
     },
 
     get sawOutput() {
@@ -191,24 +199,33 @@ export function createToolCapture(
       return hookFailed;
     },
     get missingCallbacks() {
-      return startedIds.size > calls.length;
+      return batchStatus() === "missing";
+    },
+    get unresolvedBatch() {
+      const status = batchStatus();
+      // Replay historically tolerates unrelated start markers; an explicit
+      // listing or a conflicting step is binding in every handoff mode.
+      return (
+        status === "conflict" ||
+        (status === "missing" && (!!request.park || evidence.hasListing))
+      );
     },
     get canPark() {
       return (
         resolvers.length === calls.length &&
         pendingDeltas === 0 &&
         calls.length > 0 &&
-        startedIds.size <= calls.length
+        batchStatus() === "ready"
       );
     },
     pause() {
       parked = true;
-      // Decide before releasing this batch: after resume the SDK may issue
-      // another full batch synchronously, too late to split it safely.
+      // The soft threshold never splits a batch. Only after Pi returns the
+      // complete results may the owner replace this Run instead of resuming.
       return request.park!.pause(
         calls,
         preamble,
-        maxCalls - capturedIds.size < maxBatch,
+        rolloverDue(limits, capturedIds.size),
       );
     },
     resume(values: SDKCustomToolResult[]) {
@@ -218,7 +235,7 @@ export function createToolCapture(
       releases.length = 0;
       calls.length = 0;
       handoff = nextBatch();
-      startedIds.clear();
+      evidence = new BatchState();
       preamble = "";
       parked = false;
       preambleOpen = true;
@@ -227,7 +244,10 @@ export function createToolCapture(
     },
     close() {
       accepting = false;
+      clearImmediate(pendingLimit);
       wakeBatch?.();
+      for (const waiter of toolWaiters.splice(0)) waiter();
+      for (const waiter of deltaWaiters.splice(0)) waiter();
     },
     release() {
       for (const release of releases.splice(0)) release();
@@ -248,12 +268,9 @@ export function createToolCapture(
               const toolCallId = context.toolCallId;
               const duplicate =
                 toolCallId !== undefined && capturedIds.has(toolCallId);
-              const limit =
-                calls.length >= maxBatch
-                  ? "MAX_BATCH"
-                  : capturedIds.size >= maxCalls
-                    ? "MAX_CALLS"
-                    : undefined;
+              const limit = limitFor(
+                Math.max(evidence.announced, calls.length + 1),
+              );
               if (
                 request.park &&
                 (parked ||
@@ -283,12 +300,12 @@ export function createToolCapture(
               } else {
                 capturedIds.set(call.id, call);
                 calls.push(call);
-                if (calls.length >= startedIds.size) wakeBatch?.();
+                if (batchStatus() !== "missing") wakeBatch?.();
                 if (calls.length === 1) trace({ phase: "tool-captured" });
               }
               // A marker for this call can arrive before execute(). Another
               // call's marker must not close the preamble.
-              if (toolCallId !== undefined && startedIds.has(toolCallId))
+              if (toolCallId !== undefined && evidence.hasMarker(toolCallId))
                 closePreamble();
               if (!drainScheduled) {
                 drainScheduled = true;
@@ -322,15 +339,28 @@ export function createToolCapture(
         modelCalls.set(update.modelCallId, update.usage);
       }
       const include = preambleOpen;
-      if (accepting && update.type === "tool-call-started") {
-        if (parked) request.park?.invalidate();
-        startedIds.add(update.callId);
-        // The first marker after capture closes the preamble. Its callId
-        // can differ from toolCallId; a marker that arrived earlier is
-        // matched in execute() instead.
-        if (drainScheduled && preambleOpen) closePreamble();
-      } else if (drainScheduled && preambleOpen) {
-        armQuiet();
+      if (accepting && !signal.aborted) {
+        evidence.observe(update, calls.length);
+        const marker = update.type === "tool-call-started";
+        const listing = update.type === "tool-requests-listed";
+        const limit =
+          request.park?.multi && (marker || listing)
+            ? limitFor(evidence.announced)
+            : undefined;
+        const state = batchStatus();
+        if (limit && listing && !calls.length) {
+          // The SDK can flush usage just after a listing. Allow this burst,
+          // but reject at the first marker/execute or next turn, whichever
+          // comes first. No callback is required to enforce the hard cap.
+          pendingLimit ??= setImmediate(() => request.park?.invalidate(limit));
+        } else if (limit || (parked && (marker || state !== "ready"))) {
+          request.park?.invalidate(limit);
+        }
+        if (state === "conflict") wakeBatch?.();
+        if (drainScheduled && preambleOpen) {
+          if (marker) closePreamble();
+          else armQuiet();
+        }
       }
       const delivery = (async () => {
         try {

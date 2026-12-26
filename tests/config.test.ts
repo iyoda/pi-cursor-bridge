@@ -18,8 +18,9 @@ it("uses a frozen snapshot of only supported settings", () => {
     trace: false,
     textAgentIdleMs: 300000,
     toolResultLimit: 16384,
-    maxBatch: 8,
-    maxCalls: 32,
+    maxBatch: null,
+    rolloverAt: 32,
+    maxCalls: 64,
     maxRollovers: 3,
     preambleQuietMs: 1000,
     cleanupTimeoutMs: 5000,
@@ -61,7 +62,8 @@ it.each([
   ["TOOL_RESULT_LIMIT", "toolResultLimit", 1024, 262144],
   ["MAX_CALLS", "maxCalls", 1, 64],
   ["MAX_ROLLOVERS", "maxRollovers", 0, 16],
-  ["MAX_BATCH", "maxBatch", 1, 16],
+  ["MAX_BATCH", "maxBatch", 1, 64],
+  ["ROLLOVER_AT", "rolloverAt", 1, 64],
   ["PREAMBLE_QUIET_MS", "preambleQuietMs", 100, 5000],
   ["CLEANUP_TIMEOUT_MS", "cleanupTimeoutMs", 1000, 30000],
 ] as const)("validates decimal %s independently", (name, field, min, max) => {
@@ -80,10 +82,58 @@ it.each([
     "20ms",
     "999999999999999999999",
   ])
-    expect(read(value)).toBe(DEFAULT_CONFIG[field]);
+    expect(read(value)).toBe(
+      field === "maxBatch"
+        ? 8
+        : field === "maxCalls"
+          ? 32
+          : DEFAULT_CONFIG[field],
+    );
 });
-it("caps the batch to the run budget", () => {
+it("clamps explicit batch and rollover settings to the hard Run limit", () => {
   expect(
-    readConfig({ PI_CURSOR_SDK_MAX_BATCH: "16", PI_CURSOR_SDK_MAX_CALLS: "3" }),
-  ).toMatchObject({ maxBatch: 3, maxCalls: 3 });
+    readConfig({
+      PI_CURSOR_SDK_MAX_BATCH: "16",
+      PI_CURSOR_SDK_MAX_CALLS: "3",
+      PI_CURSOR_SDK_ROLLOVER_AT: "48",
+    }),
+  ).toMatchObject({ maxBatch: 3, maxCalls: 3, rolloverAt: 3 });
+});
+
+it("derives headroom without imposing a batch cap", () => {
+  expect(readConfig({ PI_CURSOR_SDK_MAX_CALLS: "4" })).toMatchObject({
+    maxBatch: null,
+    rolloverAt: 2,
+    maxCalls: 4,
+  });
+  expect(readConfig({ PI_CURSOR_SDK_MAX_BATCH: "8" })).toMatchObject({
+    maxBatch: 8,
+    rolloverAt: 32,
+    maxCalls: 64,
+  });
+});
+
+it.each([
+  [64, 32],
+  [32, 16],
+  [16, 8],
+  [8, 4],
+  [3, 2],
+  [1, 1],
+])("reserves half of a %i-call Run unless overridden", (hard, soft) => {
+  expect(readConfig({ PI_CURSOR_SDK_MAX_CALLS: String(hard) })).toMatchObject({
+    maxCalls: hard,
+    rolloverAt: soft,
+    maxBatch: null,
+  });
+});
+it("retains the previous full-batch reserve for paired limits, unless overridden", () => {
+  const caps = { PI_CURSOR_SDK_MAX_BATCH: "8", PI_CURSOR_SDK_MAX_CALLS: "32" };
+  expect(readConfig(caps).rolloverAt).toBe(25);
+  expect(
+    readConfig({ ...caps, PI_CURSOR_SDK_ROLLOVER_AT: "bad" }).rolloverAt,
+  ).toBe(25);
+  expect(
+    readConfig({ ...caps, PI_CURSOR_SDK_ROLLOVER_AT: "30" }).rolloverAt,
+  ).toBe(30);
 });

@@ -3,7 +3,9 @@ import {
   RecoveryFailure,
   type RecoveryDiagnostic,
 } from "./recovery-failure.js";
-import { DEFAULT_CONFIG, type BridgeConfig } from "./config.js";
+import { DEFAULT_CONFIG } from "./config.js";
+import type { RunCapacity } from "./run-capacity.js";
+import { IncompleteBatchError } from "./batch-state.js";
 import { createToolCapture } from "./tool-capture.js";
 import {
   bounded,
@@ -59,16 +61,13 @@ export interface CompletionRequest {
   signal?: AbortSignal;
   timeoutMs?: number;
   cleanupTimeoutMs?: number;
-  captureLimits?: Pick<
-    BridgeConfig,
-    "maxBatch" | "maxCalls" | "preambleQuietMs"
-  >;
+  captureLimits?: RunCapacity & { preambleQuietMs: number };
   onDelta?: (
     event: Parameters<NonNullable<DeltaHandler>>[0],
     sdkSignal?: AbortSignal,
   ) => void | Promise<void>;
-  /** Already observed on the retiring attempt. Never add to the new SDK metrics. */
-  onRetiredUsage?: (usage: TokenUsage) => void;
+  /** Observed on a failed or retired Run, once per owning Pi reply. */
+  onRunUsage?: (usage: TokenUsage) => void;
   textReuse?: { take(): AgentOwner | undefined; hold(owner: AgentOwner): void };
 }
 export type BridgeRun = Pick<
@@ -288,6 +287,7 @@ export async function runCompletion(
         !capture.canPark
       ) {
         ambiguous = true;
+        if (capture.unresolvedBatch) throw new IncompleteBatchError();
         throw new Error("Cannot park an ambiguous Cursor run.");
       }
       signal.throwIfAborted();
@@ -342,6 +342,13 @@ export async function runCompletion(
         );
       }
       completed = { calls: [], text: result.result, usage: result.usage };
+    }
+    // A terminal response without callbacks (or the cancel-and-replay path)
+    // must not bypass an outstanding or contradictory SDK declaration.
+    if (capture.unresolvedBatch && completed?.stopReason !== "length") {
+      ambiguous = true;
+      completed = undefined;
+      throw new IncompleteBatchError();
     }
   } catch (error) {
     failure = error ?? new Error("Cursor request failed.");
@@ -405,14 +412,16 @@ export async function runCompletion(
     }
   }
   if (failure !== undefined) {
-    // Only confirmed, cleaned up parked Runs may transfer observed usage.
+    // Observed usage is not proof of cancellation. A failed Pi reply can
+    // receive it even when there is no replacement, but cannot authorize one.
     const retired =
       request.park &&
       request.signal?.aborted &&
       failure === request.signal.reason &&
       !cleanupFailure &&
       run?.status === "cancelled";
-    const observed = retired ? sumModelCallUsage(modelCalls) : undefined;
+    const observed = request.park ? sumModelCallUsage(modelCalls) : undefined;
+    if (observed) request.park!.recordUsage(observed);
     recordFailure(observed);
     if (request.recovery && diagnostic) {
       // The replacement send may already have reached Cursor. Do not let Pi
@@ -446,7 +455,7 @@ export async function runCompletion(
     }
     // A timeout or SDK failure can race the compaction hook during cleanup.
     // Only acknowledge the cancellation that actually interrupted this wait.
-    if (retired) request.park!.confirmCancellation(observed);
+    if (retired) request.park!.confirmCancellation();
     throw cause;
   }
   if (completed) {
@@ -494,7 +503,11 @@ export async function runCompletion(
       signal.reason instanceof Error &&
       signal.reason.message === COMPLETION_TIMEOUT_ERROR;
     observer.recordUsage(
-      timedOut ? "timeout" : signal.aborted ? "aborted" : "error",
+      timedOut
+        ? "timeout"
+        : signal.aborted && !request.park?.limitExceeded
+          ? "aborted"
+          : "error",
       observed ? "sdk-model-calls" : "unreported",
       capture.callCount,
       modelCalls.size,

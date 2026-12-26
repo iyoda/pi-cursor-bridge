@@ -559,7 +559,7 @@ export function createCursorSdkProvider(
           tools,
           signal,
           timeoutMs,
-          onRetiredUsage: addUsage,
+          onRunUsage: addUsage,
           onDelta: async ({ update }, sdkSignal) => {
             if (!acceptingDeltas) return;
             signal.throwIfAborted();

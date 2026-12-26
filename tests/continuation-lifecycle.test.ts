@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { Agent, type SDKAgent } from "@cursor/sdk";
 import type { ProviderConfig } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
@@ -17,6 +18,8 @@ afterEach(() => {
 it.each([
   "plain",
   "defaultCapacity",
+  "overflowCapacity",
+  "staggeredCapacity",
   "rollover",
   "rolloverUnconfirmed",
   "rolloverFailedSend",
@@ -38,6 +41,8 @@ it.each([
 ] as const)("runs the registered extension through Pi: %s", async (mode) => {
   vi.stubEnv("PI_CURSOR_SDK_PARK_TOOL", "multi");
   vi.stubEnv("PI_CURSOR_SDK_REUSE_TEXT_AGENT", "1");
+  for (const name of ["MAX_CALLS", "MAX_BATCH", "MAX_ROLLOVERS", "ROLLOVER_AT"])
+    vi.stubEnv(`PI_CURSOR_SDK_${name}`, undefined);
   if (mode.startsWith("rollover")) vi.stubEnv("PI_CURSOR_SDK_MAX_CALLS", "1");
   const textOnly = [
     "textShutdown",
@@ -47,6 +52,7 @@ it.each([
     "switchHook",
   ].includes(mode);
   const executed: number[] = [];
+  const delivered: number[] = [];
   const paths: string[] = [];
   const events: string[] = [];
   const sends: string[] = [];
@@ -81,9 +87,17 @@ it.each([
               status = "cancelled";
           },
           async wait() {
-            if (mode === "defaultCapacity") {
-              let next = first ? 0 : 29;
-              for (const width of first ? [2, 4, 6, 4, 8, 5] : [4]) {
+            if (
+              mode === "defaultCapacity" ||
+              mode === "overflowCapacity" ||
+              mode === "staggeredCapacity"
+            ) {
+              let next = first ? 0 : 36;
+              let widths = first ? [2, 6, 6, 12, 10] : [15];
+              if (mode === "overflowCapacity") widths = [2, 6, 6, 51];
+              if (mode === "staggeredCapacity") widths = first ? [64] : [];
+              let dispatch = Promise.resolve();
+              for (const width of widths) {
                 await Promise.all(
                   Array.from({ length: width }, async () => {
                     const index = next++;
@@ -96,10 +110,20 @@ it.each([
                         toolCall: { type: "shell", args: { command: "true" } },
                       },
                     });
+                    // All markers are known, but callbacks span more than the
+                    // normal 64-turn drain without eight quiet turns in a row.
+                    if (mode === "staggeredCapacity") {
+                      dispatch = dispatch.then(async () => {
+                        await nextTurn();
+                        await nextTurn();
+                      });
+                      await dispatch;
+                    }
                     await tools!.pi_tool_0!.execute(
                       { index },
                       { toolCallId: callId },
                     );
+                    delivered.push(index);
                     events.push("returned");
                   }),
                 );
@@ -278,15 +302,42 @@ it.each([
         );
         return;
       }
+      if (mode === "staggeredCapacity") {
+        expect(session.messages.at(-1)).toMatchObject({ stopReason: "stop" });
+        expect(executed.sort((a, b) => a - b)).toEqual(
+          Array.from({ length: 64 }, (_, i) => i),
+        );
+        expect(events).not.toContain("returned");
+        expect(sends).toHaveLength(2);
+        expect(paths.some((path) => existsSync(path))).toBe(false);
+        return;
+      }
+      if (mode === "overflowCapacity") {
+        expect(session.messages.at(-1)).toMatchObject({
+          stopReason: "error",
+          errorMessage: expect.stringContaining("PI_CURSOR_SDK_MAX_CALLS"),
+        });
+        expect(executed.sort((a, b) => a - b)).toEqual(
+          Array.from({ length: 14 }, (_, n) => n),
+        );
+        expect(sends).toHaveLength(1);
+        expect(events.filter((e) => e === "returned")).toHaveLength(14);
+        expect(events.slice(-2)).toEqual(["cancel", "dispose"]);
+        expect(paths.some((path) => existsSync(path))).toBe(false);
+        return;
+      }
       if (mode === "defaultCapacity") {
         expect(session.messages.at(-1)).toMatchObject({ stopReason: "stop" });
         expect(executed.sort((a, b) => a - b)).toEqual(
-          Array.from({ length: 33 }, (_, n) => n),
+          Array.from({ length: 51 }, (_, n) => n),
         );
         expect(sends).toHaveLength(2);
-        for (let i = 0; i < 29; i++)
+        for (let i = 0; i < 36; i++)
           expect(sends[1]!.split(`seen-${i}.`)).toHaveLength(2);
-        expect(events.filter((e) => e === "returned")).toHaveLength(28);
+        // The batch crossing 32 is present in replay, never delivered to stale callbacks.
+        expect(delivered.sort((a, b) => a - b)).toEqual(
+          executed.filter((n) => n < 26 || n >= 36),
+        );
         expect(
           events.filter((e) => !["execute", "returned"].includes(e)),
         ).toEqual(["send", "cancel", "dispose", "send", "dispose"]);
@@ -326,6 +377,7 @@ it.each([
         if (mode === "unconfirmed" || mode === "rolloverUnconfirmed")
           expect(session.messages.at(-1)).toMatchObject({
             stopReason: "error",
+            usage: { totalTokens: 104 },
           });
         return;
       } else {
