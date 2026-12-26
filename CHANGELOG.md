@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## [0.2.7]
+
+- Avoid premature auto-compaction from cumulative Cursor usage. On Pi hosts with `appendUsage`, keep the verified last model call on a successful reply and count earlier usage separately in session totals. Successful replacements no longer use retired Runs as context. `PI_CURSOR_SDK_SPLIT_USAGE=0` restores the old behavior.
+- In `multi`, allow up to six seconds total for outstanding MCP callbacks after concrete starts or for the rest of a wider same-step listing after a verified MCP prefix. Wake on completion and require one-to-one pairing after the extension. Set `PI_CURSOR_SDK_MCP_WAIT_MS=250` for the previous timing. No extra delay for ordinary complete batches.
+- Preserve the bounded batch reason, counts and notification order when a replacement Run stops at tool handoff. Distinguish a missing callback from a missing start or an unanswered listing at Run termination. No change to execution or replay policy.
+- Require one-to-one MCP pairing even in the same step. A missing start stays incomplete regardless of callback timing. Equal counts no longer admit swapped MCP arguments or a callback without an ID. Listing remains a consistency check, not a source of calls.
+
 ## [0.2.6]
 
 - Distinguish a lost SDK Run during Pi tool execution from a mismatching continuation. Preserve observed usage for one matching failed reply during or after cleanup, without resending the request or releasing stale callbacks.

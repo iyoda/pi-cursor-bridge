@@ -16,6 +16,7 @@ it("uses a frozen snapshot of only supported settings", () => {
     runLimits: false,
     payloadMetrics: false,
     trace: false,
+    splitUsage: true,
     textAgentIdleMs: 300000,
     toolResultLimit: 16384,
     maxBatch: null,
@@ -23,6 +24,7 @@ it("uses a frozen snapshot of only supported settings", () => {
     maxCalls: 64,
     maxRollovers: 3,
     preambleQuietMs: 1000,
+    mcpWaitMs: 6000,
     cleanupTimeoutMs: 5000,
   });
 });
@@ -37,6 +39,7 @@ it("honors individual opt-outs and explicit diagnostic flags", () => {
       PI_CURSOR_SDK_STABLE_PROMPT_PREFIX: "1",
       PI_CURSOR_SDK_RUN_LIMITS: "1",
       PI_CURSOR_SDK_TRACE: "1",
+      PI_CURSOR_SDK_SPLIT_USAGE: "0",
       PI_CURSOR_SDK_PAYLOAD_METRICS: "1",
     }),
   ).toMatchObject({
@@ -47,6 +50,7 @@ it("honors individual opt-outs and explicit diagnostic flags", () => {
     stablePrefix: true,
     runLimits: true,
     trace: true,
+    splitUsage: false,
     payloadMetrics: true,
   });
   expect(
@@ -64,6 +68,7 @@ it.each([
   ["MAX_ROLLOVERS", "maxRollovers", 0, 16],
   ["MAX_BATCH", "maxBatch", 1, 64],
   ["ROLLOVER_AT", "rolloverAt", 1, 64],
+  ["MCP_WAIT_MS", "mcpWaitMs", 250, 10000],
   ["PREAMBLE_QUIET_MS", "preambleQuietMs", 100, 5000],
   ["CLEANUP_TIMEOUT_MS", "cleanupTimeoutMs", 1000, 30000],
 ] as const)("validates decimal %s independently", (name, field, min, max) => {

@@ -19,11 +19,13 @@ it("counts distinct starts, never adds them to a step listing", () => {
   const b = new BatchState();
   b.observe(marker("a"), 0);
   b.observe(marker("a"), 1);
+  b.capture("a", "pi_tool_0", { id: "a" });
   expect(b.status(1)).toBe("ready");
   b.observe(listing(2), 1);
   b.observe(listing(2), 1);
   expect(b.status(1)).toBe("missing");
   b.observe(marker("b"), 1);
+  b.capture("b", "pi_tool_0", { id: "b" });
   expect(b.status(2)).toBe("ready");
   b.observe(marker("c"), 2);
   expect(b.status(3)).toBe("conflict");
@@ -85,6 +87,7 @@ it("preserves earlier markers and callbacks over one SDK step close, not two", (
   expect(b.error(2)?.message).toContain("missing-marker");
   b.observe(marker("b"), 1);
   expect(b.status(1)).toBe("missing");
+  b.capture("b", "pi_tool_0", { id: "b" });
   expect(b.status(2)).toBe("ready");
   b.observe({ type: "step-completed", stepId: 1, stepDurationMs: 1 }, 2);
   b.observe({ type: "step-started", stepId: 2 }, 2);
@@ -356,4 +359,166 @@ it("uses the verified dispatch for completeness and the larger count for capacit
         throw Error(`unmatched ${plan} to ${width}`);
     }
   }
+});
+
+it.each([
+  "listing-only",
+  "non-mcp",
+  "foreign",
+  "mixed-model",
+  "conflict",
+  "complete",
+])("does not extend callback waiting on %s", (mode) => {
+  const b = new BatchState();
+  b.observe(mcpStart(0), 0);
+  b.capture("id-0", "pi_tool_0", { n: 0 });
+  if (mode === "listing-only") b.observe(listing(2), 1);
+  else if (mode !== "complete") {
+    const start = mcpStart(1, mode === "mixed-model" ? "other" : "tools");
+    if (mode === "foreign") start.toolCall.args.providerIdentifier = "foreign";
+    b.observe(mode === "non-mcp" ? marker("other") : start, 1);
+    if (mode === "conflict") b.observe(listing(1), 1);
+  }
+  expect(b.extendMcpWait(1)).toBe(false);
+});
+
+it("requires one callback per MCP start even if an additional callback lacks an ID", () => {
+  const b = new BatchState();
+  for (const n of [0, 1]) b.observe(mcpStart(n), 0);
+  b.capture("id-0", "pi_tool_0", { n: 0 });
+  expect(b.extendMcpWait(1)).toBe(true);
+  b.capture("id-1", "pi_tool_0", { n: 1 });
+  expect(b.status(2)).toBe("ready");
+  b.capture(undefined, "pi_tool_0", { n: 2 });
+  expect(b.status(3)).toBe("conflict");
+});
+
+it.each([
+  "paired",
+  "separate-ids",
+  "no-step",
+  "wrong-args",
+  "foreign",
+  "no-id",
+  "list-first",
+  "call-first",
+  "over-limit",
+])(
+  "extends a wider same-step declaration only for a verified MCP prefix: %s",
+  (mode) => {
+    const b = new BatchState();
+    if (mode !== "no-step") b.observe({ type: "step-started", stepId: 0 }, 0);
+    if (mode === "list-first") b.observe(listing(2), 0);
+    const start = mcpStart(0);
+    if (mode === "foreign") start.toolCall.args.providerIdentifier = "other";
+    b.observe(start, 0);
+    if (mode !== "call-first")
+      b.observe(listing(mode === "over-limit" ? 65 : 2), 0);
+    b.capture(
+      mode === "no-id" ? undefined : mode === "separate-ids" ? "cb-0" : "id-0",
+      "pi_tool_0",
+      { n: mode === "wrong-args" ? 1 : 0 },
+    );
+    if (mode === "call-first") b.observe(listing(2), 1);
+    const eligible = mode === "paired" || mode === "separate-ids";
+    expect(b.extendMcpWait(1)).toBe(eligible);
+    expect(b.status(1)).toBe("missing");
+    if (eligible) {
+      b.observe(mcpStart(1), 1);
+      b.capture("id-1", "pi_tool_0", { n: 1 });
+      expect(b.status(2)).toBe("ready");
+    }
+  },
+);
+
+it.each([
+  ["matched", true],
+  ["swapped-args", false],
+  ["missing-id", false],
+  ["shell-ids", true],
+] as const)(
+  "pairs a same-step batch when starts and callbacks are both present: %s",
+  (mode, ready) => {
+    const b = new BatchState();
+    b.observe({ type: "step-started", stepId: 0 }, 0);
+    b.observe(listing(2), 0);
+    for (const n of [0, 1]) {
+      if (mode === "shell-ids") b.observe(marker(`id-${n}`), 0);
+      else b.observe(mcpStart(n), 0);
+    }
+    b.capture(mode === "missing-id" ? undefined : "id-0", "pi_tool_0", {
+      n: mode === "swapped-args" ? 1 : 0,
+    });
+    b.capture("id-1", "pi_tool_0", { n: mode === "swapped-args" ? 0 : 1 });
+    expect(b.status(2)).toBe(ready ? "ready" : "conflict");
+    if (!ready) {
+      const message = b.error(2)?.message;
+      expect(message).toContain(
+        "unverified-tools; listed=2, started=2, captured=2",
+      );
+      expect(message).toContain("paired=no");
+    }
+  },
+);
+
+it("pairs a listing-less same-step MCP batch and still rejects swapped arguments", () => {
+  for (const swapped of [false, true]) {
+    const b = new BatchState();
+    for (const n of [0, 1]) b.observe(mcpStart(n), 0);
+    b.capture("id-0", "pi_tool_0", { n: swapped ? 1 : 0 });
+    b.capture("id-1", "pi_tool_0", { n: swapped ? 0 : 1 });
+    expect(b.status(2)).toBe(swapped ? "conflict" : "ready");
+  }
+});
+
+it("never borrows a later step to complete an extended listed prefix", () => {
+  const b = new BatchState();
+  b.observe({ type: "step-started", stepId: 0 }, 0);
+  b.observe(mcpStart(0), 0);
+  b.observe(listing(2), 0);
+  b.capture("id-0", "pi_tool_0", { n: 0 });
+  expect(b.extendMcpWait(1)).toBe(true);
+  b.observe(
+    {
+      type: "model-call-completed",
+      modelCallId: "tools",
+      usage: {
+        inputTokens: 1,
+        outputTokens: 1,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+      },
+    },
+    1,
+  );
+  b.observe({ type: "step-completed", stepId: 0, stepDurationMs: 1 }, 1);
+  b.observe({ type: "step-started", stepId: 1 }, 1);
+  b.observe(mcpStart(1), 1);
+  b.capture("id-1", "pi_tool_0", { n: 1 });
+  expect(b.error(2)?.message).toContain("step-boundary");
+});
+
+it.each([true, false])(
+  "requires the missing MCP marker before handoff (listed=%s)",
+  (listed) => {
+    const b = new BatchState();
+    b.observe({ type: "step-started", stepId: 0 }, 0);
+    b.observe(mcpStart(0), 0);
+    if (listed) b.observe(listing(2), 0);
+    b.capture("id-0", "pi_tool_0", { n: 0 });
+    b.capture("id-1", "pi_tool_0", { n: 1 });
+    expect(b.status(2)).toBe("missing");
+    expect(b.error(2, true)?.message).toContain("missing-marker");
+    b.observe(mcpStart(1), 2);
+    expect(b.status(2)).toBe("ready");
+  },
+);
+
+it("does not ignore unlisted MCP deficits in replay, but accepts callbacks with no marker stream", () => {
+  const b = new BatchState();
+  b.capture("id-0", "pi_tool_0", { n: 0 });
+  expect(b.status(1)).toBe("ready");
+  b.observe(mcpStart(0), 1);
+  b.observe(mcpStart(1), 1);
+  expect(b.error(1, true)?.message).toContain("missing-callbacks");
 });

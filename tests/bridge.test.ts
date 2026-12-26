@@ -678,7 +678,10 @@ describe("official SDK completion", () => {
       const h = harness();
       h.send.mockImplementation(async (_message, opts) => {
         void Promise.resolve(
-          h.options.local!.customTools!.pi_tool_0!.execute({}, {}),
+          h.options.local!.customTools!.pi_tool_0!.execute(
+            {},
+            { toolCallId: "sdk-call" },
+          ),
         ).catch(() => {});
         await opts?.onDelta?.({ update: toolCallStarted() });
         return h.run;
@@ -768,7 +771,10 @@ describe("official SDK completion", () => {
       const noteTrace = vi.fn();
       h.send.mockImplementation(async (_message, opts) => {
         void Promise.resolve(
-          h.options.local!.customTools!.pi_tool_0!.execute({}, {}),
+          h.options.local!.customTools!.pi_tool_0!.execute(
+            {},
+            { toolCallId: "sdk-call" },
+          ),
         ).catch(() => {});
         await opts?.onDelta?.({ update: toolCallStarted() });
         return h.run;
@@ -899,7 +905,6 @@ describe("official SDK completion", () => {
         for (const context of [{}, { toolCallId: "sdk-call" }, {}]) {
           void Promise.resolve(tool.execute({}, context)).catch(() => {});
         }
-        await opts?.onDelta?.({ update: toolCallStarted() });
         return h.run;
       });
       vi.mocked(h.run.wait).mockImplementation(() => new Promise(() => {}));
@@ -963,6 +968,7 @@ describe("official SDK completion", () => {
         );
       }
       await opts?.onDelta?.({ update: toolCallStarted("first") });
+      await opts?.onDelta?.({ update: toolCallStarted("second") });
       return h.run;
     });
     vi.mocked(h.run.wait).mockImplementation(() => new Promise(() => {}));
@@ -1659,7 +1665,10 @@ describe("replacement failures", () => {
         id: "r",
         status: "error",
         result: "",
-        error: { message, code },
+        error: Object.assign(
+          { message, code },
+          { detail: "PRIVATE 503", batch: "PRIVATE ECONNRESET" },
+        ),
       });
       const error = await runCompletion(
         {

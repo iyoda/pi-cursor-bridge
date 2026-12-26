@@ -103,6 +103,8 @@ export class BatchState {
   private listed?: number;
   private step?: number;
   private conflict?: BatchIssue;
+  private extended = false;
+  private listedAfterStarts = false;
   // One ID per channel, not necessarily the same ID across channels.
   // null indicates a genuine conflict within a channel.
   private completionId?: string | null;
@@ -127,6 +129,18 @@ export class BatchState {
 
   private list(width: number, captured: number) {
     this.trail.note("list", width);
+    // step / mcp... / list:N / call... can precede later starts. A bare
+    // listing, a relisting or one after a callback is not this sequence.
+    if (
+      this.listed === undefined &&
+      this.step !== undefined &&
+      this.phase === "open" &&
+      captured === 0 &&
+      this.started.size > 0 &&
+      this.started.size < width &&
+      width <= 64
+    )
+      this.listedAfterStarts = true;
     // The adjacent step can declare more OR fewer tools than generation.
     // Its own MCP starts determine the expected width; the previous step
     // must have no calls to discard. issue() still verifies every callback.
@@ -160,6 +174,44 @@ export class BatchState {
       this.trail.change(width);
       this.conflict ??= "listing-conflict";
     } else this.listed = width;
+  }
+  // A listing alone is not evidence of a delayed custom execute. The local
+  // SDK may hold MCP execution for a checkpoint after emitting its start.
+  private isCustomMcpGroup() {
+    return (
+      this.markerId !== null &&
+      this.started.size <= 64 &&
+      [...this.started.values()].every(
+        (tool) =>
+          tool?.type === "mcp" &&
+          tool.args != null &&
+          (tool.args.providerIdentifier === undefined ||
+            tool.args.providerIdentifier === "custom-user-tools"),
+      )
+    );
+  }
+  hasPendingMcp(captured: number) {
+    if (!captured || !this.isCustomMcpGroup()) return false;
+    if (this.started.size > captured) return true;
+    if (!this.listedAfterStarts || this.started.size >= (this.listed ?? 0))
+      return false;
+    // The outstanding half can change during one wait: e.g. 3 listed,
+    // 2 starts / 1 callback -> 2 / 2 -> 2 / 3 -> 3 / 3. Never restart it.
+    if (this.extended) return true;
+    return (
+      this.phase === "open" &&
+      this.started.size === captured &&
+      matchTools(this.started, this.callbacks)
+    );
+  }
+  extendMcpWait(captured: number) {
+    if (this.status(captured) !== "missing" || !this.hasPendingMcp(captured))
+      return false;
+    this.extended = true;
+    return true;
+  }
+  get extendedMcpWait() {
+    return this.extended;
   }
   hasMarker(id: string) {
     return this.started.has(id);
@@ -204,6 +256,7 @@ export class BatchState {
           // Preserve the entire batch across ONE adjacent boundary, but
           // don't release it without a matching marker on the other side.
           if (
+            (this.extended && this.listedAfterStarts) ||
             this.phase !== "closed" ||
             this.step === undefined ||
             update.stepId !== this.step + 1
@@ -259,6 +312,18 @@ export class BatchState {
     if (this.phase === "awaiting-marker") return "missing-marker";
     if (Math.max(this.listed ?? 0, this.started.size) > captured)
       return "missing-callbacks";
+    // Timing affects how long we wait, never whether a missing marker is
+    // sufficient evidence. With no starts at all the callback-only SDK path
+    // is still supported. Once starts exist, require a complete bijection.
+    if (this.started.size) {
+      if (this.callbacks.size !== captured) return "unverified-tools";
+      if (this.started.size < captured) return "missing-marker";
+      if (
+        (this.extended && !this.isCustomMcpGroup()) ||
+        !matchTools(this.started, this.callbacks)
+      )
+        return "unverified-tools";
+    }
     if (this.phase !== "continued") return;
     if (this.completionId === null) return "multiple-completions";
     if (this.markerId === null) return "mixed-marker-models";
@@ -273,7 +338,6 @@ export class BatchState {
     )
       return "unverified-tools";
     if (this.started.size < this.listed) return "missing-marker";
-    if (!matchTools(this.started, this.callbacks)) return "unverified-tools";
   }
 
   status(captured: number): "conflict" | "missing" | "ready" {
@@ -284,12 +348,14 @@ export class BatchState {
       : "conflict";
   }
 
-  error(captured: number, allowUnlistedStarts = false) {
+  error(captured: number, replay = false) {
     const issue = this.issue(captured);
     if (
-      allowUnlistedStarts &&
+      replay &&
       !this.hasListing &&
-      issue === "missing-callbacks"
+      this.phase !== "awaiting-marker" &&
+      (issue === "missing-callbacks" || issue === "missing-marker") &&
+      ![...this.started.values()].some((tool) => tool?.type === "mcp")
     )
       return;
     if (issue)
@@ -299,6 +365,7 @@ export class BatchState {
         this.started.size,
         captured,
         this.trail,
+        this.extendedMcpWait,
         this.completionId === null || this.markerId === null
           ? "mixed"
           : !this.completionId || !this.markerId
@@ -321,17 +388,23 @@ function count(n: number | undefined) {
   return n > 64 ? "over-64" : String(n);
 }
 export class IncompleteBatchError extends Error {
+  // Construct the public snapshot once, from local labels and bounded counts.
+  // Recovery must not parse Error.message or copy arbitrary SDK errors.
+  readonly detail: string;
   constructor(
     issue: BatchIssue,
     listed: number | undefined,
     started: number,
     captured: number,
     trail: BatchTrail,
+    extended: boolean,
     models: "mixed" | "missing" | "same" | "different",
     paired: boolean,
   ) {
+    const detail = `${issue}; listed=${count(listed)}, started=${count(started)}, captured=${count(captured)}; ${trail.describe()}; models=${models}, paired=${paired ? "yes" : "no"}${extended ? "; mcp-wait=yes" : ""}`;
     super(
-      `Cursor tool batch incomplete or inconsistent (${issue}; listed=${count(listed)}, started=${count(started)}, captured=${count(captured)}; ${trail.describe()}; models=${models}, paired=${paired ? "yes" : "no"}); batch withheld, automatic replay suppressed. Check completed tools before continuing.`,
+      `Cursor tool batch incomplete or inconsistent (${detail}); batch withheld, automatic replay suppressed. Check completed tools before continuing.`,
     );
+    this.detail = detail;
   }
 }
