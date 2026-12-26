@@ -1,11 +1,11 @@
 import {
   describeRecoveryFailure,
+  recoveryCategory,
   RecoveryFailure,
   type RecoveryDiagnostic,
 } from "./recovery-failure.js";
 import { DEFAULT_CONFIG } from "./config.js";
 import type { RunCapacity } from "./run-capacity.js";
-import { IncompleteBatchError } from "./batch-state.js";
 import { createToolCapture } from "./tool-capture.js";
 import {
   bounded,
@@ -216,6 +216,7 @@ export async function runCompletion(
   let failure: unknown;
   let diagnostic: RecoveryDiagnostic | undefined;
   let ambiguous = false;
+  let parkOutcome: Parameters<ParkClient["failPending"]>[0] | undefined;
   let cleanupFailure: unknown;
   let cancelFailed = false;
   let raced: { status?: string; error?: unknown } | undefined;
@@ -287,22 +288,31 @@ export async function runCompletion(
         !capture.canPark
       ) {
         ambiguous = true;
-        if (capture.unresolvedBatch) throw new IncompleteBatchError();
+        const issue = capture.batchError;
+        if (issue) throw issue;
         throw new Error("Cannot park an ambiguous Cursor run.");
       }
       signal.throwIfAborted();
       observer.mark("park");
       const continuation = capture.pause();
+      parkOutcome = undefined;
       const next = await untilAborted(
-        Promise.race([
-          continuation,
-          terminal.then(() => {
-            throw new Error("Cursor ended while awaiting a Pi tool result.");
-          }),
-        ]),
+        Promise.race([continuation, terminal]),
         signal,
       );
       signal.throwIfAborted();
+      // A continuation returns an array. A RunResult is terminal, even
+      // when its status is finished: the original callbacks cannot resume.
+      if (!Array.isArray(next)) {
+        parkOutcome =
+          next.status === "error"
+            ? `ended/${recoveryCategory(next.error)}`
+            : next.status === "cancelled"
+              ? "cancelled"
+              : "ended";
+        throw new Error("Cursor ended while awaiting a Pi tool result.");
+      }
+      parkOutcome = "run-changed";
       if (active.status !== "running" || sawSummary)
         throw new Error("Cursor changed while awaiting a Pi tool result.");
       deadline.refresh();
@@ -345,18 +355,28 @@ export async function runCompletion(
     }
     // A terminal response without callbacks (or the cancel-and-replay path)
     // must not bypass an outstanding or contradictory SDK declaration.
-    if (capture.unresolvedBatch && completed?.stopReason !== "length") {
+    const issue = capture.batchError;
+    if (issue && completed?.stopReason !== "length") {
       ambiguous = true;
       completed = undefined;
-      throw new IncompleteBatchError();
+      throw issue;
     }
   } catch (error) {
     failure = error ?? new Error("Cursor request failed.");
+    const idle =
+      signal.aborted &&
+      signal.reason instanceof Error &&
+      signal.reason.message === COMPLETION_TIMEOUT_ERROR;
+    // Mark an interrupted handoff before asynchronous cleanup. Pi may return
+    // the result during disposal or well after this Run has been released.
+    if (request.park && calls.length)
+      request.park.failPending(
+        idle
+          ? "idle"
+          : (parkOutcome ?? `wait-rejected/${recoveryCategory(error)}`),
+        sumModelCallUsage(modelCalls),
+      );
     if (request.recovery && dispatched && !request.signal?.aborted) {
-      const idle =
-        signal.aborted &&
-        signal.reason instanceof Error &&
-        signal.reason.message === COMPLETION_TIMEOUT_ERROR;
       diagnostic = describeRecoveryFailure(error, {
         acquired: !!run,
         output: capture.sawOutput,
@@ -539,13 +559,13 @@ export async function runCompletion(
         if (message.type !== "summary") continue;
         if (!sawSummary) trace({ phase: "summary-observed" });
         sawSummary = true;
-        request.park?.invalidate();
+        request.park?.invalidate(undefined, "summary");
         deadline.refresh();
       }
       return true;
     } catch {
       // A broken observer cannot verify context continuity for a parked Run.
-      request.park?.invalidate();
+      request.park?.invalidate(undefined, "observer");
       return false;
     }
   }

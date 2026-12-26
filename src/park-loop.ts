@@ -1,6 +1,9 @@
 import { IncompleteBatchError } from "./batch-state.js";
 import type { CapacityLimit } from "./run-capacity.js";
-import { RecoveryFailure } from "./recovery-failure.js";
+import {
+  RecoveryFailure,
+  type RecoveryDiagnostic,
+} from "./recovery-failure.js";
 import { createHash } from "node:crypto";
 import type { SDKCustomToolResult, TokenUsage } from "@cursor/sdk";
 import {
@@ -18,6 +21,19 @@ import type { buildPrompt } from "./prompt.js";
 
 // One SDK send, bounded Pi-owned batches, one final answer. The SDK
 // callback is never an executor. Only a matching Pi turn may settle it.
+type LossReason =
+  | "summary"
+  | "observer"
+  | "late-marker"
+  | "late-call"
+  | "late-batch"
+  | "capacity"
+  | "idle"
+  | "ended"
+  | "cancelled"
+  | `ended/${RecoveryDiagnostic["category"]}`
+  | `wait-rejected/${RecoveryDiagnostic["category"]}`
+  | "run-changed";
 export interface ParkClient {
   multi: boolean;
   pause(
@@ -25,7 +41,8 @@ export interface ParkClient {
     text: string,
     rolloverDue: boolean,
   ): Promise<SDKCustomToolResult[]>;
-  invalidate(limit?: CapacityLimit): void;
+  invalidate(limit?: CapacityLimit, reason?: LossReason): void;
+  failPending(reason: LossReason, usage?: TokenUsage): void;
   readonly limitExceeded: boolean;
   recordUsage(usage: TokenUsage): void;
   confirmCancellation(): void;
@@ -39,6 +56,7 @@ type Input = {
   model: { provider: string; id: string };
   enabled: boolean;
   allowRestart: boolean;
+  onLostUsage?: (usage: TokenUsage) => void;
 };
 type Complete = (request: CompletionRequest) => Promise<CompletionResult>;
 function hash(value: unknown) {
@@ -78,10 +96,35 @@ function deferred<T>() {
   });
   return { promise, resolve };
 }
-const interrupted = () =>
+type Interruption =
+  | `parked/${LossReason}`
+  | "no-owner"
+  | "session"
+  | "identity"
+  | "history"
+  | "handoff"
+  | "batch"
+  | "inactive"
+  | "disabled"
+  | "restart"
+  | "checkpoint"
+  | "unconfirmed"
+  | "lifecycle";
+const interrupted = (reason: Interruption = "lifecycle") =>
   new Error(
-    "Cursor tool continuation invalidated; automatic replay suppressed. Check completed tools and send a new instruction to continue.",
+    `Cursor tool continuation invalidated (${reason}); automatic replay suppressed. Check completed tools and send a new instruction to continue.`,
   );
+
+// Accounting only: no SDK reference, credential, signal, tool ID or payload.
+// This must never serve as a restart checkpoint.
+type LostTurn = {
+  key: string;
+  history: string;
+  expected: string;
+  width: number;
+  reason: LossReason;
+  usage?: TokenUsage;
+};
 
 type Pending = Pick<CapturedCall, "id" | "name">[];
 type Checkpoint = {
@@ -184,6 +227,21 @@ function matchBatch(
   return pending.map(({ id }) => ({ id, result: byId.get(id)! }));
 }
 
+function rejectLostTurn(input: Input, key: string, lost: LostTurn): never {
+  if (lost.key !== key) throw interrupted("identity");
+  const offset = -(lost.width + 1);
+  if (hash(input.replay.transcript.slice(0, offset)) !== lost.history)
+    throw interrupted("history");
+  const assistant = input.context.messages.at(offset);
+  // The handoff hash in matchBatch authenticates the projected calls themselves.
+  if (assistant?.role !== "assistant") throw interrupted("batch");
+  const calls = assistant.content.filter((p) => p.type === "toolCall");
+  if (calls.length !== lost.width || !matchBatch(input, calls, lost.expected))
+    throw interrupted("batch");
+  if (lost.usage) input.onLostUsage?.(lost.usage);
+  throw interrupted(`parked/${lost.reason}`);
+}
+
 function start(
   sessionId: string,
   key: string,
@@ -193,6 +251,7 @@ function start(
   request: CompletionRequest,
   complete: Complete,
   release: () => void,
+  reportLoss: (turn: LostTurn) => void,
 ) {
   const controller = new AbortController();
   let turn = deferred<CompletionResult>();
@@ -210,8 +269,10 @@ function start(
   let reserved = false;
   let rolloverDue = false;
   let limitError: Error | undefined;
-  const invalidate: ParkClient["invalidate"] = (limit) => {
+  let loss: LossReason | undefined;
+  const invalidate: ParkClient["invalidate"] = (limit, reason) => {
     if (controller.signal.aborted) return;
+    loss ??= limit ? "capacity" : reason;
     if (limit) {
       const { setting, maximum } = limit;
       const scope = setting === "MAX_BATCH" ? "batch" : "Run";
@@ -225,6 +286,27 @@ function start(
   target.signal?.addEventListener("abort", abort, { once: true });
   const park: ParkClient = {
     invalidate,
+    failPending(reason, usage) {
+      if (
+        !pending ||
+        !expected ||
+        target.signal?.aborted ||
+        (controller.signal.aborted && !loss)
+      )
+        return;
+      loss ??= reason;
+      // A prepared handoff may be in its payload hook. It will reject on run;
+      // never publish a second consumer or let that ticket wake a dead Run.
+      if (reserved) return;
+      reportLoss({
+        key,
+        history,
+        expected,
+        width: pending.length,
+        reason: loss,
+        usage,
+      });
+    },
     get limitExceeded() {
       return !!limitError;
     },
@@ -271,7 +353,7 @@ function start(
     });
   // Only the live consumer of a failed SDK Run gets its usage. When a tool
   // turn already won the race, its Pi message is immutable; a verified
-  // restart or checkpoint is then the sole consumer of the snapshot.
+  // restart, checkpoint or matching failure receipt owns the snapshot.
   function replyFor(consumer: CompletionRequest) {
     return Promise.race([turn.promise, final]).catch((error: unknown) => {
       const usage = takeUsage();
@@ -299,6 +381,7 @@ function start(
     ) {
       if (
         reserved ||
+        loss ||
         controller.signal.aborted ||
         !pending ||
         !input.allowRestart ||
@@ -316,6 +399,7 @@ function start(
       return {
         signal: target.signal,
         async cancel() {
+          if (loss) throw interrupted(`parked/${loss}`);
           if (controller.signal.aborted || !pending) throw interrupted();
           await stop();
           return { confirmed: cancelled, usage: takeUsage() };
@@ -326,7 +410,7 @@ function start(
     async checkpoint(): Promise<Checkpoint | undefined> {
       // Never carry a live SDK callback across Pi's compaction boundary.
       const snapshot =
-        pending && expected && !reserved && !controller.signal.aborted
+        pending && expected && !reserved && !loss && !controller.signal.aborted
           ? {
               sessionId,
               key,
@@ -342,18 +426,24 @@ function start(
         : undefined;
     },
     match(input: Input, nextKey: string) {
-      if (
-        reserved ||
-        controller.signal.aborted ||
-        !pending ||
-        key !== nextKey ||
-        !input.enabled
-      )
-        return;
+      if (loss) throw interrupted(`parked/${loss}`);
+      if (reserved || controller.signal.aborted || !pending)
+        throw interrupted("inactive");
+      if (key !== nextKey) throw interrupted("identity");
+      if (!input.enabled) throw interrupted("disabled");
       const transcript = input.replay.transcript;
-      if (hash(transcript.slice(0, -(pending.length + 1))) !== history) return;
+      if (hash(transcript.slice(0, -(pending.length + 1))) !== history)
+        throw interrupted("history");
       const batch = matchBatch(input, pending, expected);
-      if (!batch) return;
+      if (!batch) {
+        const assistant = input.context.messages.at(-(pending.length + 1));
+        if (
+          assistant?.role !== "assistant" ||
+          handoffHash(assistant) !== expected
+        )
+          throw interrupted("handoff");
+        throw interrupted("batch");
+      }
       // Parked turns have no new prompt. Annotate a copy only after the
       // entire batch matches, before onPayload inspects the actual callback data.
       if (input.note) {
@@ -370,6 +460,7 @@ function start(
         recovery: undefined,
         stop,
         async run(next: CompletionRequest) {
+          if (loss) throw interrupted(`parked/${loss}`);
           if (
             controller.signal.aborted ||
             next.signal?.aborted ||
@@ -415,9 +506,11 @@ export function createParkLoop(
 ) {
   let active: ReturnType<typeof start> | undefined;
   let epoch = 0;
+  let lost: LostTurn | undefined;
   let compacting: Checkpoint | undefined;
   let compacted: Checkpoint | undefined;
   async function clear() {
+    lost = undefined;
     compacting = compacted = undefined;
     epoch++;
     await active?.stop();
@@ -430,11 +523,6 @@ export function createParkLoop(
     compacted = undefined;
     return snapshot;
   }
-  function match(input: Input, owner: Owner, key: string) {
-    const ticket = owner.match(input, key);
-    if (!ticket) throw interrupted();
-    return ticket;
-  }
   function restart(
     input: Input,
     owner: Owner,
@@ -443,7 +531,7 @@ export function createParkLoop(
   ) {
     if (!change && !input.enabled) throw interrupted();
     const reservation = owner.reserveRestart(input, key, change);
-    if (!reservation) throw interrupted();
+    if (!reservation) throw interrupted("restart");
     return newChain(input, key, {
       recovery: change?.reason ?? "rollover",
       rollovers: owner.rollovers + (change ? 0 : 1),
@@ -459,7 +547,7 @@ export function createParkLoop(
       snapshot.signal?.aborted ||
       !matchBatch(input, snapshot.pending, snapshot.expected, change?.prefix)
     )
-      throw interrupted();
+      throw interrupted("checkpoint");
     return newChain(input, key, {
       recovery: "compaction",
       rollovers: snapshot.rollovers,
@@ -507,7 +595,8 @@ export function createParkLoop(
         // cleanup. It never authorizes a replacement without cancellation.
         const usage = retirement?.usage ?? transition?.usage;
         if (usage) request.onRunUsage?.(usage);
-        if (retirement && !retirement.confirmed) throw interrupted();
+        if (retirement && !retirement.confirmed)
+          throw interrupted("unconfirmed");
         if (!request.tools.length) return complete(request);
         owner = start(
           sessionId,
@@ -519,6 +608,9 @@ export function createParkLoop(
           complete,
           () => {
             if (active === owner) active = undefined;
+          },
+          (receipt) => {
+            if (active === owner && epoch === generation + 1) lost = receipt;
           },
         );
         active = owner;
@@ -538,6 +630,7 @@ export function createParkLoop(
     async beforeCompact(event: { reason: string }) {
       if (event.reason !== "threshold" || !active) return clear();
       const generation = ++epoch;
+      lost = undefined;
       compacting = compacted = undefined;
       const snapshot = await active.checkpoint();
       if (epoch === generation) compacting = snapshot;
@@ -550,7 +643,11 @@ export function createParkLoop(
     prepare(input: Input) {
       const { sessionId, replay } = input;
       if (sessionId && active && active.sessionId !== sessionId)
-        throw interrupted();
+        throw interrupted("session");
+      const receipt = lost;
+      lost = undefined;
+      if (receipt && input.context.messages.at(-1)?.role === "toolResult")
+        rejectLostTurn(input, requestKey(input), receipt);
       const snapshot = consumeCheckpoint();
       if (
         !active &&
@@ -564,11 +661,11 @@ export function createParkLoop(
         const change = boundary(input);
         if (change || (active.rolloverDue && active.rollovers < maxRollovers))
           return restart(input, active, key, change);
-        return match(input, active, key);
+        return active.match(input, key);
       }
       if (snapshot) return compaction(input, key, snapshot);
       const last = input.context.messages.at(-1);
-      if (last?.role === "toolResult") throw interrupted();
+      if (last?.role === "toolResult") throw interrupted("no-owner");
       if (last?.role === "user" && input.enabled) return newChain(input, key);
     },
   };

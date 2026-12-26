@@ -2,6 +2,12 @@
 
 These are point-in-time observations, not release guarantees. For today’s defaults see [configuration](../README.md#configuration-and-defaults). For reproduction and stop conditions see the [checklist](live-validation.md).
 
+## 0.2.6: generation and MCP dispatch counts
+
+**Passed 2026-12-27 (JST).** Pi 1.12.0, Cursor SDK 1.7.0, `cursor-sdk/auto`, Thinking off, default `multi`. The dispatch fix was tested before the subsequent parked-loss accounting changes. One SDK send, no retry, three observed model calls. The SDK reported `step/list:1/usage/end/step/mcp/mcp/mcp/list:3/call/call/call`. Pi executed all three synthetic requests in one batch, each callback returned once, and the final response matched the expected tokens in order. No extra callback wait or remaining bridge workspace. Elapsed time: 8,927 ms, excluding usage lookup. This was not a live Grok test. Separate offline tests reproduced both 2 → 3 and 3 → 2.
+
+Pi and the SDK usage lookup both reported 22,653 tokens. One lookup after a 5.5-second delay reported 2.187 US cents raw cost and zero charged cents. This separately authorized, isolated probe used a one-send ceiling and a post-run cost check, not a guaranteed dollar cap. The snapshot may lag billing and does not establish the remaining subscription balance. The standard budget gate is unchanged.
+
 ## 0.2.3: parallel handoff, rollover and a 12-step chain
 
 **Passed 2026-12-23 (JST).** Pi 1.11.0, Cursor SDK 1.7.0, `cursor-sdk/auto`, Thinking off. Three isolated synthetic probes, four SDK sends, no retries. Each probe returned its exact marker with no remaining bridge workspace. Elapsed time excludes the account usage lookups.

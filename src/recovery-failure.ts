@@ -24,7 +24,9 @@ export interface RecoveryDiagnostic {
 
 // Only local labels may cross into Pi history, metrics or trace. Pi scans the
 // displayed text itself to decide whether to resend, even for non-retryable RPCs.
-function recoveryCategory(error: unknown): RecoveryDiagnostic["category"] {
+export function recoveryCategory(
+  error: unknown,
+): RecoveryDiagnostic["category"] {
   try {
     const { code, status, message } = (error ?? {}) as {
       code?: unknown;

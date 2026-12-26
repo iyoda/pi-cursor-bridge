@@ -192,7 +192,11 @@ In `multi` and `1` modes, Pi receives the calls **without cancelling the Run**. 
 
 Both continuation modes require a session ID, tools, a user turn and no forwarded output limit. With no active Run, a new user request without these prerequisites uses ordinary replay. There is one active reservation per extension. A competing provider request with another explicit session ID is rejected without cancelling the active owner. A session switch, incompatible history, credential, model, instructions, tool definitions, edited payload, SDK summary, interruption or competing same-session request invalidates the continuation. The idle deadline still applies while waiting for Pi. A completed Run reports its SDK total once. Before a verified replacement send, the bridge credits the cancelled Run’s observed model-call usage to that Pi message once, even if the message requests another tool. If a parked Run fails while Pi is waiting for its reply (including a tool limit error), that reply receives the observed usage once. Accounting does not authorize a retry. Missing events can leave totals incomplete. See [measured trade-offs](docs/live-validation-results.md) and the [roadmap](docs/performance-roadmap.md).
 
-When the SDK supplies `tool-requests-listed`, its count must agree with the callbacks for that step. In `multi`, the bridge also tracks distinct tool-start notifications. After the first callback, a known deficit gets up to 250 ms extra (or the configured preamble quiet interval, if shorter). Complete batches skip this wait. The bridge withholds missing, conflicting or mixed-step batches rather than inferring operations from notifications. If the SDK omits the count, a bounded capture window cannot detect a request whose start and callback both arrive after handoff. A late request while parked stops continuation but cannot undo earlier Pi operations.
+The local SDK can declare a count, finish generation, then report tools in the next step. The original count remains binding unless the new step independently identifies its MCP batch. For example, both 3 → 2 and 2 → 3 are possible. The second count must follow exactly that many MCP starts and precede all callbacks. The previous step must have no starts or callbacks, and the two steps must report distinct, nonempty model-call IDs. A changed listing arriving before the starts is rejected even if the callbacks later match it. This order is observed, not guaranteed by the SDK. Both counts are checked against the hard limits.
+
+When a batch crosses a step boundary without a shared nonempty model-call ID, the bridge requires a one-to-one match between starts and callbacks. This includes the separate MCP dispatch above. Same-step batches and batches with a shared model-call ID do not require this payload comparison.
+
+After the first callback, a known deficit or a verified reduction in count gets up to 250 ms extra (or the configured preamble quiet interval, if shorter). Other complete batches skip this wait. The bridge withholds incomplete or conflicting batches rather than inferring operations from notifications. If the SDK omits the count, a bounded capture window cannot detect a request whose start and callback both arrive after handoff. A late request while parked stops continuation but cannot undo earlier Pi operations.
 
 ### Run rollover
 
@@ -210,7 +214,26 @@ If Pi appends a steering message or tool declaration change after a complete bat
 
 ### If continuation is interrupted
 
-A replacement failure after dispatch includes **reason / stage / category**. For example, `rollover / streaming / transport` means a capacity switch produced text or thinking before a transport failure was detected. `rollover / tool-handoff / incomplete-batch` means tool notifications still outnumbered callbacks at handoff. Neither is permission to repeat previous work. Check completed operations and send a new instruction describing what remains.
+A withheld batch can include a reason and counts, for example `missing-callbacks; listed=3, started=2, captured=2`. These are SDK requests, distinct start markers and captured callbacks, **not** executions. `step-boundary`, `multiple-completions` or `mixed-marker-models` indicates conflicting steps or model calls. `unverified-tools` means the bridge could not match starts to callbacks. For `listing-conflict`, `listed` is the original declaration and `changed` is the first incompatible count. `events` gives the first 15 batch events (consecutive partials collapsed); `usage` marks model completion, `mcp` or `start` a tool start, and `call` a captured callback. `models` compares model-call IDs without printing them. `paired=yes` only matches the observed starts and callbacks; it cannot account for missing requests or authorize a partial batch. Do not assume earlier Pi operations were undone.
+
+`Cursor tool continuation invalidated` means the bridge could not safely return results to the existing Run. Check Pi's completed operations before continuing; these errors do not replay them. A `parked/…` reason describes what interrupted the Run while Pi was handling tools:
+
+| Reason after `parked/`       | Meaning                                                                           |
+| ---------------------------- | --------------------------------------------------------------------------------- |
+| `idle`                       | The bridge's idle deadline expired.                                               |
+| `summary`                    | The SDK reported context summarization.                                           |
+| `observer`                   | The stream watching for SDK summaries failed.                                     |
+| `late-call` / `late-marker`  | Another callback or start notification arrived after handoff.                     |
+| `late-batch`                 | A later notification made the handed-off batch incomplete or inconsistent.        |
+| `capacity`                   | A tool request or declaration exceeded a hard limit.                              |
+| `ended` / `ended/<category>` | The SDK Run ended before results could be returned. An SDK error adds a category. |
+| `cancelled`                  | The SDK reported the Run as cancelled.                                            |
+| `wait-rejected/<category>`   | Waiting for the SDK Run failed.                                                   |
+| `run-changed`                | The Run was no longer safe to resume when results arrived.                        |
+
+Outside `parked/…`, `identity`, `history`, `handoff` and `batch` indicate mismatches in the request, prior transcript, assistant call or results. `no-owner` means no matching Run or failure record remains.
+
+A replacement failure after dispatch includes **reason / stage / category**. For example, `rollover / streaming / transport` means a capacity switch produced text or thinking before a transport failure was detected. `rollover / tool-handoff / incomplete-batch` means expected callbacks or a required marker were still missing at handoff. Neither is permission to repeat previous work. Check completed operations and send a new instruction describing what remains.
 
 - Stages: `dispatch` (no Run or output observed), `awaiting-output` (Run acquired), `streaming` (nonempty text or thinking observed), `tool-handoff` (tool activity observed). A failed dispatch may still have reached Cursor.
 - Categories: `access`, `quota`, `transport`, `run-budget`, `context`, `idle`, `stream-hook`, `incomplete-batch`, `ambiguous-handoff`, or `sdk` for an unclassified failure. These are local classifications, not raw service messages. An interruption or a configured tool limit can still produce its own error instead.

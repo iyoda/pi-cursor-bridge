@@ -37,6 +37,10 @@ export function createToolCapture(
   const capturedIds = new Map<string, CapturedCall>();
   let evidence = new BatchState();
   const batchStatus = () => evidence.status(calls.length);
+  // A contracted MCP group keeps the same bounded grace period as a
+  // deficit. A late extra start or callback must invalidate the whole group.
+  const needsGrace = (state = batchStatus()) =>
+    state === "missing" || (state === "ready" && evidence.narrowed);
   const limitFor = (width: number) =>
     exceedsCapacity(limits, capturedIds.size - calls.length, width);
   let conflictingCall = false;
@@ -111,7 +115,7 @@ export function createToolCapture(
   }
 
   // setImmediate turns can elapse before the SDK dispatches the next
-  // announced callback. Wait only for a known deficit, never infer calls.
+  // announced callback. Never infer calls from notifications.
   function waitForAnnounced(ms: number): Promise<void> {
     return new Promise((resolve) => {
       function done() {
@@ -154,7 +158,7 @@ export function createToolCapture(
           (request.park?.multi || evidence.hasListing) &&
           accepting &&
           !signal.aborted &&
-          batchStatus() === "missing"
+          needsGrace()
         ) {
           // One shared deadline per batch, including any later announcements.
           if (until === undefined) {
@@ -201,14 +205,10 @@ export function createToolCapture(
     get missingCallbacks() {
       return batchStatus() === "missing";
     },
-    get unresolvedBatch() {
-      const status = batchStatus();
+    get batchError() {
       // Replay historically tolerates unrelated start markers; an explicit
       // listing or a conflicting step is binding in every handoff mode.
-      return (
-        status === "conflict" ||
-        (status === "missing" && (!!request.park || evidence.hasListing))
-      );
+      return evidence.error(calls.length, !request.park);
     },
     get canPark() {
       return (
@@ -282,6 +282,7 @@ export function createToolCapture(
                   request.park.multi && !parked && !duplicate
                     ? limit
                     : undefined,
+                  "late-call",
                 );
                 return Promise.reject(
                   new Error("Duplicate, late, or excess Cursor tool request."),
@@ -300,7 +301,8 @@ export function createToolCapture(
               } else {
                 capturedIds.set(call.id, call);
                 calls.push(call);
-                if (batchStatus() !== "missing") wakeBatch?.();
+                evidence.capture(toolCallId, `pi_tool_${index}`, args);
+                if (!needsGrace()) wakeBatch?.();
                 if (calls.length === 1) trace({ phase: "tool-captured" });
               }
               // A marker for this call can arrive before execute(). Another
@@ -354,9 +356,12 @@ export function createToolCapture(
           // comes first. No callback is required to enforce the hard cap.
           pendingLimit ??= setImmediate(() => request.park?.invalidate(limit));
         } else if (limit || (parked && (marker || state !== "ready"))) {
-          request.park?.invalidate(limit);
+          request.park?.invalidate(
+            limit,
+            marker ? "late-marker" : "late-batch",
+          );
         }
-        if (state === "conflict") wakeBatch?.();
+        if (!needsGrace(state)) wakeBatch?.();
         if (drainScheduled && preambleOpen) {
           if (marker) closePreamble();
           else armQuiet();

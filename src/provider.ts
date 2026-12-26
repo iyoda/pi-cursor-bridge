@@ -437,6 +437,7 @@ export function createCursorSdkProvider(
         const tools = options?.toolChoice === "none" ? [] : replay.tools;
         ticket = deps.parkLoop?.prepare({
           note,
+          onLostUsage: addUsage,
           sessionId: options?.sessionId,
           identity: [apiKey, selection, options?.reasoning],
           model,
