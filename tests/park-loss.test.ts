@@ -2,11 +2,8 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { isRetryableAssistantError } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { expect, it, vi } from "vitest";
-import {
-  runCompletion,
-  type BridgeRun,
-  type CompletionDependencies,
-} from "../src/bridge.js";
+import { runCompletion, type CompletionDependencies } from "../src/bridge.js";
+import type { BridgeRun } from "../src/run-contract.js";
 import { createParkLoop } from "../src/park-loop.js";
 import { withOfflinePiSession } from "./offline-session.js";
 

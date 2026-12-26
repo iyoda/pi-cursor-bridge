@@ -4,7 +4,7 @@ import { Agent, type SDKAgent } from "@cursor/sdk";
 import type { ProviderConfig } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { afterEach, expect, it, vi } from "vitest";
-import type { BridgeAgent, BridgeRun } from "../src/bridge.js";
+import type { BridgeAgent, BridgeRun } from "../src/run-contract.js";
 import extension from "../src/index.js";
 import { withOfflinePiSession } from "./offline-session.js";
 

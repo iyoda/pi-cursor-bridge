@@ -2,14 +2,12 @@ import { isRetryableAssistantError } from "@earendil-works/pi-ai";
 import { InteractionUpdateSchema } from "@cursor/sdk";
 import { expect, it, vi } from "vitest";
 import { Type } from "typebox";
-import { registerContextUsage, type StageUsage } from "../src/context-usage.js";
+import { registerContextUsage } from "../src/context-usage.js";
+import type { StageUsage } from "../src/usage.js";
 import { readConfig } from "../src/config.js";
 import { createParkLoop } from "../src/park-loop.js";
-import {
-  runCompletion,
-  type BridgeRun,
-  type CompletionDependencies,
-} from "../src/bridge.js";
+import { runCompletion, type CompletionDependencies } from "../src/bridge.js";
+import type { BridgeRun } from "../src/run-contract.js";
 import { withOfflinePiSession } from "./offline-session.js";
 
 it.each([

@@ -24,7 +24,7 @@ import {
   addUsage as accumulateUsage,
   emptyUsage,
   type StageUsage,
-} from "./context-usage.js";
+} from "./usage.js";
 import { buildPrompt } from "./prompt.js";
 import {
   abortAfter,
@@ -52,7 +52,7 @@ import type {
   CompletionRequest,
   CompletionResult,
   PromptBreakdown,
-} from "./bridge.js";
+} from "./run-contract.js";
 
 import type { ParkLoop } from "./park-loop.js";
 import type { TextReuse } from "./text-reuse.js";

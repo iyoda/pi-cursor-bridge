@@ -1,6 +1,6 @@
 import { rm, stat } from "node:fs/promises";
 import { abortAfter, untilAborted } from "./async.js";
-import type { AgentOwner, BridgeAgent } from "./bridge.js";
+import type { AgentOwner, BridgeAgent } from "./run-contract.js";
 /** Timer and removal used for a workspace the SDK store recreates after rm. */
 export interface WorkspaceRemovalHooks {
   schedule(callback: () => void, ms: number): { unref?: () => void };

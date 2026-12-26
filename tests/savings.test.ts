@@ -5,7 +5,7 @@ import type { Model } from "@earendil-works/pi-ai";
 import { SettingsManager } from "@earendil-works/pi-coding-agent";
 import { readFileSync } from "node:fs";
 import { createCursorSdkProvider } from "../src/provider.js";
-import type { CompletionRequest } from "../src/bridge.js";
+import type { CompletionRequest } from "../src/run-contract.js";
 
 const model = {
   id: "auto",

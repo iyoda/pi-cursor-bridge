@@ -7,11 +7,8 @@ import {
   SessionManager,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
-import {
-  runCompletion,
-  type BridgeRun,
-  type SendMetrics,
-} from "../src/bridge.js";
+import { runCompletion, type SendMetrics } from "../src/bridge.js";
+import type { BridgeRun } from "../src/run-contract.js";
 import type { ProviderDependencies } from "../src/provider.js";
 import { withOfflinePiSession } from "./offline-session.js";
 

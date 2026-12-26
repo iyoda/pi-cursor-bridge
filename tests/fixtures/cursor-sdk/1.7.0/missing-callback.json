@@ -1,0 +1,13 @@
+{
+  "source": "synthetic",
+  "steps": [
+    ["step", "ready"],
+    ["mcp", "missing"],
+    ["mcp", "missing"],
+    ["call", "missing"],
+    ["extend", "missing"]
+  ],
+  "announced": 2,
+  "handoff": 0,
+  "failure": "missing-callbacks"
+}

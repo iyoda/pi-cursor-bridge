@@ -2,11 +2,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { InteractionUpdateSchema } from "@cursor/sdk";
 import { Type } from "typebox";
 import { expect, it, vi } from "vitest";
-import {
-  runCompletion,
-  type BridgeRun,
-  type CompletionDependencies,
-} from "../src/bridge.js";
+import { runCompletion, type CompletionDependencies } from "../src/bridge.js";
+import type { BridgeRun } from "../src/run-contract.js";
 import { readConfig } from "../src/config.js";
 import { createParkLoop } from "../src/park-loop.js";
 import { withOfflinePiSession } from "./offline-session.js";

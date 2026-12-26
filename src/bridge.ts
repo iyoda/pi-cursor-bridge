@@ -2,11 +2,9 @@ import {
   describeRecoveryFailure,
   recoveryCategory,
   RecoveryFailure,
-  type RecoveryDiagnostic,
 } from "./recovery-failure.js";
-import { sumModelCallUsage, verifiedLastCall } from "./context-usage.js";
+import { sumModelCallUsage, verifiedLastCall } from "./usage.js";
 import { DEFAULT_CONFIG } from "./config.js";
-import type { RunCapacity } from "./run-capacity.js";
 import { createToolCapture } from "./tool-capture.js";
 import {
   bounded,
@@ -16,7 +14,15 @@ import {
   type WorkspaceRemovalHooks,
 } from "./agent-owner.js";
 export type { WorkspaceRemovalHooks } from "./agent-owner.js";
-import type { ParkClient } from "./park-loop.js";
+import type {
+  BridgeAgent,
+  BridgeRun,
+  CapturedCall,
+  CompletionRequest,
+  CompletionResult,
+  ParkClient,
+  RecoveryDiagnostic,
+} from "./run-contract.js";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -29,79 +35,17 @@ import {
   untilAborted,
   validateTimeout,
 } from "./async.js";
-import type {
-  AgentOptions,
-  SDKAgent,
-  Run,
-  ModelSelection,
-  TokenUsage,
-} from "@cursor/sdk";
-import type { Tool } from "@earendil-works/pi-ai";
+import type { AgentOptions, TokenUsage } from "@cursor/sdk";
 
 import {
   createAttemptObserver,
   type AttemptHooks,
-  type RecoveryReason,
-  type PromptBreakdown,
 } from "./attempt-observer.js";
-export type { PromptBreakdown, SendMetrics } from "./attempt-observer.js";
+export type { SendMetrics } from "./attempt-observer.js";
 
-type DeltaHandler = NonNullable<Parameters<SDKAgent["send"]>[1]>["onDelta"];
-
-export interface CompletionRequest {
-  park?: ParkClient;
-  recovery?: RecoveryReason;
-  apiKey: string;
-  maxOutputTokens?: number;
-  model: ModelSelection;
-  prompt: string;
-  promptStartedAt?: number;
-  promptMs?: number;
-  promptBreakdown?: PromptBreakdown | null;
-  tools: Tool[];
-  signal?: AbortSignal;
-  timeoutMs?: number;
-  cleanupTimeoutMs?: number;
-  captureLimits?: RunCapacity & { preambleQuietMs: number; mcpWaitMs?: number };
-  onDelta?: (
-    event: Parameters<NonNullable<DeltaHandler>>[0],
-    sdkSignal?: AbortSignal,
-  ) => void | Promise<void>;
-  /** Observed on a failed or retired Run, once per owning Pi reply. */
-  onRunUsage?: (usage: TokenUsage) => void;
-  textReuse?: { take(): AgentOwner | undefined; hold(owner: AgentOwner): void };
-}
-export type BridgeRun = Pick<
-  Run,
-  "wait" | "cancel" | "status" | "usage" | "stream"
->;
-export interface AgentOwner {
-  agent: BridgeAgent;
-  workspace: string;
-  dispose(): Promise<void>;
-}
-export interface BridgeAgent {
-  send(
-    message: string,
-    options?: Parameters<SDKAgent["send"]>[1],
-  ): Promise<BridgeRun>;
-  [Symbol.asyncDispose](): Promise<void>;
-}
 export interface CompletionDependencies extends AttemptHooks {
   createAgent(options: AgentOptions): Promise<BridgeAgent>;
   workspaceRemoval?: WorkspaceRemovalHooks;
-}
-export interface CapturedCall {
-  id: string;
-  name: string;
-  arguments: Record<string, import("@cursor/sdk").SDKJsonValue>;
-}
-export interface CompletionResult {
-  calls: CapturedCall[];
-  stopReason?: "length";
-  text?: string;
-  usage?: TokenUsage;
-  lastCall?: Omit<TokenUsage, "totalTokens">;
 }
 /** Same chars/4 split Pi uses when a message has no reported usage. */
 const ESTIMATED_CHARS_PER_TOKEN = 4;

@@ -2,6 +2,17 @@
 
 These are point-in-time observations, not release guarantees. For today’s defaults see [configuration](../README.md#configuration-and-defaults). For reproduction and stop conditions see the [checklist](live-validation.md).
 
+## Coverage of the current `multi` path
+
+No new live inference was run for 0.2.7 or the 0.2.8 boundary refactor. The observations below predate at least some of the current defaults. They are not an end-to-end validation of those defaults together.
+
+| Scenario                            | Earlier live evidence                                                                                    | Offline coverage and remaining limits                                                                                                                     |
+| ----------------------------------- | -------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Parallel handoff                    | 0.2.3: two calls together. 0.2.6: `auto` generated a listing of one and dispatched three together.       | Growth, shrinkage, pairing and large batches are replayed offline. No live Grok validation of the fix.                                                    |
+| Rollover and chains                 | 0.2.3: forced switch at `MAX_CALLS=1`; separately, 12 dependent steps on **one** Run.                    | Default 32/64 boundaries and long chains crossing replacements are offline checks, not a live endurance trial.                                            |
+| Delayed MCP delivery                | Incomplete event sequences motivated the tests. A missing event does not identify the cause or duration. | Six-second wait, changing deficits and missing pairs are tested offline.                                                                                  |
+| Fork, session change and compaction | Earlier CLI RPC checks exercised branching and summarization outside the current parked path.            | Lifecycle events and real Pi sessions with a fake SDK cover ownership and usage splitting. Switching a live parked session in the CLI remains unverified. |
+
 ## 0.2.6: generation and MCP dispatch counts
 
 **Passed 2026-12-27 (JST).** Pi 1.12.0, Cursor SDK 1.7.0, `cursor-sdk/auto`, Thinking off, default `multi`. The dispatch fix was tested before the subsequent parked-loss accounting changes. One SDK send, no retry, three observed model calls. The SDK reported `step/list:1/usage/end/step/mcp/mcp/mcp/list:3/call/call/call`. Pi executed all three synthetic requests in one batch, each callback returned once, and the final response matched the expected tokens in order. No extra callback wait or remaining bridge workspace. Elapsed time: 8,927 ms, excluding usage lookup. This was not a live Grok test. Separate offline tests reproduced both 2 → 3 and 3 → 2.
