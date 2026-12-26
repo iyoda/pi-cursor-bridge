@@ -156,7 +156,13 @@ export function createToolCapture(
     },
     pause() {
       parked = true;
-      return request.park!.pause(calls, preamble);
+      // Decide before releasing this batch: after resume the SDK may issue
+      // another full batch synchronously, too late to split it safely.
+      return request.park!.pause(
+        calls,
+        preamble,
+        maxCalls - capturedIds.size < maxBatch,
+      );
     },
     resume(values: SDKCustomToolResult[]) {
       if (values.length !== resolvers.length)
@@ -192,14 +198,26 @@ export function createToolCapture(
               if (!accepting || signal.aborted)
                 return Promise.reject(new Error("Cursor run is closed."));
               const toolCallId = context.toolCallId;
+              const duplicate =
+                toolCallId !== undefined && capturedIds.has(toolCallId);
+              const limit =
+                calls.length >= maxBatch
+                  ? "MAX_BATCH"
+                  : capturedIds.size >= maxCalls
+                    ? "MAX_CALLS"
+                    : undefined;
               if (
                 request.park &&
                 (parked ||
-                  capturedIds.size >= (request.park.multi ? maxCalls : 1) ||
-                  calls.length >= maxBatch ||
-                  (toolCallId !== undefined && capturedIds.has(toolCallId)))
+                  duplicate ||
+                  limit ||
+                  (!request.park.multi && capturedIds.size))
               ) {
-                request.park.invalidate();
+                request.park.invalidate(
+                  request.park.multi && !parked && !duplicate
+                    ? limit
+                    : undefined,
+                );
                 return Promise.reject(
                   new Error("Duplicate, late, or excess Cursor tool request."),
                 );
@@ -271,7 +289,7 @@ export function createToolCapture(
           if (update.type === "text-delta" && update.text.length)
             observer.firstText();
           refresh();
-          await request.onDelta?.(event);
+          await request.onDelta?.(event, signal);
           if (update.type === "text-delta") preamble += update.text;
         } finally {
           pendingDeltas -= 1;

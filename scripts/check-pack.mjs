@@ -34,6 +34,7 @@ const expected = [
   "THIRD_PARTY_NOTICES.md",
   "dist/cursor-sdk-bridge/index.d.ts",
   "dist/cursor-sdk-bridge/index.js",
+  "docs/architecture-v0.1.9.md",
   "docs/architecture.md",
   "docs/tool-loop-survey.md",
   "docs/live-validation-results.md",

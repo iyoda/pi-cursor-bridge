@@ -39,8 +39,10 @@ function fixture(
   batches: number[][],
   env: NodeJS.ProcessEnv = {},
   repeat = false,
+  replacements: number[][][] = [],
+  report = true,
 ) {
-  const parkLoop = createParkLoop(true);
+  const parkLoop = createParkLoop(true, readConfig(env).maxRollovers);
   const send = vi.fn(),
     receive = vi.fn(),
     noteUsage = vi.fn();
@@ -54,6 +56,10 @@ function fixture(
   ) => ({
     [Symbol.asyncDispose]: dispose,
     async send(prompt, opts) {
+      const plan = send.mock.calls.length
+        ? (replacements.shift() ?? [])
+        : batches;
+      status = "running";
       send(prompt);
       return {
         cancel,
@@ -63,7 +69,7 @@ function fixture(
         },
         async *stream() {},
         async wait() {
-          for (const [index, batch] of batches.entries()) {
+          for (const [index, batch] of plan.entries()) {
             await opts?.onDelta?.({
               update: { type: "text-delta", text: `batch-${index}` },
             });
@@ -88,9 +94,10 @@ function fixture(
               inputTokens: 100 + index,
               outputTokens: 1,
               cacheReadTokens: 10,
-              cacheWriteTokens: 0,
+              cacheWriteTokens: 2,
+              reasoningTokens: 1,
             };
-            for (let i = 0; i < 2; i++)
+            for (let i = 0; report && i < 2; i++)
               await opts?.onDelta?.({
                 update: {
                   type: "model-call-completed",
@@ -101,7 +108,21 @@ function fixture(
             await Promise.all(callbacks);
           }
           status = "finished";
-          return { status: "finished", result: "done", id: "r" };
+          return {
+            status: "finished",
+            result: "done",
+            id: "r",
+            usage: report
+              ? {
+                  inputTokens: 50,
+                  outputTokens: 6,
+                  cacheReadTokens: 5,
+                  cacheWriteTokens: 3,
+                  reasoningTokens: 2,
+                  totalTokens: 56,
+                }
+              : undefined,
+          };
         },
       };
     },
@@ -209,7 +230,10 @@ it("limits a batch before handoff", async () => {
   expect(h.cancel).toHaveBeenCalledOnce();
 });
 it("bounds a 33-step loop to 32 completed tools without another send", async () => {
-  const h = fixture(Array.from({ length: 33 }, (_, i) => [i]));
+  const h = fixture(
+    Array.from({ length: 33 }, (_, i) => [i]),
+    { PI_CURSOR_SDK_MAX_ROLLOVERS: "0" },
+  );
   for (let n = 0; n < 32; n++) {
     expect((await h.step()).stopReason).toBe("toolUse");
     h.messages.push(result(n));
@@ -251,12 +275,19 @@ it("resolves an entire eight-call batch exactly once and rejects the next stale 
 
 it("enforces a smaller configured batch and Run limit before the next handoff", async () => {
   const parallel = fixture([[0, 1]], { PI_CURSOR_SDK_MAX_BATCH: "1" });
-  expect((await parallel.step()).stopReason).toBe("error");
+  expect((await parallel.step()).errorMessage).toContain(
+    "PI_CURSOR_SDK_MAX_BATCH",
+  );
   expect(parallel.receive).not.toHaveBeenCalled();
-  const consecutive = fixture([[0], [1]], { PI_CURSOR_SDK_MAX_CALLS: "1" });
+  const consecutive = fixture([[0], [1]], {
+    PI_CURSOR_SDK_MAX_CALLS: "1",
+    PI_CURSOR_SDK_MAX_ROLLOVERS: "0",
+  });
   expect((await consecutive.step()).stopReason).toBe("toolUse");
   consecutive.messages.push(result(0));
-  expect((await consecutive.step()).stopReason).toBe("error");
+  expect((await consecutive.step()).errorMessage).toContain(
+    "PI_CURSOR_SDK_MAX_CALLS",
+  );
   expect(consecutive.receive).toHaveBeenCalledOnce();
   expect(consecutive.cancel).toHaveBeenCalledOnce();
 });
@@ -303,4 +334,138 @@ it("rejects steering when earlier results were edited between batches", async ()
   expect(h.send).toHaveBeenCalledOnce();
   expect(h.receive).toHaveBeenCalledOnce();
   expect(h.cancel).toHaveBeenCalledOnce();
+});
+
+it("rolls over at 29 after 2,4,6,4,8,5 calls and completes a fresh batch of four", async () => {
+  let id = 0;
+  const batches = [2, 4, 6, 4, 8, 5].map((width) =>
+    Array.from({ length: width }, () => id++),
+  );
+  const next = [29, 30, 31, 32];
+  const h = fixture(batches, {}, false, [[next]]);
+  for (const batch of [...batches, next]) {
+    const reply = await h.step();
+    expect(reply.stopReason).toBe("toolUse");
+    expect(
+      reply.content.filter((p) => p.type === "toolCall").map((p) => p.id),
+    ).toEqual(batch.map((n) => `call-${n}`));
+    h.messages.push(...batch.map(result).reverse());
+  }
+  expect((await h.step()).stopReason).toBe("stop");
+  expect(h.send).toHaveBeenCalledTimes(2);
+  const replay = h.send.mock.calls[1]![0];
+  for (let i = 0; i < 29; i++)
+    expect(replay.split(`"value-${i}"`)).toHaveLength(2);
+  expect(h.receive.mock.calls.map(([n]) => n)).toEqual([
+    ...Array.from({ length: 24 }, (_, i) => i),
+    ...next,
+  ]);
+  expect(h.cancel).toHaveBeenCalledOnce();
+  expect(h.dispose).toHaveBeenCalledTimes(2);
+  expect(h.noteUsage.mock.calls[1]![1].recovery).toBe("rollover");
+});
+
+it("does not start a new Run with incomplete results at low capacity", async () => {
+  const h = fixture([[0, 1]], { PI_CURSOR_SDK_MAX_CALLS: "2" });
+  await h.step();
+  h.messages.push(result(0));
+  expect((await h.step()).stopReason).toBe("error");
+  expect(h.send).toHaveBeenCalledOnce();
+  expect(h.receive).not.toHaveBeenCalled();
+});
+
+it("keeps the last Run usable after the rollover budget, then blocks excess calls", async () => {
+  const h = fixture([[0]], { PI_CURSOR_SDK_MAX_CALLS: "1" }, false, [
+    [[1]],
+    [[2]],
+    [[3], [4]],
+  ]);
+  for (let i = 0; i < 4; i++) {
+    expect((await h.step()).stopReason).toBe("toolUse");
+    h.messages.push(result(i));
+  }
+  const final = await h.step();
+  expect(final.errorMessage).toContain("PI_CURSOR_SDK_MAX_CALLS");
+  expect(h.send).toHaveBeenCalledTimes(4);
+  expect(h.receive).toHaveBeenCalledOnce();
+  expect(h.cancel).toHaveBeenCalledTimes(4);
+});
+
+it("keeps the repeated operation guard across rollovers", async () => {
+  const h = fixture(
+    [[0]],
+    { PI_CURSOR_SDK_MAX_CALLS: "1", PI_CURSOR_SDK_MAX_ROLLOVERS: "8" },
+    true,
+    [[[2]], [[4]], [[6]], [[8]]],
+  );
+  for (let i = 0; i < 5; i++) {
+    expect((await h.step()).stopReason).toBe("toolUse");
+    h.messages.push({ ...result(2 * i), content: result(0).content });
+  }
+  expect((await h.step()).errorMessage).toContain("5 consecutive turns");
+  expect(h.send).toHaveBeenCalledTimes(5);
+  expect(h.receive).not.toHaveBeenCalled();
+  expect(h.send.mock.calls[3]![0]).toContain("Change approach");
+});
+
+it("never splits an oversized batch after a successful handoff", async () => {
+  const h = fixture([[0], [1, 2, 3]], { PI_CURSOR_SDK_MAX_BATCH: "2" });
+  expect((await h.step()).stopReason).toBe("toolUse");
+  h.messages.push(result(0));
+  expect((await h.step()).errorMessage).toContain("PI_CURSOR_SDK_MAX_BATCH");
+  expect(h.send).toHaveBeenCalledOnce();
+  expect(h.receive).toHaveBeenCalledOnce();
+  expect(h.cancel).toHaveBeenCalledOnce();
+});
+
+it("counts unique retired model calls once, then adds final Run totals including cache and reasoning", async () => {
+  const h = fixture([[0], [1]], {
+    PI_CURSOR_SDK_MAX_CALLS: "2",
+    PI_CURSOR_SDK_MAX_BATCH: "1",
+  });
+  for (let i = 0; i < 2; i++) {
+    expect((await h.step()).usage.totalTokens).toBe(0);
+    h.messages.push(result(i));
+  }
+  expect((await h.step()).usage).toMatchObject({
+    input: 219,
+    output: 8,
+    cacheRead: 25,
+    cacheWrite: 7,
+    reasoning: 4,
+    totalTokens: 259,
+  });
+  expect(
+    h.noteUsage.mock.calls.map(([metrics]) => [
+      metrics.source,
+      metrics.inputTokens,
+    ]),
+  ).toEqual([
+    ["sdk-model-calls", 201],
+    ["sdk-run", 50],
+  ]);
+});
+it("accounts across two rollovers even when model IDs repeat across Runs", async () => {
+  const h = fixture([[0]], { PI_CURSOR_SDK_MAX_CALLS: "1" }, false, [[[1]]]);
+  expect((await h.step()).usage.totalTokens).toBe(0);
+  h.messages.push(result(0));
+  expect((await h.step()).usage.totalTokens).toBe(101);
+  h.messages.push(result(1));
+  expect((await h.step()).usage.totalTokens).toBe(157);
+});
+it("never fabricates retired usage when SDK usage is missing", async () => {
+  const h = fixture([[0]], { PI_CURSOR_SDK_MAX_CALLS: "1" }, false, [], false);
+  await h.step();
+  h.messages.push(result(0));
+  expect((await h.step()).usage.totalTokens).toBe(0);
+  expect(h.noteUsage.mock.calls.map(([metrics]) => metrics.source)).toEqual([
+    "unreported",
+    "unreported",
+  ]);
+});
+it("never adds observed calls on top of a completed same-Run total", async () => {
+  const h = fixture([[0]]);
+  await h.step();
+  h.messages.push(result(0));
+  expect((await h.step()).usage.totalTokens).toBe(56);
 });

@@ -11,6 +11,7 @@ export interface BridgeConfig {
   toolResultLimit: number;
   maxBatch: number;
   maxCalls: number;
+  maxRollovers: number;
   preambleQuietMs: number;
   cleanupTimeoutMs: number;
 }
@@ -27,6 +28,7 @@ export const DEFAULT_CONFIG: Readonly<BridgeConfig> = Object.freeze({
   toolResultLimit: 16_384,
   maxBatch: 8,
   maxCalls: 32,
+  maxRollovers: 3,
   preambleQuietMs: 1_000,
   cleanupTimeoutMs: 5_000,
 });
@@ -80,6 +82,7 @@ export function readConfig(
     ),
     maxBatch: Math.min(maxCalls, integer("MAX_BATCH", d.maxBatch, 1, 16)),
     maxCalls,
+    maxRollovers: integer("MAX_ROLLOVERS", d.maxRollovers, 0, 16),
     preambleQuietMs: integer("PREAMBLE_QUIET_MS", d.preambleQuietMs, 100, 5000),
     cleanupTimeoutMs: integer(
       "CLEANUP_TIMEOUT_MS",

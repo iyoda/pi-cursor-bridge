@@ -10,7 +10,12 @@ it("weights SDK cache reads by input, omits missing samples and ignores unrelate
     ].map(([source, inputTokens, cacheReadTokens, firstTextMs]) =>
       JSON.stringify({
         event: "cursor-sdk-usage",
-        recovery: source === "sdk-run" ? "steer" : "private-unknown-field",
+        recovery:
+          source === "sdk-run"
+            ? "steer"
+            : source === "estimate"
+              ? "rollover"
+              : "private-unknown-field",
         source,
         inputTokens,
         cacheReadTokens,
@@ -30,7 +35,7 @@ it("weights SDK cache reads by input, omits missing samples and ignores unrelate
   );
   expect(result).not.toContain("private-unknown-field");
   expect(JSON.parse(result)).toMatchObject({
-    recoveries: { steer: 1, "tool-change": 0, compaction: 0 },
+    recoveries: { steer: 1, "tool-change": 0, compaction: 0, rollover: 1 },
     attempts: 3,
     observedModelCalls: 5,
     toolCalls: 3,

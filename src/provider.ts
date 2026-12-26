@@ -370,19 +370,34 @@ export function createCursorSdkProvider(
       }
     };
     void (async () => {
-      let clearDeadline: (() => void) | undefined;
       let acceptingDeltas = true;
       try {
         options?.signal?.throwIfAborted();
         const timeoutMs = options?.timeoutMs ?? DEFAULT_COMPLETION_TIMEOUT_MS;
         validateTimeout(timeoutMs);
-        const deadline = abortAfter(
-          timeoutMs,
-          COMPLETION_TIMEOUT_ERROR,
-          options?.signal,
-        );
-        clearDeadline = deadline.clear;
-        const { signal } = deadline;
+        const signal = options?.signal ?? new AbortController().signal;
+        // The bridge owns the SDK idle clock. Only pre-dispatch hooks (and
+        // standalone adapters without an SDK clock) need a local deadline.
+        async function waitForHook<T>(
+          run: () => T | Promise<T>,
+          sdkSignal?: AbortSignal,
+        ) {
+          const deadline = sdkSignal
+            ? undefined
+            : abortAfter(timeoutMs, COMPLETION_TIMEOUT_ERROR, signal);
+          const hookSignal = sdkSignal ?? deadline!.signal;
+          try {
+            return await untilAborted(
+              Promise.resolve().then(() => {
+                hookSignal.throwIfAborted();
+                return run();
+              }),
+              hookSignal,
+            );
+          } finally {
+            deadline?.clear();
+          }
+        }
         // Only forward a caller's explicit budget. Pi 1.8.0 leaves maxTokens
         // unset for ordinary turns and built-in compaction summaries.
         const maxOutputTokens = deps.useRunLimits
@@ -470,13 +485,10 @@ export function createCursorSdkProvider(
             ? undefined
             : performance.now() - promptStartedAt;
         let payload = { prompt: originalPrompt };
-        const replacement = await untilAborted(
-          Promise.resolve().then(() => {
-            signal.throwIfAborted();
-            return options?.onPayload?.(payload, model);
-          }),
-          signal,
-        );
+        const onPayload = options?.onPayload;
+        const replacement = onPayload
+          ? await waitForHook(() => onPayload(payload, model))
+          : undefined;
         signal.throwIfAborted();
         if (replacement !== undefined) {
           if (
@@ -510,7 +522,30 @@ export function createCursorSdkProvider(
           }
         }
         stream.push({ type: "start", partial: output });
-        let idleStopped = false;
+        function addUsage(usage: NonNullable<CompletionResult["usage"]>) {
+          const {
+            inputTokens,
+            outputTokens,
+            cacheReadTokens,
+            cacheWriteTokens,
+            reasoningTokens,
+          } = usage;
+          // Cursor includes cache reads and writes in input. Convert each Run
+          // separately; model-call IDs are scoped to that Run, not a chain.
+          const input = Math.max(
+            0,
+            inputTokens - cacheReadTokens - cacheWriteTokens,
+          );
+          const total = output.usage;
+          total.input += input;
+          total.output += outputTokens;
+          total.cacheRead += cacheReadTokens;
+          total.cacheWrite += cacheWriteTokens;
+          total.totalTokens +=
+            input + outputTokens + cacheReadTokens + cacheWriteTokens;
+          if (reasoningTokens !== undefined)
+            total.reasoning = (total.reasoning ?? 0) + reasoningTokens;
+        }
         const request: CompletionRequest = {
           apiKey,
           maxOutputTokens,
@@ -524,21 +559,12 @@ export function createCursorSdkProvider(
           tools,
           signal,
           timeoutMs,
-          refreshIdle: () => {
-            if (!idleStopped) deadline.refresh();
-          },
-          releaseIdle: () => {
-            idleStopped = true;
-            deadline.clear();
-          },
-          onDelta: async ({ update }) => {
+          onRetiredUsage: addUsage,
+          onDelta: async ({ update }, sdkSignal) => {
             if (!acceptingDeltas) return;
             signal.throwIfAborted();
-            if (!idleStopped) deadline.refresh();
-            await untilAborted(
-              Promise.resolve(options?.onProviderStreamEvent?.(update, model)),
-              signal,
-            );
+            const hook = options?.onProviderStreamEvent;
+            if (hook) await waitForHook(() => hook(update, model), sdkSignal);
             if (!acceptingDeltas) return;
             signal.throwIfAborted();
             if (update.type === "text-delta") delta("text", update.text);
@@ -559,30 +585,7 @@ export function createCursorSdkProvider(
         const agrees = fullText.startsWith(streamed);
         if (agrees) delta("text", fullText.slice(streamed.length));
         endBlock();
-        if (result.usage) {
-          const {
-            inputTokens,
-            outputTokens,
-            cacheReadTokens,
-            cacheWriteTokens,
-            reasoningTokens,
-          } = result.usage;
-          // Cursor's local input includes cache tokens; its total is input plus output.
-          const input = Math.max(
-            0,
-            inputTokens - cacheReadTokens - cacheWriteTokens,
-          );
-          output.usage = {
-            ...output.usage,
-            input,
-            output: outputTokens,
-            cacheRead: cacheReadTokens,
-            cacheWrite: cacheWriteTokens,
-            totalTokens:
-              input + outputTokens + cacheReadTokens + cacheWriteTokens,
-            reasoning: reasoningTokens,
-          };
-        }
+        if (result.usage) addUsage(result.usage);
         // Pi already delivered the deltas; appending a different answer would
         // corrupt history. Delta-only responses have no final text to compare.
         if (fullText && !agrees) {
@@ -669,7 +672,6 @@ export function createCursorSdkProvider(
           error: output,
         });
       } finally {
-        clearDeadline?.();
         await lease?.finish();
         stream.end();
       }

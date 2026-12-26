@@ -1,5 +1,6 @@
 // Explicitly invoked by a maintainer, never loaded by the extension or npm test.
 import assert from "node:assert/strict";
+import { budgetDir, claim } from "./live-budget.mjs";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
@@ -20,22 +21,33 @@ const variant =
   process.argv[3] === "--worker"
     ? process.argv[4]
     : (process.argv[3] ?? "baseline");
-const recovery = ["steer", "tool-change"].includes(variant);
+const rollover = variant === "rollover";
+const parallelBatch = variant === "parallel";
+const endurance = variant === "long-multi";
+const capacityProbe = rollover || parallelBatch || endurance;
+const recovery = rollover || ["steer", "tool-change"].includes(variant);
 const stress = variant === "stress";
 const textOnly = ["text-full", "text-default"].includes(variant);
 const historical = ["tools-full", "tools-default"].includes(variant);
 const compareDefaults = textOnly || historical;
 assert.ok(
   ["baseline", "prefix", "park", "chain", "multi"].includes(variant) ||
+    capacityProbe ||
     recovery ||
     compareDefaults ||
     (!live && stress),
 );
-const paired = variant === "chain" || variant === "multi";
-const park = variant === "park" || variant === "multi" || stress || historical;
+const paired = endurance || variant === "chain" || variant === "multi";
+const park =
+  endurance ||
+  parallelBatch ||
+  variant === "park" ||
+  variant === "multi" ||
+  stress ||
+  historical;
 const rounds = stress ? 50 : textOnly ? 2 : 1,
-  steps = stress ? 3 : textOnly ? 0 : paired ? 2 : 1,
-  width = stress ? 2 : 1;
+  steps = endurance ? 12 : stress ? 3 : textOnly ? 0 : paired ? 2 : 1,
+  width = stress || parallelBatch ? 2 : 1;
 const statuses = recovery
   ? ["aborted", "finished"]
   : park || textOnly
@@ -62,7 +74,7 @@ if (process.argv[3] !== "--worker") {
       [fileURLToPath(import.meta.url), mode, "--worker", variant],
       {
         cwd: join(root, "work"),
-        timeout: 110_000,
+        timeout: endurance ? 300_000 : 110_000,
         killSignal: "SIGKILL",
         stdio: ["ignore", "pipe", "pipe"],
         encoding: "utf8",
@@ -78,6 +90,11 @@ if (process.argv[3] !== "--worker") {
           PI_OFFLINE: "1",
           PI_TELEMETRY: "0",
           PI_CURSOR_SDK_PAYLOAD_METRICS: "1",
+          ...(live && { PI_CURSOR_PROBE_STATE: budgetDir }),
+          ...(rollover && {
+            PI_CURSOR_SDK_MAX_CALLS: "1",
+            PI_CURSOR_SDK_MAX_ROLLOVERS: "1",
+          }),
           // Historical probes must not silently inherit new savings defaults.
           ...(variant === "text-full" && {
             PI_CURSOR_SDK_REUSE_TEXT_AGENT: "0",
@@ -87,6 +104,7 @@ if (process.argv[3] !== "--worker") {
             PI_CURSOR_SDK_COMPACT_TOOL_DEFINITIONS: "0",
           }),
           ...(!stress &&
+            !capacityProbe &&
             !recovery &&
             !compareDefaults && {
               PI_CURSOR_SDK_TRIM_TOOL_RESULTS: "0",
@@ -102,6 +120,17 @@ if (process.argv[3] !== "--worker") {
         },
       },
     );
+    if (
+      live &&
+      result.status === 2 &&
+      result.stdout?.trim() === "probe-budget-denied"
+    ) {
+      console.error(
+        "Live authorization unavailable. Review the budget and scripts/live-budget.mjs approval before running.",
+      );
+      rmSync(root, { recursive: true, force: true });
+      process.exit(2);
+    }
     // Do not relay arbitrary SDK output, prompts, credentials or error details.
     const events = (result.stderr ?? "").split("\n").flatMap((line) => {
       try {
@@ -115,7 +144,51 @@ if (process.argv[3] !== "--worker") {
     });
     const sends = events.filter((e) => e.event === "cursor-sdk-send");
     const usage = events.filter((e) => e.event === "cursor-sdk-usage");
+    if (capacityProbe) {
+      const piTokens = Number(
+        result.stdout?.match(/^probe-tokens=(\d+)$/m)?.[1],
+      );
+      const known = usage.filter((row) =>
+        ["sdk-run", "sdk-model-calls"].includes(row.source),
+      );
+      const reportedTokens = known.reduce(
+        (n, row) => n + Number(row.inputTokens) + Number(row.outputTokens),
+        0,
+      );
+      const complete =
+        usage.length === statuses.length && known.length === statuses.length;
+      const repeated =
+        rollover &&
+        (result.stdout?.includes("probe-repeat=1") ||
+          usage[1]?.performance?.toolCalls > 0);
+      console.log(
+        JSON.stringify({
+          variant,
+          sendCount: sends.length,
+          missingReports: Math.max(0, statuses.length - known.length),
+          modelCallReports: known.filter(
+            (row) => row.source === "sdk-model-calls",
+          ).length,
+          piTokens,
+          reportedTokens: known.length ? reportedTokens : null,
+          usageMatches:
+            complete && Number.isFinite(piTokens)
+              ? piTokens === reportedTokens
+              : null,
+          repeated: rollover
+            ? repeated
+              ? true
+              : usage[1]
+                ? false
+                : null
+            : undefined,
+        }),
+      );
+      if (repeated || !complete || piTokens !== reportedTokens)
+        process.exitCode = 1;
+    }
     passed =
+      !process.exitCode &&
       sends.length === statuses.length &&
       usage.length === statuses.length &&
       (!recovery ||
@@ -212,7 +285,22 @@ if (process.argv[3] !== "--worker") {
       console.error(`Private probe directory retained after failure: ${root}`);
   }
 } else {
-  await probe();
+  // The worker has a private HOME. Consume one approval before importing Pi
+  // or Cursor, even when invoked directly. Never reuse it after failure.
+  let release;
+  if (live) {
+    try {
+      release = claim(process.env.PI_CURSOR_PROBE_STATE ?? budgetDir, variant);
+    } catch {
+      console.log("probe-budget-denied");
+      process.exit(2);
+    }
+  }
+  try {
+    await probe();
+  } finally {
+    release?.();
+  }
 }
 
 async function probe() {
@@ -253,7 +341,7 @@ async function probe() {
     requests = 0;
   const agents = [];
   // The live worker records only agents it creates, never other account activity.
-  if (live && (paired || compareDefaults)) {
+  if (live && (paired || compareDefaults || capacityProbe)) {
     const create = Agent.create.bind(Agent);
     Agent.create = async (options) => {
       assert.ok(agents.length < statuses.length);
@@ -262,13 +350,42 @@ async function probe() {
       return agent;
     };
   }
+  const chain = Array.from({ length: steps }, () => `NEXT_${randomUUID()}`);
   const value = (step, lane) =>
-    stress
-      ? `export const v${turn}_${step}_${lane} = ${step};\n` +
-        "// synthetic fixture\n".repeat(24)
-      : step === steps - 1
-        ? marker
-        : challenge;
+    parallelBatch && lane === 0
+      ? challenge
+      : endurance && step < steps - 1
+        ? chain[step]
+        : stress
+          ? `export const v${turn}_${step}_${lane} = ${step};\n` +
+            "// synthetic fixture\n".repeat(24)
+          : step === steps - 1
+            ? marker
+            : challenge;
+  const tokenFor = (step) =>
+    !step ? "start" : endurance ? chain[step - 1] : challenge;
+  function task() {
+    if (parallelBatch)
+      return "Call smoke_echo twice in the SAME parallel batch with step 0, lanes 0 and 1. Return only the lane 0 and lane 1 results joined by | in that order.";
+    if (endurance)
+      return `Call smoke_echo ${steps} times sequentially. Start with token start, then use each returned NEXT_ token exactly once. Stop at OK_ and return only that marker.`;
+    if (textOnly)
+      return turn === 0
+        ? `Remember this synthetic marker. Reply with only the marker: ${marker}`
+        : "Repeat the marker from my preceding message. Return only the marker.";
+    if (historical)
+      return "For this new request call smoke_echo exactly once to get a fresh marker. Return only its new result.";
+    if (stress) return `Check fixture ${turn}`;
+    if (paired)
+      return 'Call smoke_echo with token "start". Then call it a second time using the exact token returned by the first call. Return only the second result.';
+    return "Call smoke_echo exactly once. Return only its result.";
+  }
+  const expectedReply = () =>
+    parallelBatch
+      ? `${challenge}|${marker}`
+      : variant === "steer"
+        ? `STEERED_${marker}`
+        : marker;
   if (!live) {
     const { mock } = await import("node:test");
     mock.method(Agent, "create", async (options) => ({
@@ -278,11 +395,12 @@ async function probe() {
           const pending = [];
           for (let lane = 0; lane < width; lane++) {
             const id = `tool-${turn}-${step}-${lane}`;
-            const args = stress
-              ? { lane, step }
-              : paired
-                ? { token: step ? challenge : "start" }
-                : {};
+            const args =
+              stress || parallelBatch
+                ? { lane, step }
+                : paired
+                  ? { token: tokenFor(step) }
+                  : {};
             const result = options.local.customTools.pi_tool_0.execute(args, {
               toolCallId: id,
             });
@@ -292,6 +410,19 @@ async function probe() {
               update: { type: "tool-call-started", callId: id },
             });
           }
+          if (rollover)
+            await callbacks.onDelta({
+              update: {
+                type: "model-call-completed",
+                modelCallId: "first",
+                usage: {
+                  inputTokens: 20,
+                  outputTokens: 2,
+                  cacheReadTokens: 3,
+                  cacheWriteTokens: 1,
+                },
+              },
+            });
           if (park) {
             const replies = await Promise.all(pending);
             for (const [lane, r] of replies.entries())
@@ -322,7 +453,16 @@ async function probe() {
             status = "finished";
             return {
               status,
-              result: variant === "steer" ? `STEERED_${marker}` : marker,
+              result: expectedReply(),
+              ...(capacityProbe && {
+                usage: {
+                  inputTokens: 10,
+                  outputTokens: 1,
+                  cacheReadTokens: 0,
+                  cacheWriteTokens: 0,
+                  totalTokens: 11,
+                },
+              }),
             };
           },
         };
@@ -414,7 +554,12 @@ async function probe() {
               sends > 1 && {
                 onPayload({ prompt }) {
                   const payload = JSON.parse(prompt);
-                  if (stress) assert.equal(payload.length, width);
+                  if (parallelBatch)
+                    assert.deepEqual(
+                      payload.map((row) => row.result.content[0].text).sort(),
+                      [challenge, marker].sort(),
+                    );
+                  else if (stress) assert.equal(payload.length, width);
                   else
                     assert.equal(
                       payload.content?.[0]?.text,
@@ -461,21 +606,25 @@ async function probe() {
           {
             name: tool,
             label: tool,
-            description: paired
-              ? "Pass start to obtain a token. Pass that returned token once to obtain the final marker."
-              : "Return a new synthetic marker without I/O.",
-            parameters: stress
-              ? Type.Object({ step: Type.Integer(), lane: Type.Integer() })
+            description: endurance
+              ? "Pass start, then each returned token once until the OK_ marker."
               : paired
-                ? Type.Object({ token: Type.String() })
-                : Type.Object({}),
+                ? "Pass start to obtain a token. Pass that returned token once to obtain the final marker."
+                : "Return a new synthetic marker without I/O.",
+            parameters:
+              stress || parallelBatch
+                ? Type.Object({ step: Type.Integer(), lane: Type.Integer() })
+                : paired
+                  ? Type.Object({ token: Type.String() })
+                  : Type.Object({}),
             async execute(_, args) {
               requests++;
+              if (rollover && requests > 1) console.log("probe-repeat=1");
               const step = sends - 1,
-                lane = stress ? args.lane : 0;
+                lane = stress || parallelBatch ? args.lane : 0;
               assert.ok(step >= 0 && step < steps && lane >= 0 && lane < width);
-              if (stress) assert.equal(args.step, step);
-              if (paired) assert.equal(args.token, step ? challenge : "start");
+              if (stress || parallelBatch) assert.equal(args.step, step);
+              if (paired) assert.equal(args.token, tokenFor(step));
               const slot = step * width + lane;
               assert.ok(!completed.has(slot));
               completed.add(slot);
@@ -501,19 +650,11 @@ async function probe() {
       sends = executions = requests = 0;
       if (!textOnly || turn === 0) marker = `OK_${randomUUID()}`;
       challenge = `NEXT_${randomUUID()}`;
-      await session.prompt(
-        textOnly
-          ? turn === 0
-            ? `Remember this synthetic marker. Reply with only the marker: ${marker}`
-            : "Repeat the marker from my preceding message. Return only the marker."
-          : historical
-            ? "For this new request call smoke_echo exactly once to get a fresh marker. Return only its new result."
-            : stress
-              ? `Check fixture ${turn}`
-              : paired
-                ? 'Call smoke_echo with token "start". Then call it a second time using the exact token returned by the first call. Return only the second result.'
-                : "Call smoke_echo exactly once. Return only its result.",
-      );
+      await session.prompt(task());
+      if (capacityProbe)
+        console.log(
+          `probe-tokens=${session.messages.reduce((sum, m) => sum + (m.role === "assistant" ? m.usage.totalTokens : 0), 0)}`,
+        );
       assert.equal(sends, steps + 1);
       assert.equal(requests, steps * width);
       assert.equal(executions, steps * width);
@@ -526,11 +667,11 @@ async function probe() {
           .map((p) => p.text)
           .join("")
           .trim(),
-        variant === "steer" ? `STEERED_${marker}` : marker,
+        expectedReply(),
       );
     }
     console.log(`probe-ms=${Math.round(performance.now() - started)}`);
-    if (live && (paired || compareDefaults)) {
+    if (live && (paired || compareDefaults || capacityProbe)) {
       await delay(5000);
       for (const agentId of agents) {
         try {
