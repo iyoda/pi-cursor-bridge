@@ -8,7 +8,7 @@ The provider ID remains **`cursor-sdk`**. The rename does not require migrating 
 [Install](#requirements-and-startup) · [Authenticate](#authentication) · [Configuration](#configuration-and-defaults) · [Tool handoff and recovery](#tool-handoff-modes) · [Validation results](docs/live-validation-results.md)
 
 See [CHANGELOG.md](CHANGELOG.md) for changes, [CONTRIBUTING.md](CONTRIBUTING.md) for development, [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) for participation, and [SECURITY.md](SECURITY.md) for vulnerability reports.
-The Cursor SDK is an agent SDK, not a model-inference API. This extension is a translation layer that keeps tool execution in Pi. See the [0.2.x provider contract](docs/architecture.md) for the current handoff rules and the [tool-loop survey](docs/tool-loop-survey.md) for handoff alternatives.
+The Cursor SDK is an agent SDK, not a model-inference API. This extension is a translation layer that keeps tool execution in Pi. See the [0.2.x provider contract](docs/architecture.md) for the current handoff rules.
 
 ## Requirements and startup
 
@@ -107,7 +107,7 @@ By default, `multi` keeps the SDK Run open while Pi executes tools. **To restore
 
 In cancel-and-replay mode, the bridge instead confirms cancellation before handing off the first batch to Pi. The next completion sends the updated history to a fresh Agent. If cancellation cannot be confirmed, no executable tool request is returned. If cancellation is confirmed but disposal fails, Pi can still receive the tool call.
 Workspace removal is best-effort; late SDK writes or process exit can leave files behind.
-See [architecture](docs/architecture.md) for the ownership and lifecycle rules, and the [tool-loop survey](docs/tool-loop-survey.md) for alternative designs.
+See [architecture](docs/architecture.md) for the ownership and lifecycle rules.
 
 The Cursor SDK may also write conversation transcripts under `$CURSOR_DATA_DIR/projects` (default: `~/.cursor/projects`). The extension does not delete anything from this shared store. Treat transcripts and any leftover temporary workspace as private. To keep this extension's SDK data separate, set `CURSOR_DATA_DIR` to a dedicated private directory before starting Pi. If removing old records manually, verify they belong to your own runs first. See [SECURITY.md](SECURITY.md).
 

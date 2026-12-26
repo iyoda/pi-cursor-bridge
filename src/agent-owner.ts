@@ -1,7 +1,8 @@
 import { rm, stat } from "node:fs/promises";
 import { abortAfter, untilAborted } from "./async.js";
 import type { AgentOwner, BridgeAgent } from "./run-contract.js";
-/** Timer and removal used for a workspace the SDK store recreates after rm. */
+
+// Late SDK writes can recreate a removed workspace, so schedule follow-up sweeps.
 export interface WorkspaceRemovalHooks {
   schedule(callback: () => void, ms: number): { unref?: () => void };
   remove(path: string): Promise<void>;
@@ -36,7 +37,6 @@ const workspaceRemoval = {
   retryDelay: 20,
 } as const;
 
-// A queued store write can recreate the directory after rm has returned.
 const WORKSPACE_SWEEP_MS = [30, 200, 1_000] as const;
 
 // Captured at load so replacing global timers cannot leave a retry pending.

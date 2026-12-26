@@ -97,7 +97,6 @@ export interface AttemptHooks {
   noteTrace?(entry: TracePhase & AttemptMetrics & { elapsedMs: number }): void;
 }
 
-/** Best-effort diagnostics only; the bridge owns cancellation and tool handoff. */
 export function createAttemptObserver(
   deps: AttemptHooks,
   promptStartedAt?: number,

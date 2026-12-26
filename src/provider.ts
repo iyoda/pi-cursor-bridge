@@ -72,7 +72,6 @@ export interface ProviderDependencies {
   complete(request: CompletionRequest): Promise<CompletionResult>;
   listModels(apiKey: string, signal: AbortSignal): Promise<ModelListItem[]>;
   login(options: SdkLoginOptions): Promise<SdkLoginResult>;
-  /** Safe preview of omitted SDK IDs, reported only after publication. */
   noteOmitted?(count: number, details: readonly string[]): void;
 }
 
@@ -169,8 +168,6 @@ export function createCursorSdkProvider(
     { id: "auto", displayName: "Cursor Auto (SDK fallback)" },
   ]);
 
-  // --- Auth -----------------------------------------------------------------
-
   const oauth: OAuthAuth = {
     name: oauthName,
     isSubscription: true,
@@ -181,7 +178,6 @@ export function createCursorSdkProvider(
       return { type: "oauth", ...credential };
     },
     async refresh() {
-      // SDK keys cannot be refreshed; the user must log in again.
       throw new Error(expiredKeyMessage);
     },
     async toAuth(credential) {
@@ -192,7 +188,6 @@ export function createCursorSdkProvider(
   const apiKey: ApiKeyAuth = {
     name: "CURSOR_API_KEY",
     async resolve({ ctx, credential, signal }) {
-      // Prefer the stored credential (from /login), then the ambient env var.
       const stored = credential?.key;
       if (stored) return { auth: { apiKey: stored }, source: "stored" };
       const env = await ctx.env("CURSOR_API_KEY");
@@ -208,8 +203,6 @@ export function createCursorSdkProvider(
   };
 
   const auth: ProviderAuth = { oauth, apiKey };
-
-  // --- Models ----------------------------------------------------------------
 
   function getModels(): readonly Model<typeof CURSOR_SDK_API>[] {
     return catalog.models;
@@ -285,8 +278,6 @@ export function createCursorSdkProvider(
       );
     }
   }
-
-  // --- Streaming -------------------------------------------------------------
 
   function streamSimple(
     model: Model<Api>,

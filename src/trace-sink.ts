@@ -2,7 +2,6 @@ import { write } from "node:fs";
 
 const MAX_LINES = 64;
 
-/** Best effort, with at most one pending filesystem write per extension. */
 export function createTraceSink() {
   const queue: string[] = [];
   let pending = false;

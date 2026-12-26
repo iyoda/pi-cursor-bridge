@@ -19,7 +19,6 @@ const QUEUED_CAPTURE_TURNS = 8;
 const QUEUED_CAPTURE_LIMIT = 64;
 const BATCH_GRACE_MS = 250;
 
-/** Owns SDK callback promises, preamble delivery and tool batch boundaries for one Run. */
 export function createToolCapture(
   request: CompletionRequest,
   signal: AbortSignal,
