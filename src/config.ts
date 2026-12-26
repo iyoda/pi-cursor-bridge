@@ -1,4 +1,6 @@
-export interface BridgeConfig {
+import { automaticThreshold, type RunCapacity } from "./run-capacity.js";
+
+export interface BridgeConfig extends RunCapacity {
   parkTool: "0" | "1" | "multi";
   compactToolDefinitions: boolean;
   trimToolResults: boolean;
@@ -9,8 +11,6 @@ export interface BridgeConfig {
   trace: boolean;
   textAgentIdleMs: number;
   toolResultLimit: number;
-  maxBatch: number;
-  maxCalls: number;
   maxRollovers: number;
   preambleQuietMs: number;
   cleanupTimeoutMs: number;
@@ -26,8 +26,9 @@ export const DEFAULT_CONFIG: Readonly<BridgeConfig> = Object.freeze({
   trace: false,
   textAgentIdleMs: 300_000,
   toolResultLimit: 16_384,
-  maxBatch: 8,
-  maxCalls: 32,
+  maxBatch: null,
+  rolloverAt: 32,
+  maxCalls: 64,
   maxRollovers: 3,
   preambleQuietMs: 1_000,
   cleanupTimeoutMs: 5_000,
@@ -47,7 +48,7 @@ export function readConfig(
     fallback: number,
     min: number,
     max: number,
-  ) => {
+  ): number => {
     const raw = get(name);
     if (raw === undefined || !/^\d+$/.test(raw)) return fallback;
     const n = Number(raw);
@@ -55,7 +56,16 @@ export function readConfig(
   };
   const d = DEFAULT_CONFIG;
   const mode = get("PARK_TOOL") ?? d.parkTool;
-  const maxCalls = integer("MAX_CALLS", d.maxCalls, 1, 64);
+  // Never turn a malformed explicit safety limit into the wider new default.
+  const explicitRun = get("MAX_CALLS") !== undefined;
+  const maxCalls = explicitRun ? integer("MAX_CALLS", 32, 1, 64) : d.maxCalls;
+  const maxBatch =
+    get("MAX_BATCH") === undefined
+      ? null
+      : Math.min(maxCalls, integer("MAX_BATCH", 8, 1, 64));
+  const threshold = explicitRun
+    ? automaticThreshold(maxCalls, maxBatch)
+    : d.rolloverAt;
   return Object.freeze({
     parkTool: mode === "multi" || mode === "1" ? mode : "0",
     compactToolDefinitions: flag(
@@ -80,7 +90,8 @@ export function readConfig(
       1024,
       262144,
     ),
-    maxBatch: Math.min(maxCalls, integer("MAX_BATCH", d.maxBatch, 1, 16)),
+    maxBatch,
+    rolloverAt: Math.min(maxCalls, integer("ROLLOVER_AT", threshold, 1, 64)),
     maxCalls,
     maxRollovers: integer("MAX_ROLLOVERS", d.maxRollovers, 0, 16),
     preambleQuietMs: integer("PREAMBLE_QUIET_MS", d.preambleQuietMs, 100, 5000),

@@ -88,6 +88,34 @@ function toolCallStarted(callId = "sdk-call") {
 }
 
 describe("official SDK completion", () => {
+  it("also withholds an incomplete listed batch in cancel-and-replay mode", async () => {
+    const h = harness();
+    h.send.mockImplementation(async (_, opts) => {
+      await opts?.onDelta?.({
+        update: { type: "tool-requests-listed", callCount: 2 },
+      });
+      await opts?.onDelta?.({ update: toolCallStarted() });
+      void Promise.resolve(
+        h.options.local!.customTools!.pi_tool_0!.execute(
+          {},
+          { toolCallId: "sdk-call" },
+        ),
+      ).catch(() => {});
+      return h.run;
+    });
+    vi.mocked(h.run.wait).mockImplementation(() => new Promise(() => {}));
+    await expect(
+      runCompletion(
+        {
+          ...request,
+          tools: [{ name: "read", description: "read", parameters: {} }],
+        },
+        h,
+      ),
+    ).rejects.toThrow("batch withheld, automatic replay suppressed");
+    expect(h.run.cancel).toHaveBeenCalledOnce();
+    expect(h.dispose).toHaveBeenCalledOnce();
+  });
   it("discards captured tools when the SDK reports an output limit before handoff", async () => {
     const h = harness();
     const noteUsage = vi.fn();

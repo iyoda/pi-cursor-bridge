@@ -12,6 +12,8 @@ it.each([
   { width: 1, steer: false },
   { width: 4, steer: false },
   { width: 4, steer: true },
+  { width: 32, steer: false },
+  { width: 64, steer: true },
 ])(
   "continues a real Pi turn across automatic compaction after $width tool calls (steer=$steer)",
   async ({ width, steer }) => {

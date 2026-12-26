@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## [0.2.5]
+
+- In `multi`, remove the default eight-call batch cap. Switch Runs after a verified batch reaches or crosses 32 calls (`PI_CURSOR_SDK_ROLLOVER_AT`) and reject the whole batch if it would exceed 64 calls in one Run (`PI_CURSOR_SDK_MAX_CALLS`). The model prompt is unchanged. Larger batches can increase concurrent work in Pi.
+- Keep `PI_CURSOR_SDK_MAX_BATCH` as an optional independent cap (1–64). Report the effective limit and minimum observed count on overflow. Give staggered, already announced callbacks the same bounded wait when the capture turn budget runs out.
+- Check SDK step listings before handoff, including when a start marker and its callback are both delayed. Never create calls from announcements.
+- Derive rollover headroom from explicit Run limits. Preserve the prior reservation for paired caps. Invalid explicit batch and Run caps fall back to 8 and 32 respectively.
+- Credit observed model calls once on a failed parked reply, independently of cancellation proof. No change to automatic replay restrictions.
+
 ## [0.2.4]
 
 - Distinguish replacement dispatch, waiting, streaming and tool handoff failures with fixed diagnostic labels. Keep automatic replay suppressed.

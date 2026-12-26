@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { expect, it, vi } from "vitest";
 import { Type } from "typebox";
+import { readConfig } from "../src/config.js";
 import { createParkLoop } from "../src/park-loop.js";
 import {
   runCompletion,
@@ -24,6 +25,8 @@ it.each(["delayed", "missing", "stream", "afterResume", "abort"] as const)(
       sends: string[] = [];
     const noteUsage = vi.fn(),
       noteTrace = vi.fn();
+    // Keep the original 29-call recovery fixture independent of the default threshold.
+    const captureLimits = readConfig({ PI_CURSOR_SDK_ROLLOVER_AT: "29" });
     const parkLoop = createParkLoop(true);
     const createAgent: CompletionDependencies["createAgent"] = async (
       options,
@@ -94,6 +97,20 @@ it.each(["delayed", "missing", "stream", "afterResume", "abort"] as const)(
                 await opts?.onDelta?.({
                   update: { type: "thinking-delta", text: "verify" },
                 });
+                // Reuse an ID from the retired Run. Deduplication is per Run.
+                if (mode !== "delayed")
+                  await opts?.onDelta?.({
+                    update: {
+                      type: "model-call-completed",
+                      modelCallId: "m-0",
+                      usage: {
+                        inputTokens: 100,
+                        outputTokens: 3,
+                        cacheReadTokens: 0,
+                        cacheWriteTokens: 0,
+                      },
+                    },
+                  });
                 if (mode === "stream")
                   throw Error("ECONNRESET 503 PRIVATE_METADATA");
                 await marker(29);
@@ -144,7 +161,10 @@ it.each(["delayed", "missing", "stream", "afterResume", "abort"] as const)(
         ],
         savings: { trimToolResults: true, compactToolDefinitions: true },
         complete: (req) =>
-          runCompletion(req, { createAgent, noteUsage, noteTrace }),
+          runCompletion(
+            { ...req, captureLimits },
+            { createAgent, noteUsage, noteTrace },
+          ),
       },
       async ({ runtime, start }) => {
         // Only the injected listModels fixture is consulted, never the service.
@@ -200,6 +220,11 @@ it.each(["delayed", "missing", "stream", "afterResume", "abort"] as const)(
           peakModelCallInput: 86000,
           callbackWaits: 0,
         });
+        const total = session.messages.reduce(
+          (sum, m) => sum + (m.role === "assistant" ? m.usage.totalTokens : 0),
+          0,
+        );
+        expect(total).toBe(mode === "delayed" ? 522000 : 522103);
         if (resumed) {
           if (mode === "delayed")
             expect(last).toMatchObject({ stopReason: "stop" });
@@ -222,7 +247,7 @@ it.each(["delayed", "missing", "stream", "afterResume", "abort"] as const)(
               : { stage: "tool-handoff", category: "incomplete-batch" };
           expect(last).toMatchObject({
             stopReason: "error",
-            usage: { totalTokens: 522000 },
+            usage: { totalTokens: 522103 },
             errorMessage: expect.stringContaining(
               `rollover / ${failure.stage} / ${failure.category}`,
             ),

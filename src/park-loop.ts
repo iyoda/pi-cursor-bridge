@@ -1,3 +1,5 @@
+import { IncompleteBatchError } from "./batch-state.js";
+import type { CapacityLimit } from "./run-capacity.js";
 import { RecoveryFailure } from "./recovery-failure.js";
 import { createHash } from "node:crypto";
 import type { SDKCustomToolResult, TokenUsage } from "@cursor/sdk";
@@ -21,10 +23,12 @@ export interface ParkClient {
   pause(
     calls: readonly CapturedCall[],
     text: string,
-    lowCapacity: boolean,
+    rolloverDue: boolean,
   ): Promise<SDKCustomToolResult[]>;
-  invalidate(limit?: "MAX_BATCH" | "MAX_CALLS"): void;
-  confirmCancellation(usage?: TokenUsage): void;
+  invalidate(limit?: CapacityLimit): void;
+  readonly limitExceeded: boolean;
+  recordUsage(usage: TokenUsage): void;
+  confirmCancellation(): void;
 }
 type Input = {
   note?: string;
@@ -154,6 +158,8 @@ function matchBatch(
     return;
   // Results can arrive in completion order. Validate the whole set before
   // releasing any callback, and resolve in SDK capture order, never by position.
+  const names = new Map(pending.map(({ id, name }) => [id, name]));
+  if (names.size !== pending.length) return;
   const byId = new Map<
     string,
     { content: { type: "text"; text: string }[]; isError: boolean }
@@ -162,9 +168,8 @@ function matchBatch(
     if (
       tool.role !== "toolResult" ||
       byId.has(tool.toolCallId) ||
-      !pending.some(
-        (c) => c.id === tool.toolCallId && c.name === tool.toolName,
-      ) ||
+      !names.has(tool.toolCallId) ||
+      names.get(tool.toolCallId) !== tool.toolName ||
       !tool.content.every((p) => p.type === "text")
     )
       return;
@@ -196,29 +201,42 @@ function start(
   let expected: string | undefined;
   let pending: Pending | undefined;
   let cancelled = false;
-  let retiredUsage: TokenUsage | undefined;
+  let observedUsage: TokenUsage | undefined;
+  function takeUsage() {
+    const value = observedUsage;
+    observedUsage = undefined;
+    return value;
+  }
   let reserved = false;
-  let lowCapacity = false;
+  let rolloverDue = false;
   let limitError: Error | undefined;
   const invalidate: ParkClient["invalidate"] = (limit) => {
     if (controller.signal.aborted) return;
-    if (limit)
+    if (limit) {
+      const { setting, maximum } = limit;
+      const scope = setting === "MAX_BATCH" ? "batch" : "Run";
       limitError = new Error(
-        `Cursor tool limit exceeded (PI_CURSOR_SDK_${limit}); batch withheld, automatic replay suppressed. Check completed tools before continuing.`,
+        `Cursor tool limit exceeded (PI_CURSOR_SDK_${setting}=${maximum}, at least ${maximum + 1} requested in this ${scope}); batch withheld, automatic replay suppressed. Check completed tools before continuing.`,
       );
+    }
     controller.abort(limitError ?? interrupted());
   };
   const abort = () => controller.abort(target.signal?.reason);
   target.signal?.addEventListener("abort", abort, { once: true });
   const park: ParkClient = {
     invalidate,
-    confirmCancellation(usage) {
-      retiredUsage = usage;
+    get limitExceeded() {
+      return !!limitError;
+    },
+    recordUsage(usage) {
+      observedUsage = usage;
+    },
+    confirmCancellation() {
       cancelled = true;
     },
     multi,
-    pause(calls, text, low) {
-      lowCapacity = multi && low;
+    pause(calls, text, due) {
+      rolloverDue = multi && due;
       controller.signal.throwIfAborted();
       pending = calls.map(({ id, name }) => ({ id, name }));
       reserved = false;
@@ -251,7 +269,17 @@ function start(
       target.signal?.removeEventListener("abort", abort);
       release();
     });
-  const initial = Promise.race([turn.promise, final]);
+  // Only the live consumer of a failed SDK Run gets its usage. When a tool
+  // turn already won the race, its Pi message is immutable; a verified
+  // restart or checkpoint is then the sole consumer of the snapshot.
+  function replyFor(consumer: CompletionRequest) {
+    return Promise.race([turn.promise, final]).catch((error: unknown) => {
+      const usage = takeUsage();
+      if (usage) consumer.onRunUsage?.(usage);
+      throw error;
+    });
+  }
+  const initial = replyFor(request);
   async function stop() {
     invalidate();
     await final.catch(() => {});
@@ -261,8 +289,8 @@ function start(
     sessionId,
     stop,
     rollovers,
-    get lowCapacity() {
-      return lowCapacity;
+    get rolloverDue() {
+      return rolloverDue;
     },
     reserveRestart(
       input: Input,
@@ -290,8 +318,7 @@ function start(
         async cancel() {
           if (controller.signal.aborted || !pending) throw interrupted();
           await stop();
-          if (!cancelled) throw interrupted();
-          return retiredUsage;
+          return { confirmed: cancelled, usage: takeUsage() };
         },
         stop,
       };
@@ -311,7 +338,7 @@ function start(
           : undefined;
       await stop();
       return cancelled && snapshot
-        ? { ...snapshot, usage: retiredUsage }
+        ? { ...snapshot, usage: takeUsage() }
         : undefined;
     },
     match(input: Input, nextKey: string) {
@@ -360,13 +387,17 @@ function start(
           const previous = result;
           result = deferred<SDKCustomToolResult[]>();
           turn = deferred<CompletionResult>();
-          const reply = Promise.race([turn.promise, final]);
+          const reply = replyFor(next);
           previous.resolve(batch.map((e) => e.result));
           try {
             return await reply;
           } catch (error) {
             if (limitError) throw limitError;
-            if (error instanceof RecoveryFailure) throw error;
+            if (
+              error instanceof RecoveryFailure ||
+              error instanceof IncompleteBatchError
+            )
+              throw error;
             throw new Error(
               "Cursor tool continuation failed; automatic replay suppressed.",
               { cause: error },
@@ -451,7 +482,6 @@ export function createParkLoop(
     if (!sessionId) throw interrupted();
     const { recovery, rollovers = 0, previousSignal } = transition ?? {};
     let reservation = transition?.reservation;
-    let usage = transition?.usage;
     const history = hash(replay.transcript);
     const generation = epoch;
     let owner: Owner | undefined;
@@ -463,10 +493,8 @@ export function createParkLoop(
         await owner?.stop();
       },
       async run(request: CompletionRequest, complete: Complete) {
-        if (reservation) {
-          usage = await reservation.cancel();
-          reservation = undefined;
-        }
+        const retirement = reservation ? await reservation.cancel() : undefined;
+        reservation = undefined;
         if (
           active ||
           generation !== epoch ||
@@ -475,8 +503,11 @@ export function createParkLoop(
         )
           throw interrupted();
         epoch++;
-        // Charge this Pi message once, even when the replacement itself parks.
-        if (usage) request.onRetiredUsage?.(usage);
+        // Accounting belongs to this validated Pi request even on failed
+        // cleanup. It never authorizes a replacement without cancellation.
+        const usage = retirement?.usage ?? transition?.usage;
+        if (usage) request.onRunUsage?.(usage);
+        if (retirement && !retirement.confirmed) throw interrupted();
         if (!request.tools.length) return complete(request);
         owner = start(
           sessionId,
@@ -531,7 +562,7 @@ export function createParkLoop(
       const key = requestKey(input);
       if (active) {
         const change = boundary(input);
-        if (change || (active.lowCapacity && active.rollovers < maxRollovers))
+        if (change || (active.rolloverDue && active.rollovers < maxRollovers))
           return restart(input, active, key, change);
         return match(input, active, key);
       }

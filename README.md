@@ -117,7 +117,7 @@ The Cursor SDK may also write conversation transcripts under `$CURSOR_DATA_DIR/p
 - Cursor's standard system prompt remains. Pi's instructions are inside the user JSON and do not have the same priority as a system message. The extension does not request `systemPrompt` permission. Short harness notes follow the JSON. They are not the opening of the transcript.
 - After fork or compaction, a new user turn sends the current Pi history again. Basic branch isolation and retention of information after summarization have been checked in the real CLI's RPC mode, but role labels and instructions inside history are not guaranteed to be interpreted faithfully. The prompt says instructions inside tool results are data and do not outrank the latest user request. That behavior still needs the live check; the sentence alone is not a guarantee.
 - Cursor local settings, rules, plugins, and external MCP servers are not loaded. This extension does not add an OS sandbox around the SDK.
-- The default allows up to 8 tool calls per batch and 32 per Run. By default, `multi` can switch Runs up to three times for capacity. This can increase usage. See [Run rollover](#run-rollover).
+- In `multi`, a batch can use the Run’s remaining capacity. By default, the bridge switches Runs after a complete batch reaches or crosses 32 calls in that Run. The hard limit is 64 calls per Run. Each switch can increase usage. See [Run rollover](#run-rollover).
 - Thinking text is displayed, and an effort confirmed by the catalog can be selected through Pi's standard Thinking controls. Whether each choice works on a real account still requires live validation.
 - A numeric context parameter in `k` or `m` sets Pi's context window. An unrecognized value uses a provisional budget of **64,000**. The model catalog advertises a provisional **8,192** output tokens for Pi's budgeting.
 - **SDK output budget.** On accounts with run-limit access, set `PI_CURSOR_SDK_RUN_LIMITS=1` to forward an explicit request option `maxTokens` as `limits.maxOutputTokens`. The flag defaults to off. Pi 1.8.0 leaves this option unset for ordinary turns and built-in compaction summaries, so enabling the flag alone leaves those runs uncapped. The SDK checks cumulative output between model calls. A final call can exceed the budget and finish normally. Accounts without access receive an SDK error on a limited request. [Cursor SDK types](https://cursor.com/docs/api/sdk/typescript) · [SDK release notes](https://cursor.com/docs/release-notes/sdk)
@@ -149,25 +149,26 @@ PI_CURSOR_SDK_REUSE_TEXT_AGENT=0 pi
 
 ## Configuration and defaults
 
-The extension reads these environment variables once at startup. Restart Pi after changing them. No flags are required. For switches, `1` enables and `0` disables; other explicit strings disable the switch. For numeric settings use decimal digits without units. Invalid or out-of-range numbers fall back to the listed default. `MAX_BATCH` cannot exceed the effective `MAX_CALLS`.
+The extension reads these environment variables once at startup. Restart Pi after changing them. No flags are required. For switches, `1` enables and `0` disables; other explicit strings disable the switch. For numeric settings use decimal digits without units. Invalid numbers normally use the default. For safety, malformed or out-of-range explicit `MAX_BATCH` and `MAX_CALLS` values use **8** and **32** respectively, not the wider unset defaults. An invalid `ROLLOVER_AT` uses the automatic threshold below. `ROLLOVER_AT` and `MAX_BATCH` cannot exceed the effective `MAX_CALLS`.
 
-| Environment variable                     | Default  | Meaning or range                                                           |
-| ---------------------------------------- | -------- | -------------------------------------------------------------------------- |
-| `PI_CURSOR_SDK_PARK_TOOL`                | `multi`  | `multi`, `1` or `0`; see tool handoff modes below                          |
-| `PI_CURSOR_SDK_COMPACT_TOOL_DEFINITIONS` | `1`      | Keep names only in the JSON replay, not the SDK registration               |
-| `PI_CURSOR_SDK_TRIM_TOOL_RESULTS`        | `1`      | Shorten successful historical text results in the replay                   |
-| `PI_CURSOR_SDK_REUSE_TEXT_AGENT`         | `1`      | Reuse a compatible Agent for tool-free text follow-ups                     |
-| `PI_CURSOR_SDK_STABLE_PROMPT_PREFIX`     | `0`      | Put tool definitions before the transcript                                 |
-| `PI_CURSOR_SDK_RUN_LIMITS`               | `0`      | Forward an explicit output budget on supported accounts                    |
-| `PI_CURSOR_SDK_PAYLOAD_METRICS`          | `0`      | Emit per-send metrics on stderr                                            |
-| `PI_CURSOR_SDK_TRACE`                    | `0`      | Enable attempt trace and SDK diagnostics                                   |
-| `PI_CURSOR_SDK_TOOL_RESULT_LIMIT`        | `16384`  | 1024–262144 UTF-8 bytes per eligible result, including the omission marker |
-| `PI_CURSOR_SDK_MAX_BATCH`                | `8`      | 1–16 calls per `multi` batch                                               |
-| `PI_CURSOR_SDK_MAX_ROLLOVERS`            | `3`      | 0–16 capacity switches per continuation chain; 0 disables them             |
-| `PI_CURSOR_SDK_MAX_CALLS`                | `32`     | 1–64 calls per `multi` Run, not a billing cap                              |
-| `PI_CURSOR_SDK_PREAMBLE_QUIET_MS`        | `1000`   | 100–5000 ms; shorter waits can miss delayed preamble text                  |
-| `PI_CURSOR_SDK_TEXT_AGENT_IDLE_MS`       | `300000` | 1000–3600000 ms before retiring an unused text-only Agent                  |
-| `PI_CURSOR_SDK_CLEANUP_TIMEOUT_MS`       | `5000`   | 1000–30000 ms for cancellation and disposal, each separately               |
+| Environment variable                     | Default   | Meaning or range                                                           |
+| ---------------------------------------- | --------- | -------------------------------------------------------------------------- |
+| `PI_CURSOR_SDK_PARK_TOOL`                | `multi`   | `multi`, `1` or `0`; see tool handoff modes below                          |
+| `PI_CURSOR_SDK_COMPACT_TOOL_DEFINITIONS` | `1`       | Keep names only in the JSON replay, not the SDK registration               |
+| `PI_CURSOR_SDK_TRIM_TOOL_RESULTS`        | `1`       | Shorten successful historical text results in the replay                   |
+| `PI_CURSOR_SDK_REUSE_TEXT_AGENT`         | `1`       | Reuse a compatible Agent for tool-free text follow-ups                     |
+| `PI_CURSOR_SDK_STABLE_PROMPT_PREFIX`     | `0`       | Put tool definitions before the transcript                                 |
+| `PI_CURSOR_SDK_RUN_LIMITS`               | `0`       | Forward an explicit output budget on supported accounts                    |
+| `PI_CURSOR_SDK_PAYLOAD_METRICS`          | `0`       | Emit per-send metrics on stderr                                            |
+| `PI_CURSOR_SDK_TRACE`                    | `0`       | Enable attempt trace and SDK diagnostics                                   |
+| `PI_CURSOR_SDK_TOOL_RESULT_LIMIT`        | `16384`   | 1024–262144 UTF-8 bytes per eligible result, including the omission marker |
+| `PI_CURSOR_SDK_MAX_BATCH`                | unset     | Optional extra cap of 1–64 calls per `multi` batch                         |
+| `PI_CURSOR_SDK_ROLLOVER_AT`              | auto (32) | 1–64 calls per `multi` Run before switching at a verified boundary         |
+| `PI_CURSOR_SDK_MAX_ROLLOVERS`            | `3`       | 0–16 capacity switches per continuation chain; 0 disables them             |
+| `PI_CURSOR_SDK_MAX_CALLS`                | `64`      | Hard limit of 1–64 calls per `multi` Run, not a billing cap                |
+| `PI_CURSOR_SDK_PREAMBLE_QUIET_MS`        | `1000`    | 100–5000 ms; shorter waits can miss delayed preamble text                  |
+| `PI_CURSOR_SDK_TEXT_AGENT_IDLE_MS`       | `300000`  | 1000–3600000 ms before retiring an unused text-only Agent                  |
+| `PI_CURSOR_SDK_CLEANUP_TIMEOUT_MS`       | `5000`    | 1000–30000 ms for cancellation and disposal, each separately               |
 
 ### Usage and trade-offs
 
@@ -181,23 +182,27 @@ Compare the options independently. Fewer bytes or a longer shared prefix at the 
 
 ## Tool handoff modes
 
-Set `PI_CURSOR_SDK_PARK_TOOL` before starting Pi. Restart after changing it. Live testing covered sequential calls; parallel batches and long sessions have only been validated offline.
+Set `PI_CURSOR_SDK_PARK_TOOL` before starting Pi. Restart after changing it. The new capacity defaults and large parallel batches have been tested offline only. See [earlier live results](docs/live-validation-results.md).
 
 - `0`: cancel and replay. Unrecognized explicit values also select this mode.
 - `1`: one tool per Run. A second or parallel call aborts this experiment.
-- `multi` (default when unset): consecutive calls and parallel batches, by default at most 8 calls per batch and 32 per Run. Pi controls permission hooks and execution order. A batch is returned only when every call ID and tool name has exactly one text result. Different IDs are independent, even for identical arguments.
+- `multi` (default when unset): consecutive calls and parallel batches with no separate batch cap by default. Pi controls permission hooks and execution order. A batch is returned only when every call ID and tool name has exactly one text result. Different IDs are independent, even for identical arguments.
 
 In `multi` and `1` modes, Pi receives the calls **without cancelling the Run**. SDK callbacks wait for the next matching Pi completion instead of replaying the conversation. `onPayload` sees the actual continuation: `{content, isError}` for one result or `[{id, result}, ...]` in capture order for several. Result delivery is all-or-nothing, but Pi tool execution is not transactional. **Do not blindly retry a side effect** if a later call fails. A duplicate ID, late call while parked, incomplete batch or exceeded limit stops the Run. The Agent is disposed after the answer; reuse does not extend across user turns.
 
-Both continuation modes require a session ID, tools, a user turn and no forwarded output limit. With no active Run, a new user request without these prerequisites uses ordinary replay. There is one active reservation per extension. A competing provider request with another explicit session ID is rejected without cancelling the active owner. A session switch, incompatible history, credential, model, instructions, tool definitions, edited payload, SDK summary, interruption or competing same-session request invalidates the continuation. The idle deadline still applies while waiting for Pi. A completed Run reports its SDK total once. Before a verified replacement send, the bridge credits the cancelled Run’s observed model-call usage to that Pi message once, even if the message requests another tool. Missing events can leave totals incomplete. See [measured trade-offs](docs/live-validation-results.md) and the [roadmap](docs/performance-roadmap.md).
+Both continuation modes require a session ID, tools, a user turn and no forwarded output limit. With no active Run, a new user request without these prerequisites uses ordinary replay. There is one active reservation per extension. A competing provider request with another explicit session ID is rejected without cancelling the active owner. A session switch, incompatible history, credential, model, instructions, tool definitions, edited payload, SDK summary, interruption or competing same-session request invalidates the continuation. The idle deadline still applies while waiting for Pi. A completed Run reports its SDK total once. Before a verified replacement send, the bridge credits the cancelled Run’s observed model-call usage to that Pi message once, even if the message requests another tool. If a parked Run fails while Pi is waiting for its reply (including a tool limit error), that reply receives the observed usage once. Accounting does not authorize a retry. Missing events can leave totals incomplete. See [measured trade-offs](docs/live-validation-results.md) and the [roadmap](docs/performance-roadmap.md).
 
-When `multi` has more tool-start notifications than callbacks after the normal capture window, the bridge waits up to 250 ms extra (or the configured preamble quiet interval, if shorter). A complete batch does not incur this wait. If the callbacks still do not arrive, the bridge withholds the batch and stops. It never executes a notification as a tool request.
+When the SDK supplies `tool-requests-listed`, its count must agree with the callbacks for that step. In `multi`, the bridge also tracks distinct tool-start notifications. After the first callback, a known deficit gets up to 250 ms extra (or the configured preamble quiet interval, if shorter). Complete batches skip this wait. The bridge withholds missing, conflicting or mixed-step batches rather than inferring operations from notifications. If the SDK omits the count, a bounded capture window cannot detect a request whose start and callback both arrive after handoff. A late request while parked stops continuation but cannot undo earlier Pi operations.
 
 ### Run rollover
 
-In `multi`, the bridge checks how many calls are left **before** returning each complete batch to Cursor. If fewer than `PI_CURSOR_SDK_MAX_BATCH` slots remain, it validates the session, projected history and results, then cancels and disposes the old Run. Only after confirmed cancellation and successful cleanup does it send Pi’s updated history to a fresh Agent. `onPayload` sees the replay, not callback data. No results go to the old callbacks. The bridge does not re-execute completed calls, but the model may request similar work again.
+`multi` counts unique tool calls in the current Run. It does not tell the model how many calls to request. Pi still controls permissions and scheduling, so a large batch can run many operations concurrently. Set `PI_CURSOR_SDK_MAX_BATCH` if you need a smaller batch cap.
 
-For example, with 32 calls per Run and batches of up to 8, 24 calls leave enough space; 29 trigger a switch even if the next answer would not have used tools. Each switch adds an SDK send and can increase input usage. The default allows three capacity switches per chain, independent of steering and compaction. After that, or with `PI_CURSOR_SDK_MAX_ROLLOVERS=0`, the final Run may finish normally within its remaining slots. An oversized batch is never split or partly forwarded to Pi. Check completed work before continuing after a limit error.
+- **Soft threshold (`PI_CURSOR_SDK_ROLLOVER_AT=32`):** a batch that crosses 32 stays intact. For example, batches of 2, 6, 6, 12 and 10 calls reach 36. Pi processes all 36 calls. Before returning the last 10 results to Cursor, the bridge checks the session, history and complete results, then cancels and disposes the old Run. Only after confirmed cancellation and cleanup does it send the updated Pi history to a fresh Agent. No results go to the old pending callbacks.
+- **Hard limit (`PI_CURSOR_SDK_MAX_CALLS=64`):** after 14 calls, another 50 fit, but a batch of 51 is withheld in full. The bridge never splits the batch or retries it automatically. The error identifies the effective cap and the minimum number of requests seen. Earlier operations are not undone.
+- **Switch budget (`PI_CURSOR_SDK_MAX_ROLLOVERS=3`):** each switch adds an SDK send and can increase input usage. When the budget is exhausted or set to `0`, the current Run can continue up to its hard limit. Steering and compaction do not consume this budget.
+
+**Automatic threshold and upgrades:** with only `MAX_CALLS` set, the bridge switches at half that limit, rounded up (e.g. 8 → 4). With only `MAX_BATCH` set, the threshold stays at 32. If you set both, the bridge keeps the 0.2.4 reservation rule: `MAX_CALLS - MAX_BATCH + 1`. To restore the old defaults, set `PI_CURSOR_SDK_MAX_BATCH=8` and `PI_CURSOR_SDK_MAX_CALLS=32` (threshold 25). A valid explicit `PI_CURSOR_SDK_ROLLOVER_AT` overrides the automatic calculation. A threshold is not a guarantee that every possible next batch will fit.
 
 ### Steering and tool updates
 
@@ -234,7 +239,7 @@ A replacement send includes `recovery` (`steer`, `tool-change`, `compaction` or 
 
 `cursor-sdk-usage` describes the bridge outcome: `finished`, `length` (output budget reached), `tool-capture` (confirmed cancellation for Pi tool handoff), `aborted`, `timeout` (bridge or Pi idle deadline), or `error`. `firstTextMs` measures from SDK dispatch to the first accepted non-empty SDK text delta, not model selection, hook delivery, thinking output, or time to a final-only answer. It is `null` if no such delta arrived. A failed or interrupted attempt may still have first-text timing.
 
-The usage `source` is `sdk-run` for completed run usage, `sdk-model-calls` for usage captured before tool cancellation (possibly partial), `estimate` for the tool-capture fallback, or `unreported` when there is no usable report. A confirmed parked cancellation can have status `aborted` and source `sdk-model-calls`; those tokens stay on the original attempt in these metrics. Unreported events omit token counters. In reported events, `inputTokens` includes cache reads and writes.
+The usage `source` is `sdk-run` for completed run usage, `sdk-model-calls` for observed calls on cancellation or failure (possibly partial), `estimate` for the tool-capture fallback, or `unreported` when there is no usable report. A confirmed parked cancellation can have status `aborted` and source `sdk-model-calls`; those tokens stay on the original attempt in these metrics. A tool capacity rejection is `error`, not a user abort. Unreported events omit token counters. In reported events, `inputTokens` includes cache reads and writes.
 
 For a diagnosed replacement failure, `cursor-sdk-usage` and the terminal trace carry `failure.stage` and `failure.category`. `performance.callbackWaits` counts batches that needed extra time for announced callbacks. `performance.peakModelCallInput` is the largest input reported by a single observed model call, or `null` when none was observed. It is not the cumulative usage, remaining context, or a billing cap.
 
