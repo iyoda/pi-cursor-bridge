@@ -40,6 +40,7 @@ it.each([
   "stress",
 ] as const)("runs the registered extension through Pi: %s", async (mode) => {
   vi.stubEnv("PI_CURSOR_SDK_PARK_TOOL", "multi");
+  vi.stubEnv("PI_CURSOR_SDK_SPLIT_USAGE", undefined);
   vi.stubEnv("PI_CURSOR_SDK_REUSE_TEXT_AGENT", "1");
   for (const name of ["MAX_CALLS", "MAX_BATCH", "MAX_ROLLOVERS", "ROLLOVER_AT"])
     vi.stubEnv(`PI_CURSOR_SDK_${name}`, undefined);
@@ -163,6 +164,34 @@ it.each([
               );
             }
             status = "finished";
+            if (mode === "rollover" && !first) {
+              const call = {
+                inputTokens: 18000,
+                outputTokens: 400,
+                cacheReadTokens: 17000,
+                cacheWriteTokens: 30,
+              };
+              for (const id of ["m", "final"])
+                await opts?.onDelta?.({
+                  update: {
+                    type: "model-call-completed",
+                    modelCallId: id,
+                    usage: call,
+                  },
+                });
+              return {
+                id: "r",
+                status: "finished",
+                result: "done",
+                usage: {
+                  inputTokens: 36000,
+                  outputTokens: 800,
+                  cacheReadTokens: 34000,
+                  cacheWriteTokens: 60,
+                  totalTokens: 36800,
+                },
+              };
+            }
             return { id: "r", status: "finished", result: "done" };
           },
         };
@@ -263,6 +292,10 @@ it.each([
           expect(paths.slice(-2).some((path) => existsSync(path))).toBe(false);
         }
         expect(new Set(paths).size).toBe(100);
+        expect(session.getSessionStats().tokens.total).toBe(50 * 104);
+        expect(
+          manager.getEntries().filter((e) => e.type === "usage"),
+        ).toHaveLength(50);
         return;
       }
       await session.prompt("Observe");
@@ -390,9 +423,18 @@ it.each([
           "dispose",
         ]);
         expect(sends[1]).toContain("observation");
+        // Same call ID across Runs: credit the retirement once, plus the
+        // replacement's first call, never its final context anchor twice.
+        const current = mode === "rollover" ? 18400 : 0;
         expect(session.messages.at(-1)).toMatchObject({
-          usage: { totalTokens: 104 },
+          usage: { totalTokens: current },
         });
+        expect(
+          manager.getEntries().filter((e) => e.type === "usage"),
+        ).toMatchObject([
+          { kind: "cursor-sdk-prior", usage: { totalTokens: 104 + current } },
+        ]);
+        expect(session.getSessionStats().tokens.total).toBe(104 + 2 * current);
         if (mode === "steer") expect(sends[1]).toContain("adjust course");
         if (mode === "removeTools") expect(loadouts[1]).toEqual([]);
         if (mode === "replaceTools")

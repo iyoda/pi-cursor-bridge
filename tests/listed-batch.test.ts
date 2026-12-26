@@ -7,6 +7,7 @@ import {
   type BridgeRun,
   type CompletionDependencies,
 } from "../src/bridge.js";
+import { readConfig } from "../src/config.js";
 import { createParkLoop } from "../src/park-loop.js";
 import { withOfflinePiSession } from "./offline-session.js";
 
@@ -51,6 +52,8 @@ it.each([
   { width: 2, mode: "sdk-empty-usage" },
   { width: 2, mode: "sdk-mcp" },
   { width: 2, mode: "sdk-mcp-wrong-args" },
+  { width: 2, mode: "mcp" },
+  { width: 2, mode: "mcp-wrong-args" },
   { width: 2, mode: "sdk-unrelated" },
   { width: 3, mode: "sdk-resume" },
   { width: 12, mode: "zero" },
@@ -92,6 +95,7 @@ it.each([
     mode === "sdk-empty-start" ||
     mode === "sdk-empty-usage" ||
     mode === "sdk-mcp" ||
+    mode === "mcp" ||
     mode === "two-steps";
   const rolls = success && prior + width >= 32;
   const createAgent: CompletionDependencies["createAgent"] = async (
@@ -222,7 +226,7 @@ it.each([
               }
             }
             const callId = `id-${n}`;
-            const mcp = mode.startsWith("sdk-mcp");
+            const mcp = mode.startsWith("sdk-mcp") || mode.startsWith("mcp");
             const separate =
               mcp || mode === "sdk-unrelated" || mode === "sdk-separate-ids";
             const markerModel =
@@ -244,7 +248,11 @@ it.each([
                         providerIdentifier: "custom-user-tools",
                         toolName: "pi_tool_0",
                         args: {
-                          n: mode === "sdk-mcp-wrong-args" ? 0 : size - 1 - i,
+                          n:
+                            mode === "sdk-mcp-wrong-args" ||
+                            mode === "mcp-wrong-args"
+                              ? 0
+                              : size - 1 - i,
                         },
                       },
                     }
@@ -290,7 +298,14 @@ it.each([
       parkLoop,
       login: vi.fn(),
       listModels: async () => [],
-      complete: (req) => runCompletion(req, { createAgent, noteUsage }),
+      complete: (req) =>
+        runCompletion(
+          {
+            ...req,
+            captureLimits: readConfig({ PI_CURSOR_SDK_MCP_WAIT_MS: "350" }),
+          },
+          { createAgent, noteUsage },
+        ),
     },
     async ({ runtime, start }) => {
       const { session } = await start({
@@ -385,7 +400,11 @@ it.each([
         });
         expect(JSON.stringify(last)).not.toContain("PRIVATE_");
       }
-      if (mode === "sdk-mcp-wrong-args" || mode === "sdk-unrelated") {
+      if (
+        mode === "sdk-mcp-wrong-args" ||
+        mode === "mcp-wrong-args" ||
+        mode === "sdk-unrelated"
+      ) {
         expect(last).toMatchObject({
           errorMessage: expect.stringContaining(
             "unverified-tools; listed=2, started=2, captured=2",

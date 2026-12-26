@@ -407,7 +407,19 @@ async function probe() {
             void result.catch(() => {});
             pending.push(result);
             await callbacks.onDelta({
-              update: { type: "tool-call-started", callId: id },
+              update: {
+                type: "tool-call-started",
+                callId: id,
+                modelCallId: `m-${step}`,
+                toolCall: {
+                  type: "mcp",
+                  args: {
+                    providerIdentifier: "custom-user-tools",
+                    toolName: "pi_tool_0",
+                    args,
+                  },
+                },
+              },
             });
           }
           if (rollover)
@@ -652,9 +664,7 @@ async function probe() {
       challenge = `NEXT_${randomUUID()}`;
       await session.prompt(task());
       if (capacityProbe)
-        console.log(
-          `probe-tokens=${session.messages.reduce((sum, m) => sum + (m.role === "assistant" ? m.usage.totalTokens : 0), 0)}`,
-        );
+        console.log(`probe-tokens=${session.getSessionStats().tokens.total}`);
       assert.equal(sends, steps + 1);
       assert.equal(requests, steps * width);
       assert.equal(executions, steps * width);

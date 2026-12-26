@@ -1,3 +1,4 @@
+import { registerContextUsage } from "./context-usage.js";
 import { readConfig } from "./config.js";
 import { writeSync } from "node:fs";
 import { Agent, configureCursorSdk, Cursor } from "@cursor/sdk";
@@ -30,7 +31,7 @@ function registerContextEstimate(pi: ExtensionAPI): void {
       return;
     }
     // After compaction the native percentage is unknown. A cumulative SDK
-    // total can also push it over 100%. Never rewrite Pi's usage to compensate.
+    // total can still push it over 100% if an exact split was unavailable.
     const { messages } = ctx.sessionManager.buildSessionProjection();
     const tokens = messages.reduce(
       (sum, message) => sum + estimateTokens(message),
@@ -96,6 +97,7 @@ export default function cursorSdkExtension(pi: ExtensionAPI): void {
     CURSOR_SDK_PROVIDER,
     createCursorSdkRegistration({
       measurePayload,
+      stageUsage: config.splitUsage ? registerContextUsage(pi) : undefined,
       useRunLimits: config.runLimits,
       textReuse,
       parkLoop,

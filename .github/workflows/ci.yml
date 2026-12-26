@@ -27,6 +27,12 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts
       - run: npm run check
+      - name: Offline SDK round trips and stress
+        if: matrix.node == '26'
+        run: |
+          for variant in baseline prefix park chain multi stress tools-full tools-default text-full text-default steer tool-change parallel rollover long-multi; do
+            node scripts/tool-roundtrip.mjs --rehearse "$variant"
+          done
       - run: npm audit
       # prepack runs the full check again, then pack:check verifies the tarball.
       - run: npm run pack:check

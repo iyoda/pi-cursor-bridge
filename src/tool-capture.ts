@@ -17,6 +17,7 @@ import type { createAttemptObserver } from "./attempt-observer.js";
  */
 const QUEUED_CAPTURE_TURNS = 8;
 const QUEUED_CAPTURE_LIMIT = 64;
+const BATCH_GRACE_MS = 250;
 
 /** Owns SDK callback promises, preamble delivery and tool batch boundaries for one Run. */
 export function createToolCapture(
@@ -27,11 +28,12 @@ export function createToolCapture(
 ) {
   const { trace } = observer;
   const limits = request.captureLimits ?? DEFAULT_CONFIG;
-  const { preambleQuietMs } = limits;
+  const { preambleQuietMs, mcpWaitMs = DEFAULT_CONFIG.mcpWaitMs } = limits;
   let accepting = true;
   let pendingLimit: ReturnType<typeof setImmediate> | undefined;
   let sawOutput = false;
   let hookFailed = false;
+  let waited = false;
   let wakeBatch: (() => void) | undefined;
   const calls: CapturedCall[] = [];
   const capturedIds = new Map<string, CapturedCall>();
@@ -41,6 +43,15 @@ export function createToolCapture(
   // deficit. A late extra start or callback must invalidate the whole group.
   const needsGrace = (state = batchStatus()) =>
     state === "missing" || (state === "ready" && evidence.narrowed);
+  function wakeIfSettled(state = batchStatus()) {
+    if (!wakeBatch) return;
+    if (
+      evidence.extendedMcpWait
+        ? state !== "missing" || !evidence.hasPendingMcp(calls.length)
+        : !needsGrace(state)
+    )
+      wakeBatch();
+  }
   const limitFor = (width: number) =>
     exceedsCapacity(limits, capturedIds.size - calls.length, width);
   let conflictingCall = false;
@@ -49,6 +60,7 @@ export function createToolCapture(
   const releases: (() => void)[] = [];
   const deltaWaiters: (() => void)[] = [];
   const toolWaiters: (() => void)[] = [];
+  let repeatedModelCall = false;
   const modelCalls = new Map<string, Omit<TokenUsage, "totalTokens">>();
   let preamble = "";
   let pendingDeltas = 0;
@@ -136,7 +148,7 @@ export function createToolCapture(
       // call restarts the wait. Cleanup still cancels the run before those
       // promises reject, so the SDK does not see a tool failure first.
       let idleTurns = 0;
-      let until: number | undefined;
+      let waitStart: number | undefined;
       for (
         let turn = 0;
         idleTurns < QUEUED_CAPTURE_TURNS &&
@@ -160,14 +172,29 @@ export function createToolCapture(
           !signal.aborted &&
           needsGrace()
         ) {
-          // One shared deadline per batch, including any later announcements.
-          if (until === undefined) {
+          // Both windows share one origin. More notifications never restart
+          // the clock. A complete ordinary group never incurs the longer wait.
+          if (waitStart === undefined) {
+            waited = true;
             observer.mark("callback-wait");
-            until = performance.now() + Math.min(250, preambleQuietMs);
+            waitStart = performance.now();
           }
-          const left = Math.ceil(until - performance.now());
-          if (left <= 0) break;
-          await waitForAnnounced(left);
+          const ordinary = Math.min(BATCH_GRACE_MS, preambleQuietMs);
+          const left = Math.ceil(waitStart + ordinary - performance.now());
+          if (left > 0) await waitForAnnounced(left);
+          const remaining = Math.ceil(
+            waitStart + mcpWaitMs - performance.now(),
+          );
+          if (
+            accepting &&
+            !signal.aborted &&
+            request.park?.multi &&
+            mcpWaitMs > BATCH_GRACE_MS &&
+            remaining > 0 &&
+            evidence.extendMcpWait(calls.length)
+          ) {
+            await waitForAnnounced(remaining);
+          }
           if (calls.length !== seen) idleTurns = 0;
         }
       }
@@ -180,6 +207,9 @@ export function createToolCapture(
   return {
     calls,
     modelCalls,
+    get repeatedModelCall() {
+      return repeatedModelCall;
+    },
     get handoff() {
       return handoff;
     },
@@ -202,12 +232,14 @@ export function createToolCapture(
     get hookFailed() {
       return hookFailed;
     },
+    get waitedForBatch() {
+      return waited;
+    },
     get missingCallbacks() {
       return batchStatus() === "missing";
     },
     get batchError() {
-      // Replay historically tolerates unrelated start markers; an explicit
-      // listing or a conflicting step is binding in every handoff mode.
+      // Only replay tolerates unrelated, unlisted non-MCP markers.
       return evidence.error(calls.length, !request.park);
     },
     get canPark() {
@@ -236,6 +268,7 @@ export function createToolCapture(
       calls.length = 0;
       handoff = nextBatch();
       evidence = new BatchState();
+      waited = false;
       preamble = "";
       parked = false;
       preambleOpen = true;
@@ -302,7 +335,7 @@ export function createToolCapture(
                 capturedIds.set(call.id, call);
                 calls.push(call);
                 evidence.capture(toolCallId, `pi_tool_${index}`, args);
-                if (!needsGrace()) wakeBatch?.();
+                wakeIfSettled();
                 if (calls.length === 1) trace({ phase: "tool-captured" });
               }
               // A marker for this call can arrive before execute(). Another
@@ -338,6 +371,7 @@ export function createToolCapture(
         !signal.aborted &&
         update.type === "model-call-completed"
       ) {
+        if (modelCalls.has(update.modelCallId)) repeatedModelCall = true;
         modelCalls.set(update.modelCallId, update.usage);
       }
       const include = preambleOpen;
@@ -361,7 +395,7 @@ export function createToolCapture(
             marker ? "late-marker" : "late-batch",
           );
         }
-        if (!needsGrace(state)) wakeBatch?.();
+        wakeIfSettled(state);
         if (drainScheduled && preambleOpen) {
           if (marker) closePreamble();
           else armQuiet();

@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { expect, it, vi } from "vitest";
 import { Type } from "typebox";
+import { registerContextUsage, type StageUsage } from "../src/context-usage.js";
 import { readConfig } from "../src/config.js";
 import { createParkLoop } from "../src/park-loop.js";
 import {
@@ -18,6 +19,7 @@ it.each(["delayed", "missing", "stream", "afterResume", "abort"] as const)(
   "handles large rollover with %s response in Pi",
   async (mode) => {
     let abort: () => void;
+    let stage: StageUsage | undefined;
     const resumed = mode === "delayed" || mode === "afterResume";
     const paths: string[] = [],
       executed: number[] = [],
@@ -142,6 +144,7 @@ it.each(["delayed", "missing", "stream", "afterResume", "abort"] as const)(
       "pi-review-",
       {
         parkLoop,
+        stageUsage: (...args) => stage?.(...args),
         login: vi.fn(),
         listModels: async () => [
           {
@@ -175,11 +178,17 @@ it.each(["delayed", "missing", "stream", "afterResume", "abort"] as const)(
         expect([...refresh.errors]).toEqual([]);
         const model = runtime.getModel("cursor-sdk", "grok-4.7-256k")!;
         expect(model.contextWindow).toBe(256000);
-        const { session } = await start({
+        const { session, manager } = await start({
           model,
           thinkingLevel: "high",
+          compaction: {
+            enabled: true,
+            reserveTokens: 64644,
+            keepRecentTokens: 4000,
+          },
           retry: { enabled: true, maxRetries: 1, baseDelayMs: 1 },
           extension: (pi) => {
+            stage = registerContextUsage(pi);
             pi.on("agent_end", parkLoop.clear);
           },
           customTools: [
@@ -204,14 +213,15 @@ it.each(["delayed", "missing", "stream", "afterResume", "abort"] as const)(
         };
         await session.prompt("Review");
         const last = session.messages.at(-1)!;
+        if (last.role !== "assistant") throw Error("Expected a Pi reply");
         expect(sends).toHaveLength(2);
         expect(Buffer.byteLength(sends[1]!)).toBeGreaterThan(249000);
         for (let n = 0; n < 29; n++)
           expect(sends[1]!.includes(observation(n))).toBe(true);
         expect(paths.some((path) => existsSync(path))).toBe(false);
         expect(noteUsage.mock.calls[1]![1].recovery).toBe("rollover");
-        // Pi 1.12 ignores error usage, but uses nonzero toolUse usage as a
-        // context anchor, even when that usage spans multiple SDK model calls.
+        // A successful replacement handoff must not anchor Pi at the
+        // retired Run's 522k tokens or trigger a second compaction.
         const context = session.getContextUsage()!.tokens!;
         expect(noteUsage.mock.calls[0]![1].performance.modelCallInputs).toEqual(
           Array(6).fill(86000),
@@ -220,11 +230,14 @@ it.each(["delayed", "missing", "stream", "afterResume", "abort"] as const)(
           peakModelCallInput: 86000,
           callbackWaits: 0,
         });
-        const total = session.messages.reduce(
-          (sum, m) => sum + (m.role === "assistant" ? m.usage.totalTokens : 0),
-          0,
+        expect(session.getSessionStats().tokens.total).toBe(
+          mode === "delayed" ? 522000 : 522103,
         );
-        expect(total).toBe(mode === "delayed" ? 522000 : 522103);
+        expect(
+          manager.getEntries().filter((e) => e.type === "compaction"),
+        ).toHaveLength(0);
+        const prior = manager.getEntries().filter((e) => e.type === "usage");
+        expect(prior).toHaveLength(resumed ? 1 : 0);
         if (resumed) {
           if (mode === "delayed")
             expect(last).toMatchObject({ stopReason: "stop" });
@@ -235,7 +248,12 @@ it.each(["delayed", "missing", "stream", "afterResume", "abort"] as const)(
                 "rollover / streaming / transport",
               ),
             });
-          expect(context).toBeGreaterThanOrEqual(522000);
+          expect(prior[0]).toMatchObject({
+            kind: "cursor-sdk-prior",
+            usage: { totalTokens: 522000 },
+          });
+          expect(context).toBeGreaterThan(0);
+          expect(context).toBeLessThan(191356);
         } else if (mode === "abort") {
           expect(last).toMatchObject({ stopReason: "aborted" });
         } else {
@@ -252,6 +270,12 @@ it.each(["delayed", "missing", "stream", "afterResume", "abort"] as const)(
               `rollover / ${failure.stage} / ${failure.category}`,
             ),
           });
+          if (mode === "missing") {
+            expect(last.errorMessage).toContain(
+              "missing-callbacks; listed=none, started=2, captured=1",
+            );
+            expect(last.errorMessage).toContain("at=capture, waited=yes");
+          } else expect(last.errorMessage).not.toContain("events=");
           expect(JSON.stringify(last)).not.toContain("PRIVATE_METADATA");
           expect(noteUsage.mock.calls[1]![1]).toMatchObject({
             failure,

@@ -8,6 +8,8 @@ import { isTransientCursorTransportFailure } from "./async.js";
 import type { RecoveryReason } from "./attempt-observer.js";
 
 export interface RecoveryDiagnostic {
+  /** Only supplied by the bridge's own rejected-batch path, never an SDK error. */
+  batch?: string;
   stage: "dispatch" | "awaiting-output" | "streaming" | "tool-handoff";
   category:
     | "access"
@@ -108,8 +110,9 @@ export class RecoveryFailure extends Error {
     detail: RecoveryDiagnostic,
     cause: unknown,
   ) {
+    const batch = detail.batch ? ` (${detail.batch})` : "";
     super(
-      `Cursor recovery stopped (${reason} / ${detail.stage} / ${detail.category}); automatic replay suppressed. Check completed tools before continuing.`,
+      `Cursor recovery stopped (${reason} / ${detail.stage} / ${detail.category})${batch}; automatic replay suppressed. Check completed tools before continuing.`,
       { cause },
     );
   }

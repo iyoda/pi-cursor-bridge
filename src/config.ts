@@ -9,10 +9,12 @@ export interface BridgeConfig extends RunCapacity {
   runLimits: boolean;
   payloadMetrics: boolean;
   trace: boolean;
+  splitUsage: boolean;
   textAgentIdleMs: number;
   toolResultLimit: number;
   maxRollovers: number;
   preambleQuietMs: number;
+  mcpWaitMs: number;
   cleanupTimeoutMs: number;
 }
 export const DEFAULT_CONFIG: Readonly<BridgeConfig> = Object.freeze({
@@ -24,6 +26,7 @@ export const DEFAULT_CONFIG: Readonly<BridgeConfig> = Object.freeze({
   runLimits: false,
   payloadMetrics: false,
   trace: false,
+  splitUsage: true,
   textAgentIdleMs: 300_000,
   toolResultLimit: 16_384,
   maxBatch: null,
@@ -31,6 +34,7 @@ export const DEFAULT_CONFIG: Readonly<BridgeConfig> = Object.freeze({
   maxCalls: 64,
   maxRollovers: 3,
   preambleQuietMs: 1_000,
+  mcpWaitMs: 6_000,
   cleanupTimeoutMs: 5_000,
 });
 
@@ -78,6 +82,7 @@ export function readConfig(
     runLimits: flag("RUN_LIMITS", d.runLimits),
     payloadMetrics: flag("PAYLOAD_METRICS", d.payloadMetrics),
     trace: flag("TRACE", d.trace),
+    splitUsage: flag("SPLIT_USAGE", d.splitUsage),
     textAgentIdleMs: integer(
       "TEXT_AGENT_IDLE_MS",
       d.textAgentIdleMs,
@@ -95,6 +100,7 @@ export function readConfig(
     maxCalls,
     maxRollovers: integer("MAX_ROLLOVERS", d.maxRollovers, 0, 16),
     preambleQuietMs: integer("PREAMBLE_QUIET_MS", d.preambleQuietMs, 100, 5000),
+    mcpWaitMs: integer("MCP_WAIT_MS", d.mcpWaitMs, 250, 10_000),
     cleanupTimeoutMs: integer(
       "CLEANUP_TIMEOUT_MS",
       d.cleanupTimeoutMs,

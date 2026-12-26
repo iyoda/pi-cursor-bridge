@@ -20,6 +20,11 @@ import {
   type SimpleStreamOptions,
   type TranscriptContext,
 } from "@earendil-works/pi-ai";
+import {
+  addUsage as accumulateUsage,
+  emptyUsage,
+  type StageUsage,
+} from "./context-usage.js";
 import { buildPrompt } from "./prompt.js";
 import {
   abortAfter,
@@ -54,6 +59,7 @@ import type { TextReuse } from "./text-reuse.js";
 
 export interface ProviderDependencies {
   useRunLimits?: boolean;
+  stageUsage?: StageUsage;
   textReuse?: TextReuse;
   parkLoop?: ParkLoop;
   measurePayload?: boolean;
@@ -299,14 +305,7 @@ export function createCursorSdkProvider(
       content: [],
       stopReason: "stop",
       timestamp: Date.now(),
-      usage: {
-        input: 0,
-        output: 0,
-        cacheRead: 0,
-        cacheWrite: 0,
-        totalTokens: 0,
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-      },
+      usage: emptyUsage(),
     };
     let ticket: ReturnType<ParkLoop["prepare"]>;
     let lease: ReturnType<TextReuse["begin"]> | undefined;
@@ -524,28 +523,7 @@ export function createCursorSdkProvider(
         }
         stream.push({ type: "start", partial: output });
         function addUsage(usage: NonNullable<CompletionResult["usage"]>) {
-          const {
-            inputTokens,
-            outputTokens,
-            cacheReadTokens,
-            cacheWriteTokens,
-            reasoningTokens,
-          } = usage;
-          // Cursor includes cache reads and writes in input. Convert each Run
-          // separately; model-call IDs are scoped to that Run, not a chain.
-          const input = Math.max(
-            0,
-            inputTokens - cacheReadTokens - cacheWriteTokens,
-          );
-          const total = output.usage;
-          total.input += input;
-          total.output += outputTokens;
-          total.cacheRead += cacheReadTokens;
-          total.cacheWrite += cacheWriteTokens;
-          total.totalTokens +=
-            input + outputTokens + cacheReadTokens + cacheWriteTokens;
-          if (reasoningTokens !== undefined)
-            total.reasoning = (total.reasoning ?? 0) + reasoningTokens;
+          accumulateUsage(output.usage, usage);
         }
         const request: CompletionRequest = {
           apiKey,
@@ -586,6 +564,7 @@ export function createCursorSdkProvider(
         const agrees = fullText.startsWith(streamed);
         if (agrees) delta("text", fullText.slice(streamed.length));
         endBlock();
+        const hasRetiredUsage = output.usage.totalTokens > 0;
         if (result.usage) addUsage(result.usage);
         // Pi already delivered the deltas; appending a different answer would
         // corrupt history. Delta-only responses have no final text to compare.
@@ -649,6 +628,12 @@ export function createCursorSdkProvider(
           if (cleanup) await cleanup;
           signal.throwIfAborted();
         }
+        if (hasRetiredUsage || result.lastCall)
+          deps.stageUsage?.(
+            output,
+            options?.sessionId,
+            result.lastCall ?? result.usage,
+          );
         stream.push({
           type: "done",
           reason: output.stopReason,

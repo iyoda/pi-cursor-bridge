@@ -4,6 +4,7 @@ import {
   RecoveryFailure,
   type RecoveryDiagnostic,
 } from "./recovery-failure.js";
+import { sumModelCallUsage, verifiedLastCall } from "./context-usage.js";
 import { DEFAULT_CONFIG } from "./config.js";
 import type { RunCapacity } from "./run-capacity.js";
 import { createToolCapture } from "./tool-capture.js";
@@ -61,7 +62,7 @@ export interface CompletionRequest {
   signal?: AbortSignal;
   timeoutMs?: number;
   cleanupTimeoutMs?: number;
-  captureLimits?: RunCapacity & { preambleQuietMs: number };
+  captureLimits?: RunCapacity & { preambleQuietMs: number; mcpWaitMs?: number };
   onDelta?: (
     event: Parameters<NonNullable<DeltaHandler>>[0],
     sdkSignal?: AbortSignal,
@@ -100,6 +101,7 @@ export interface CompletionResult {
   stopReason?: "length";
   text?: string;
   usage?: TokenUsage;
+  lastCall?: Omit<TokenUsage, "totalTokens">;
 }
 /** Same chars/4 split Pi uses when a message has no reported usage. */
 const ESTIMATED_CHARS_PER_TOKEN = 4;
@@ -130,30 +132,6 @@ function estimateCaptureUsage(
     cacheWriteTokens: 0,
     totalTokens: inputTokens + outputTokens,
   };
-}
-
-function sumModelCallUsage(
-  calls: ReadonlyMap<string, Omit<TokenUsage, "totalTokens">>,
-): TokenUsage | undefined {
-  if (!calls.size) return undefined;
-  const total: TokenUsage = {
-    inputTokens: 0,
-    outputTokens: 0,
-    cacheReadTokens: 0,
-    cacheWriteTokens: 0,
-    totalTokens: 0,
-  };
-  for (const usage of calls.values()) {
-    total.inputTokens += usage.inputTokens;
-    total.outputTokens += usage.outputTokens;
-    total.cacheReadTokens += usage.cacheReadTokens;
-    total.cacheWriteTokens += usage.cacheWriteTokens;
-    if (usage.reasoningTokens !== undefined)
-      total.reasoningTokens =
-        (total.reasoningTokens ?? 0) + usage.reasoningTokens;
-  }
-  total.totalTokens = total.inputTokens + total.outputTokens;
-  return total;
 }
 
 /** Keep post-run cleanup attached when an earlier failure is the one rethrown. */
@@ -216,6 +194,15 @@ export async function runCompletion(
   let failure: unknown;
   let diagnostic: RecoveryDiagnostic | undefined;
   let ambiguous = false;
+  let batch: string | undefined;
+  function rejectBatch(
+    issue: NonNullable<typeof capture.batchError>,
+    at: "capture" | "terminal",
+  ): never {
+    ambiguous = true;
+    batch = `${issue.detail}; at=${at}, waited=${capture.waitedForBatch ? "yes" : "no"}`;
+    throw issue;
+  }
   let parkOutcome: Parameters<ParkClient["failPending"]>[0] | undefined;
   let cleanupFailure: unknown;
   let cancelFailed = false;
@@ -287,9 +274,9 @@ export async function runCompletion(
         sawSummary ||
         !capture.canPark
       ) {
-        ambiguous = true;
         const issue = capture.batchError;
-        if (issue) throw issue;
+        if (issue) rejectBatch(issue, result ? "terminal" : "capture");
+        ambiguous = true;
         throw new Error("Cannot park an ambiguous Cursor run.");
       }
       signal.throwIfAborted();
@@ -357,9 +344,8 @@ export async function runCompletion(
     // must not bypass an outstanding or contradictory SDK declaration.
     const issue = capture.batchError;
     if (issue && completed?.stopReason !== "length") {
-      ambiguous = true;
       completed = undefined;
-      throw issue;
+      rejectBatch(issue, result ? "terminal" : "capture");
     }
   } catch (error) {
     failure = error ?? new Error("Cursor request failed.");
@@ -386,6 +372,7 @@ export async function runCompletion(
         ambiguous,
         missingCallbacks: capture.missingCallbacks,
       });
+      if (batch) diagnostic.batch = batch;
     }
   } finally {
     deadline.clear();
@@ -487,6 +474,14 @@ export async function runCompletion(
       completed.usage,
       modelCalls,
     );
+    if (
+      completed.usage &&
+      !completed.stopReason &&
+      !capture.repeatedModelCall
+    ) {
+      const last = verifiedLastCall(modelCalls, completed.usage);
+      if (last) completed.lastCall = last;
+    }
     return completed;
   }
   if (!cancelFailed && run?.status === "cancelled") {
