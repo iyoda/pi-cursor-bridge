@@ -518,90 +518,54 @@ describe("Pi provider stream", () => {
       vi.useRealTimers();
     });
 
-    async function deltas(
-      request: Parameters<ProviderDependencies["complete"]>[0],
-      steps: number,
-    ) {
-      for (let i = 0; i < steps; i++) {
-        await vi.advanceTimersByTimeAsync(90);
-        await request.onDelta?.({
-          update: { type: "thinking-delta", text: "." },
-        });
-      }
-    }
-
-    it("treats the timeout as an idle limit that each SDK delta resets", async () => {
+    it("releases the hook timer before dispatch and leaves SDK silence to the bridge", async () => {
       const deps = dependencies();
+      const controller = new AbortController();
+      const timers: number[] = [];
       vi.mocked(deps.complete).mockImplementation(async (request) => {
-        await deltas(request, 8);
-        request.signal?.throwIfAborted();
-        return { calls: [], text: "done" };
-      });
-      const events = await collect(stream(deps, { timeoutMs: 100 }));
-      expect(events.at(-1)?.type).toBe("done");
-    });
-
-    it("times out a full limit after the last delta", async () => {
-      const deps = dependencies();
-      let abortedBeforeLimit: boolean | undefined;
-      vi.mocked(deps.complete).mockImplementation(async (request) => {
-        await deltas(request, 4);
-        await vi.advanceTimersByTimeAsync(99);
-        abortedBeforeLimit = request.signal?.aborted;
-        await vi.advanceTimersByTimeAsync(1);
-        request.signal?.throwIfAborted();
-        return { calls: [], text: "late" };
-      });
-      const events = await collect(stream(deps, { timeoutMs: 100 }));
-      const terminal = events.at(-1)!;
-      expect(abortedBeforeLimit).toBe(false);
-      expect(terminal.type === "error" && terminal.error.errorMessage).toMatch(
-        /timed out/i,
-      );
-    });
-
-    it("returns when cleanup outlasts the remaining idle limit", async () => {
-      const deps = dependencies();
-      vi.mocked(deps.complete).mockImplementation(async (request) => {
-        await vi.advanceTimersByTimeAsync(90);
-        request.releaseIdle?.();
+        timers.push(vi.getTimerCount());
         await vi.advanceTimersByTimeAsync(500);
         request.signal?.throwIfAborted();
+        await request.onDelta?.(
+          { update: { type: "thinking-delta", text: "." } },
+          controller.signal,
+        );
+        timers.push(vi.getTimerCount());
         return { calls: [], text: "done" };
       });
-      const events = await collect(stream(deps, { timeoutMs: 100 }));
-      expect(events.at(-1)?.type).toBe("done");
+      const result = await stream(deps, {
+        timeoutMs: 100,
+        onPayload: async () => {
+          timers.push(vi.getTimerCount());
+          await vi.advanceTimersByTimeAsync(90);
+        },
+        onProviderStreamEvent: () => {
+          timers.push(vi.getTimerCount());
+        },
+      }).result();
+      expect(result.stopReason).toBe("stop");
+      expect(timers).toEqual([1, 0, 0, 0]);
     });
-
-    it("restarts the idle limit when refreshIdle runs", async () => {
+    it("stops waiting on a stream hook when the bridge deadline expires", async () => {
       const deps = dependencies();
+      const sdk = new AbortController();
       vi.mocked(deps.complete).mockImplementation(async (request) => {
-        await vi.advanceTimersByTimeAsync(90);
-        request.refreshIdle?.();
-        await vi.advanceTimersByTimeAsync(90);
-        request.refreshIdle?.();
-        await vi.advanceTimersByTimeAsync(90);
-        request.signal?.throwIfAborted();
-        return { calls: [], text: "done" };
+        await request.onDelta?.(
+          { update: { type: "text-delta", text: "late" } },
+          sdk.signal,
+        );
+        return { calls: [], text: "late" };
       });
-      const events = await collect(stream(deps, { timeoutMs: 100 }));
-      expect(events.at(-1)?.type).toBe("done");
-    });
-
-    it("does not restart the idle limit after releaseIdle", async () => {
-      const deps = dependencies();
-      vi.mocked(deps.complete).mockImplementation(async (request) => {
-        request.releaseIdle?.();
-        request.refreshIdle?.();
-        await request.onDelta?.({
-          update: { type: "thinking-delta", text: "." },
-        });
-        await vi.advanceTimersByTimeAsync(150);
-        request.signal?.throwIfAborted();
-        return { calls: [], text: "done" };
-      });
-      const events = await collect(stream(deps, { timeoutMs: 100 }));
-      expect(events.at(-1)?.type).toBe("done");
+      const result = await stream(deps, {
+        timeoutMs: 100,
+        onProviderStreamEvent: () => {
+          sdk.abort(new Error("bridge expired"));
+          return new Promise<void>(() => {});
+        },
+      }).result();
+      expect(result.stopReason).toBe("error");
+      expect(result.errorMessage).toContain("bridge expired");
+      expect(result.content).toEqual([]);
     });
   });
 
@@ -1591,7 +1555,6 @@ describe("Pi provider stream", () => {
           update: { type: "text-delta", text: "late" },
         }),
       );
-      request.releaseIdle?.();
       return { calls: [{ id: "tool-1", name: "read", arguments: {} }] };
     });
     const response = stream(deps, {

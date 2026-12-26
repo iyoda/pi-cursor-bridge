@@ -20,6 +20,7 @@ it("uses a frozen snapshot of only supported settings", () => {
     toolResultLimit: 16384,
     maxBatch: 8,
     maxCalls: 32,
+    maxRollovers: 3,
     preambleQuietMs: 1000,
     cleanupTimeoutMs: 5000,
   });
@@ -59,6 +60,7 @@ it.each([
   ["TEXT_AGENT_IDLE_MS", "textAgentIdleMs", 1000, 3600000],
   ["TOOL_RESULT_LIMIT", "toolResultLimit", 1024, 262144],
   ["MAX_CALLS", "maxCalls", 1, 64],
+  ["MAX_ROLLOVERS", "maxRollovers", 0, 16],
   ["MAX_BATCH", "maxBatch", 1, 16],
   ["PREAMBLE_QUIET_MS", "preambleQuietMs", 100, 5000],
   ["CLEANUP_TIMEOUT_MS", "cleanupTimeoutMs", 1000, 30000],

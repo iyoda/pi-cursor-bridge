@@ -13,6 +13,23 @@ The steps and template below are a procedure for recording results. They do not 
 - Stop if an unexpected tool appears, requests repeat without limit, or cancellation fails.
 - Treat any leftover `pi-cursor-sdk-*` workspace and SDK transcripts under the dedicated `CURSOR_DATA_DIR` as confidential.
 
+## Live probe budget (maintainer script only)
+
+Every `scripts/tool-roundtrip.mjs --live` variant requires a fresh one-use authorization. The budget is **US$5 total across the validation campaign**, not $5 per probe. Normal Pi sessions, the extension and offline rehearsals never open this ledger. Manual CLI exercises below are not intercepted by the script; do not run them against this approval.
+
+The SDK exposes no verified account balance or hard per-request monetary cap. Before each arm, check the same dedicated account and billing period in Cursor. Disable paid overage, verify the remaining included allowance in USD and a **server-enforced** ceiling on this arm's consumption. If only a percentage, an estimate, a notification threshold or a paid-overage setting is available, **do not run**. The script checks your local declaration; it cannot change Cursor settings, verify account identity or halt in-flight spending.
+
+Use whole US cents, rounding the allowance down. The available amount is the smaller of the current remaining allowance and `500 - (initial balance - current balance)`. Enter an enforced ceiling no greater than that amount. Never use `rawCostCents` or `chargedCents` as a substitute for the settled balance. Keep the account idle outside the probes. A balance increase, unconfirmed settlement, zero allowance, or drop above the prior ceiling requires review.
+
+```bash
+# First arm: replace the variables with independently verified figures.
+node scripts/live-budget.mjs approve parallel "$REMAINING_CENTS" "$ENFORCED_CAP_CENTS" --overage-disabled
+# Only after separate approval for live sends, within ten minutes:
+node scripts/tool-roundtrip.mjs --live parallel
+```
+
+Check the result and **wait for Cursor to settle** before another authorization. Update both figures and use the next variant name with `--overage-disabled --settled`. These flags are operator confirmations, not server controls. Authorizations are consumed before SDK startup, even on failure. Do not retry automatically. A single local ledger in `~/.local/state/pi-cursor-bridge/live-validation/` stores cents, variant, timestamp and authorization state, not credentials. It persists across processes and checkouts. Do not reset it, change home directories or switch accounts to continue. An interrupted worker can leave a lock; stop and reconcile with the account before any manual recovery. A new campaign requires separate approval.
+
 ## Preparation
 
 In the repository, run `npm ci --ignore-scripts` and `npm run check`.
@@ -110,6 +127,26 @@ For a separately approved comparison under the billing and isolation conditions 
 With the lockfile build, use `node scripts/tool-roundtrip.mjs --rehearse chain` for cancel/replay and `node scripts/tool-roundtrip.mjs --rehearse multi` for same-Run continuation. The first tool returns a fresh challenge required by the second. Pi must execute both once and return the exact final marker. `node scripts/tool-roundtrip.mjs --rehearse stress` leaves `PI_CURSOR_SDK_PARK_TOOL` unset to exercise the default and uses a real Pi session and fake SDK: 50 turns, three batches of two calls each, with synthetic source text. Stress explicitly rejects live mode.
 
 Only with separate approval and the preconditions above, use `--live chain` and `--live multi` once each. The caps are three and one SDK sends respectively, not model-call caps. Stop on any failure. After a successful run the isolated worker waits five seconds and calls `Agent.getUsage()` once per probe-created Agent. Timing excludes these lookups. Only aggregate cents are printed, not account information or Agent IDs. Missing cost or empty usage on any Agent gives `null` totals. `chargedCents` is the server-reported charge at lookup time; `rawCostCents` is undiscounted token cost, not a payment. Billing can lag. The extension itself makes no billing requests.
+
+## Capacity and usage probes
+
+Build first (`npm run check`). These commands use Pi with a fake SDK and no paid requests:
+
+```bash
+node scripts/tool-roundtrip.mjs --rehearse parallel
+node scripts/tool-roundtrip.mjs --rehearse rollover
+node scripts/tool-roundtrip.mjs --rehearse long-multi
+```
+
+| Probe        | Maximum SDK sends | Required observations                                                                                                                  |
+| ------------ | ----------------: | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `parallel`   |                 1 | Exactly two different lanes in one batch, one execution per lane, exact results in lane order. Two sequential calls are not a pass.    |
+| `rollover`   |                 2 | Force `MAX_CALLS=1`, `MAX_ROLLOVERS=1`. One completed execution, confirmed cancellation, full replay, no repeat request, exact recall. |
+| `long-multi` |                 1 | Twelve dependent token exchanges, one Run, no replay. Record elapsed time. This tests chain length, not hours of use.                  |
+
+**Live gate:** Follow the [live probe budget](#live-probe-budget-maintainer-script-only) for each arm. Obtain separate approval for at most four SDK sends total and one `Agent.getUsage` lookup per probe Agent. Supply the approved key through `CURSOR_API_KEY`. A send can invoke the model many times. The 110 s watchdog (300 s for `long-multi`) is not a spending limit.
+
+Replace `--rehearse` with `--live` for **one arm at a time** in the order above. Never loop or retry. Stop on failure, repeated requests, leftover workspace, missing usage or charge, a mismatch, or an uncertain remaining balance. Check Cursor’s account usage before proceeding; billing can lag. Record only versions and aggregate counters. `repeated` tracks a second request after rollover; the fixture refuses a second execution. `missingReports` counts expected sends without SDK token reports. `usageMatches` compares all Pi assistant totals with the sum of reported input and output per send; `null` means incomplete, not zero. `modelCallReports` counts attempts using potentially partial model-call usage. A matching total does not prove all SDK events arrived. Report `chargedCents` separately from `rawCostCents` and never treat either as a token count.
 
 ## Checking steering and tool changes
 

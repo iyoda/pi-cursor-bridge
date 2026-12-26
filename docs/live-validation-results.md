@@ -2,6 +2,22 @@
 
 These are point-in-time observations, not release guarantees. For today’s defaults see [configuration](../README.md#configuration-and-defaults). For reproduction and stop conditions see the [checklist](live-validation.md).
 
+## 0.2.3: parallel handoff, rollover and a 12-step chain
+
+**Passed 2026-12-23 (JST).** Pi 1.11.0, Cursor SDK 1.7.0, `cursor-sdk/auto`, Thinking off. Three isolated synthetic probes, four SDK sends, no retries. Each probe returned its exact marker with no remaining bridge workspace. Elapsed time excludes the account usage lookups.
+
+| Probe        | Sends | Pi tool executions | Observed model calls | Pi / reported tokens | Elapsed (ms) | Raw cost (US cents) |
+| ------------ | ----: | -----------------: | -------------------: | -------------------: | -----------: | ------------------: |
+| `parallel`   |     1 |                  2 |                    3 |      15,208 / 15,208 |        9,541 |              1.4876 |
+| `rollover`   |     2 |                  1 |                    2 |        9,995 / 9,995 |       17,177 |              1.6586 |
+| `long-multi` |     1 |                 12 |                   14 |      80,281 / 80,281 |       22,722 |              4.9910 |
+
+The parallel calls arrived in one batch. With `MAX_CALLS=1`, the replacement received the prior observation without requesting the tool again. The cancelled Run contributed one observed model-call report; the replacement supplied its own Run total. No send lacked a usage report. The 12 dependent exchanges stayed on one Run. This does not establish behavior after hours of use, with other models, or with missing events.
+
+A separately approved one-off test harness used the same bridge build, a four-send ceiling, and a post-probe raw-cost stop threshold rather than the standard balance-based gate. No change to the normal gate. One lookup per Agent after a ten-second delay reported 8.1372 US cents total undiscounted cost and zero charged cents. These snapshots can lag and do not establish a subscription balance or a hard spending limit.
+
+The subsequent Pi 1.12.0 and TypeBox 1.4.12 development update was validated offline, not with new live requests.
+
 ## 0.2.2: steering and tool changes
 
 **Passed 2026-12-23 (JST).** Pi 1.11.0, Cursor SDK 1.7.0, `cursor-sdk/auto`, Thinking off. Each isolated probe used one no-I/O Pi tool and two SDK sends. The first Run was cancelled, and the replacement sent the updated history. Both probes returned the exact expected marker without a second execution, retry or remaining bridge workspace.

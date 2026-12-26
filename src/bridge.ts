@@ -38,6 +38,8 @@ import {
 } from "./attempt-observer.js";
 export type { PromptBreakdown, SendMetrics } from "./attempt-observer.js";
 
+type DeltaHandler = NonNullable<Parameters<SDKAgent["send"]>[1]>["onDelta"];
+
 export interface CompletionRequest {
   park?: ParkClient;
   recovery?: RecoveryReason;
@@ -56,12 +58,13 @@ export interface CompletionRequest {
     BridgeConfig,
     "maxBatch" | "maxCalls" | "preambleQuietMs"
   >;
-  onDelta?: NonNullable<Parameters<SDKAgent["send"]>[1]>["onDelta"];
-  /** Restarts the caller's idle timer. Summary updates are not forwarded through onDelta. */
-  refreshIdle?: () => void;
+  onDelta?: (
+    event: Parameters<NonNullable<DeltaHandler>>[0],
+    sdkSignal?: AbortSignal,
+  ) => void | Promise<void>;
+  /** Already observed on the retiring attempt. Never add to the new SDK metrics. */
+  onRetiredUsage?: (usage: TokenUsage) => void;
   textReuse?: { take(): AgentOwner | undefined; hold(owner: AgentOwner): void };
-  /** Stops the caller's idle timer before post-run cleanup. */
-  releaseIdle?: () => void;
 }
 export type BridgeRun = Pick<
   Run,
@@ -331,11 +334,6 @@ export async function runCompletion(
   } finally {
     deadline.clear();
     capture.close();
-    try {
-      request.releaseIdle?.();
-    } catch {
-      // The caller's idle release must not skip workspace cleanup.
-    }
     if (
       completed &&
       request.textReuse &&
@@ -378,7 +376,15 @@ export async function runCompletion(
     }
   }
   if (failure) {
-    recordFailure();
+    // Only confirmed, cleaned up parked Runs may transfer observed usage.
+    const retired =
+      request.park &&
+      request.signal?.aborted &&
+      failure === request.signal.reason &&
+      !cleanupFailure &&
+      run?.status === "cancelled";
+    const observed = retired ? sumModelCallUsage(modelCalls) : undefined;
+    recordFailure(observed);
     const cause = attachCleanupCause(failure, cleanupFailure);
     if (request.recovery && dispatched && !request.signal?.aborted) {
       // The replacement send may already have reached Cursor. Do not let Pi
@@ -397,7 +403,6 @@ export async function runCompletion(
     // If acquisition was interrupted with an agent but no run, send may
     // already have been accepted remotely. Late cleanup cannot gate a retry.
     const sendUnconfirmed = cleanupDeferred && agent && !run;
-    // The parent signal also carries the provider's idle deadline.
     const idleExpired =
       signal.reason instanceof Error &&
       signal.reason.message === COMPLETION_TIMEOUT_ERROR;
@@ -411,14 +416,7 @@ export async function runCompletion(
     }
     // A timeout or SDK failure can race the compaction hook during cleanup.
     // Only acknowledge the cancellation that actually interrupted this wait.
-    if (
-      request.park &&
-      request.signal?.aborted &&
-      failure === request.signal.reason &&
-      !cleanupFailure &&
-      run?.status === "cancelled"
-    )
-      request.park.confirmCancellation();
+    if (retired) request.park!.confirmCancellation(observed);
     throw cause;
   }
   if (completed) {
@@ -461,16 +459,16 @@ export async function runCompletion(
   if (cleanupFailure) throw cleanupFailure;
   throw unconfirmedCancel(run, raced);
 
-  function recordFailure() {
+  function recordFailure(observed?: TokenUsage) {
     const timedOut =
       signal.reason instanceof Error &&
       signal.reason.message === COMPLETION_TIMEOUT_ERROR;
     observer.recordUsage(
       timedOut ? "timeout" : signal.aborted ? "aborted" : "error",
-      "unreported",
+      observed ? "sdk-model-calls" : "unreported",
       capture.callCount,
       modelCalls.size,
-      undefined,
+      observed,
       modelCalls,
     );
   }
@@ -499,11 +497,6 @@ export async function runCompletion(
         sawSummary = true;
         request.park?.invalidate();
         deadline.refresh();
-        try {
-          request.refreshIdle?.();
-        } catch {
-          // Caller idle refresh must not stop summary observation.
-        }
       }
       return true;
     } catch {

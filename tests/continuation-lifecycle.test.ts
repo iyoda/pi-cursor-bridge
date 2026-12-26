@@ -16,6 +16,10 @@ afterEach(() => {
 // execution. Only the SDK Agent is fake. No real credentials or tool I/O.
 it.each([
   "plain",
+  "defaultCapacity",
+  "rollover",
+  "rolloverUnconfirmed",
+  "rolloverFailedSend",
   "steer",
   "followUp",
   "abort",
@@ -34,6 +38,7 @@ it.each([
 ] as const)("runs the registered extension through Pi: %s", async (mode) => {
   vi.stubEnv("PI_CURSOR_SDK_PARK_TOOL", "multi");
   vi.stubEnv("PI_CURSOR_SDK_REUSE_TEXT_AGENT", "1");
+  if (mode.startsWith("rollover")) vi.stubEnv("PI_CURSOR_SDK_MAX_CALLS", "1");
   const textOnly = [
     "textShutdown",
     "tree",
@@ -41,6 +46,7 @@ it.each([
     "forkHook",
     "switchHook",
   ].includes(mode);
+  const executed: number[] = [];
   const paths: string[] = [];
   const events: string[] = [];
   const sends: string[] = [];
@@ -60,7 +66,7 @@ it.each([
         loadouts.push(
           Object.values(tools ?? {}).map((tool) => tool.description ?? ""),
         );
-        if (mode === "failedSend" && !first)
+        if ((mode === "failedSend" || mode === "rolloverFailedSend") && !first)
           throw Error("connection reset by peer");
         let status: BridgeRun["status"] = "running";
         return {
@@ -71,10 +77,46 @@ it.each([
           async *stream() {},
           async cancel() {
             events.push("cancel");
-            if (mode !== "unconfirmed") status = "cancelled";
+            if (mode !== "unconfirmed" && mode !== "rolloverUnconfirmed")
+              status = "cancelled";
           },
           async wait() {
-            if (first && !textOnly) {
+            if (mode === "defaultCapacity") {
+              let next = first ? 0 : 29;
+              for (const width of first ? [2, 4, 6, 4, 8, 5] : [4]) {
+                await Promise.all(
+                  Array.from({ length: width }, async () => {
+                    const index = next++;
+                    const callId = `call-${index}`;
+                    await opts?.onDelta?.({
+                      update: {
+                        type: "tool-call-started",
+                        callId,
+                        modelCallId: `m-${next}`,
+                        toolCall: { type: "shell", args: { command: "true" } },
+                      },
+                    });
+                    await tools!.pi_tool_0!.execute(
+                      { index },
+                      { toolCallId: callId },
+                    );
+                    events.push("returned");
+                  }),
+                );
+              }
+            } else if (first && !textOnly) {
+              await opts?.onDelta?.({
+                update: {
+                  type: "model-call-completed",
+                  modelCallId: "m",
+                  usage: {
+                    inputTokens: 101,
+                    outputTokens: 3,
+                    cacheReadTokens: 4,
+                    cacheWriteTokens: 1,
+                  },
+                },
+              });
               await opts?.onDelta?.({
                 update: {
                   type: "tool-call-started",
@@ -138,8 +180,11 @@ it.each([
                 name: "observe",
                 label: "observe",
                 description: "first",
-                parameters: Type.Object({}),
-                async execute() {
+                parameters: Type.Object({
+                  index: Type.Optional(Type.Integer()),
+                }),
+                async execute(_, { index }) {
+                  if (index !== undefined) executed.push(index);
                   events.push("execute");
                   if (
                     mode === "stress" ||
@@ -154,7 +199,15 @@ it.each([
                   if (mode === "replaceTools")
                     session.setActiveToolsByName(["other"]);
                   return {
-                    content: [{ type: "text", text: "observation" }],
+                    content: [
+                      {
+                        type: "text",
+                        text:
+                          index === undefined
+                            ? "observation"
+                            : `seen-${index}.`,
+                      },
+                    ],
                     details: {},
                     terminate: mode === "terminate",
                   };
@@ -225,6 +278,21 @@ it.each([
         );
         return;
       }
+      if (mode === "defaultCapacity") {
+        expect(session.messages.at(-1)).toMatchObject({ stopReason: "stop" });
+        expect(executed.sort((a, b) => a - b)).toEqual(
+          Array.from({ length: 33 }, (_, n) => n),
+        );
+        expect(sends).toHaveLength(2);
+        for (let i = 0; i < 29; i++)
+          expect(sends[1]!.split(`seen-${i}.`)).toHaveLength(2);
+        expect(events.filter((e) => e === "returned")).toHaveLength(28);
+        expect(
+          events.filter((e) => !["execute", "returned"].includes(e)),
+        ).toEqual(["send", "cancel", "dispose", "send", "dispose"]);
+        expect(paths.some((path) => existsSync(path))).toBe(false);
+        return;
+      }
       if (mode === "deny")
         expect(events).toEqual(["send", "denied", "dispose"]);
       else if (mode === "plain")
@@ -238,20 +306,22 @@ it.each([
           "send",
           "dispose",
         ]);
-      else if (mode === "failedSend") {
+      else if (mode === "failedSend" || mode === "rolloverFailedSend") {
         expect(sends).toHaveLength(2);
         expect(session.messages.at(-1)).toMatchObject({
           stopReason: "error",
           errorMessage: expect.stringContaining("automatic replay"),
+          usage: { totalTokens: 104 },
         });
         return;
       } else if (
         mode === "abort" ||
         mode === "terminate" ||
+        mode === "rolloverUnconfirmed" ||
         mode === "unconfirmed"
       ) {
         expect(events).toEqual(["send", "execute", "cancel", "dispose"]);
-        if (mode === "unconfirmed")
+        if (mode === "unconfirmed" || mode === "rolloverUnconfirmed")
           expect(session.messages.at(-1)).toMatchObject({
             stopReason: "error",
           });
@@ -266,6 +336,9 @@ it.each([
           "dispose",
         ]);
         expect(sends[1]).toContain("observation");
+        expect(session.messages.at(-1)).toMatchObject({
+          usage: { totalTokens: 104 },
+        });
         if (mode === "steer") expect(sends[1]).toContain("adjust course");
         if (mode === "removeTools") expect(loadouts[1]).toEqual([]);
         if (mode === "replaceTools")

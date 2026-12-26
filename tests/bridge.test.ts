@@ -533,7 +533,6 @@ describe("official SDK completion", () => {
           });
         }
       });
-      const refreshIdle = vi.fn();
       const emit = async (status: "running" | "completed") => {
         pending.push({
           type: "summary",
@@ -557,26 +556,31 @@ describe("official SDK completion", () => {
         return { id: "run-1", status: "finished", result: "done", usage };
       });
       await expect(
-        runCompletion({ ...request, timeoutMs: 100, refreshIdle }, h),
+        runCompletion({ ...request, timeoutMs: 100 }, h),
       ).resolves.toMatchObject({ text: "done" });
-      expect(refreshIdle).toHaveBeenCalledTimes(2);
       expect(h.run.cancel).not.toHaveBeenCalled();
     });
   });
 
-  it("removes the workspace when releasing the caller idle timer throws", async () => {
+  it("clears the inference deadline before disposing the Agent", async () => {
     const h = harness();
+    let sdkSignal: AbortSignal | undefined;
+    h.dispose.mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    });
     await expect(
       runCompletion(
         {
           ...request,
-          releaseIdle: () => {
-            throw new Error("idle release failed");
+          timeoutMs: 100,
+          onDelta: (_, signal) => {
+            sdkSignal = signal;
           },
         },
         h,
       ),
-    ).resolves.toMatchObject({ calls: [], text: "hello" });
+    ).resolves.toMatchObject({ text: "hello" });
+    expect(sdkSignal?.aborted).toBe(false);
     await expect(access(h.options.local!.cwd!)).rejects.toThrow();
   });
 
@@ -598,43 +602,6 @@ describe("official SDK completion", () => {
     await expect(runCompletion(request, h)).resolves.toMatchObject({
       text: "hello",
     });
-  });
-
-  it("keeps watching summaries when refreshIdle throws", async () => {
-    const h = harness();
-    const refreshes: string[] = [];
-    vi.mocked(h.send).mockImplementation(async () => h.run);
-    vi.mocked(h.run.stream).mockImplementation(async function* () {
-      yield {
-        type: "summary" as const,
-        agent_id: "agent-1",
-        run_id: "run-1",
-        status: "running" as const,
-      };
-      yield {
-        type: "summary" as const,
-        agent_id: "agent-1",
-        run_id: "run-1",
-        status: "completed" as const,
-      };
-    });
-    vi.mocked(h.run.wait).mockImplementation(async () => {
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      return { id: "run-1", status: "finished", result: "done", usage };
-    });
-    await expect(
-      runCompletion(
-        {
-          ...request,
-          refreshIdle: () => {
-            refreshes.push("refresh");
-            if (refreshes.length === 1) throw new Error("refresh failed");
-          },
-        },
-        h,
-      ),
-    ).resolves.toMatchObject({ text: "done" });
-    expect(refreshes).toEqual(["refresh", "refresh"]);
   });
 
   it.each([

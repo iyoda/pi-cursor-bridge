@@ -35,7 +35,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     groups.set(key, {
       attempts: 0,
       quietTimeouts: 0,
-      recoveries: { steer: 0, "tool-change": 0, compaction: 0 },
+      recoveries: { steer: 0, "tool-change": 0, compaction: 0, rollover: 0 },
       batches: 0,
       toolCalls: 0,
       observedModelCalls: 0,

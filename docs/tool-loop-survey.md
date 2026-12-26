@@ -9,7 +9,7 @@ The Cursor SDK is an agent runtime, not a model-inference API. A custom tool's `
 1. **Park and continue.** Leave `execute()` / `CallTool` unresolved, hand the call to the host, then resume the same run when the host returns a result.
 2. **Capture and disconnect.** Record the call, cancel the run, then replay host history on the next completion.
 
-This repository uses capture-and-disconnect. Same-run implementations let the model see a normal tool result. Disconnect-and-replay needs confirmed cancellation and a re-read of history, and this repository's live validation has recorded one case where the model re-requested the same tool after the result was replayed.
+At the time of this survey the repository used capture-and-disconnect. Same-run implementations let the model see a normal tool result. Disconnect-and-replay needs confirmed cancellation and a re-read of history, and this repository's live validation has recorded one case where the model re-requested the same tool after the result was replayed.
 
 ## What "park" means
 

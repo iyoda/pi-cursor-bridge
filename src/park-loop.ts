@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { SDKCustomToolResult } from "@cursor/sdk";
+import type { SDKCustomToolResult, TokenUsage } from "@cursor/sdk";
 import {
   getCurrentTools,
   getCurrentSystemPrompt,
@@ -10,6 +10,7 @@ import type {
   CompletionRequest,
   CompletionResult,
 } from "./bridge.js";
+import { DEFAULT_CONFIG } from "./config.js";
 import type { buildPrompt } from "./prompt.js";
 
 // One SDK send, bounded Pi-owned batches, one final answer. The SDK
@@ -19,9 +20,10 @@ export interface ParkClient {
   pause(
     calls: readonly CapturedCall[],
     text: string,
+    lowCapacity: boolean,
   ): Promise<SDKCustomToolResult[]>;
-  invalidate(): void;
-  confirmCancellation(): void;
+  invalidate(limit?: "MAX_BATCH" | "MAX_CALLS"): void;
+  confirmCancellation(usage?: TokenUsage): void;
 }
 type Input = {
   note?: string;
@@ -78,6 +80,8 @@ const interrupted = () =>
 
 type Pending = Pick<CapturedCall, "id" | "name">[];
 type Checkpoint = {
+  usage?: TokenUsage;
+  rollovers: number;
   sessionId: string;
   key: string;
   pending: Pending;
@@ -179,6 +183,7 @@ function start(
   key: string,
   history: string,
   multi: boolean,
+  rollovers: number,
   request: CompletionRequest,
   complete: Complete,
   release: () => void,
@@ -190,17 +195,29 @@ function start(
   let expected: string | undefined;
   let pending: Pending | undefined;
   let cancelled = false;
+  let retiredUsage: TokenUsage | undefined;
   let reserved = false;
-  const invalidate = () => controller.abort(interrupted());
+  let lowCapacity = false;
+  let limitError: Error | undefined;
+  const invalidate: ParkClient["invalidate"] = (limit) => {
+    if (controller.signal.aborted) return;
+    if (limit)
+      limitError = new Error(
+        `Cursor tool limit exceeded (PI_CURSOR_SDK_${limit}); batch withheld, automatic replay suppressed. Check completed tools before continuing.`,
+      );
+    controller.abort(limitError ?? interrupted());
+  };
   const abort = () => controller.abort(target.signal?.reason);
   target.signal?.addEventListener("abort", abort, { once: true });
   const park: ParkClient = {
     invalidate,
-    confirmCancellation() {
+    confirmCancellation(usage) {
+      retiredUsage = usage;
       cancelled = true;
     },
     multi,
-    pause(calls, text) {
+    pause(calls, text, low) {
+      lowCapacity = multi && low;
       controller.signal.throwIfAborted();
       pending = calls.map(({ id, name }) => ({ id, name }));
       reserved = false;
@@ -213,7 +230,6 @@ function start(
           arguments: call.arguments,
         });
       expected = hash({ role: "assistant", content });
-      target.releaseIdle?.();
       turn.resolve({ calls: [...calls], text });
       return result.promise;
     },
@@ -226,9 +242,7 @@ function start(
         ...request,
         signal: controller.signal,
         park,
-        onDelta: (event) => target.onDelta?.(event),
-        refreshIdle: () => target.refreshIdle?.(),
-        releaseIdle: () => target.releaseIdle?.(),
+        onDelta: (event, signal) => target.onDelta?.(event, signal),
       }),
     )
     .finally(() => {
@@ -245,23 +259,28 @@ function start(
     initial,
     sessionId,
     stop,
-    reserveChange(
+    rollovers,
+    get lowCapacity() {
+      return lowCapacity;
+    },
+    reserveRestart(
       input: Input,
-      change: NonNullable<ReturnType<typeof boundary>>,
+      nextKey: string,
+      change: ReturnType<typeof boundary>,
     ) {
       if (
         reserved ||
         controller.signal.aborted ||
         !pending ||
         !input.allowRestart ||
-        key !== change.key ||
+        key !== (change?.key ?? nextKey) ||
         hash(
           input.replay.transcript.slice(
             0,
-            -(pending.length + 1 + change.users),
+            -(pending.length + 1 + (change?.users ?? 0)),
           ),
         ) !== history ||
-        !matchBatch(input, pending, expected, change.prefix)
+        !matchBatch(input, pending, expected, change?.prefix)
       )
         return;
       reserved = true;
@@ -271,6 +290,7 @@ function start(
           if (controller.signal.aborted || !pending) throw interrupted();
           await stop();
           if (!cancelled) throw interrupted();
+          return retiredUsage;
         },
         stop,
       };
@@ -279,10 +299,19 @@ function start(
       // Never carry a live SDK callback across Pi's compaction boundary.
       const snapshot =
         pending && expected && !reserved && !controller.signal.aborted
-          ? { sessionId, key, pending, expected, signal: target.signal }
+          ? {
+              sessionId,
+              key,
+              pending,
+              expected,
+              signal: target.signal,
+              rollovers,
+            }
           : undefined;
       await stop();
-      return cancelled ? snapshot : undefined;
+      return cancelled && snapshot
+        ? { ...snapshot, usage: retiredUsage }
+        : undefined;
     },
     match(input: Input, nextKey: string) {
       if (
@@ -335,6 +364,7 @@ function start(
           try {
             return await reply;
           } catch (error) {
+            if (limitError) throw limitError;
             throw new Error(
               "Cursor tool continuation failed; automatic replay suppressed.",
               { cause: error },
@@ -346,7 +376,10 @@ function start(
   };
 }
 
-export function createParkLoop(multi = false) {
+export function createParkLoop(
+  multi = false,
+  maxRollovers = DEFAULT_CONFIG.maxRollovers,
+) {
   let active: ReturnType<typeof start> | undefined;
   let epoch = 0;
   let compacting: Checkpoint | undefined;
@@ -355,6 +388,110 @@ export function createParkLoop(multi = false) {
     compacting = compacted = undefined;
     epoch++;
     await active?.stop();
+  }
+  type Owner = ReturnType<typeof start>;
+  type Restart = NonNullable<ReturnType<Owner["reserveRestart"]>>;
+  function consumeCheckpoint() {
+    // One shot, even on mismatch. Summary calls must not consume compacting.
+    const snapshot = compacted;
+    compacted = undefined;
+    return snapshot;
+  }
+  function match(input: Input, owner: Owner, key: string) {
+    const ticket = owner.match(input, key);
+    if (!ticket) throw interrupted();
+    return ticket;
+  }
+  function restart(
+    input: Input,
+    owner: Owner,
+    key: string,
+    change: ReturnType<typeof boundary>,
+  ) {
+    if (!change && !input.enabled) throw interrupted();
+    const reservation = owner.reserveRestart(input, key, change);
+    if (!reservation) throw interrupted();
+    return newChain(input, key, {
+      recovery: change?.reason ?? "rollover",
+      rollovers: owner.rollovers + (change ? 0 : 1),
+      previousSignal: reservation.signal,
+      reservation,
+    });
+  }
+  function compaction(input: Input, key: string, snapshot: Checkpoint) {
+    const change = boundary(input);
+    if (
+      !input.allowRestart ||
+      snapshot.key !== (change?.key ?? key) ||
+      snapshot.signal?.aborted ||
+      !matchBatch(input, snapshot.pending, snapshot.expected, change?.prefix)
+    )
+      throw interrupted();
+    return newChain(input, key, {
+      recovery: "compaction",
+      rollovers: snapshot.rollovers,
+      previousSignal: snapshot.signal,
+      usage: snapshot.usage,
+    });
+  }
+  function newChain(
+    input: Input,
+    key: string,
+    transition?: {
+      recovery: NonNullable<CompletionRequest["recovery"]>;
+      rollovers: number;
+      previousSignal?: AbortSignal;
+      reservation?: Restart;
+      usage?: TokenUsage;
+    },
+  ) {
+    const { sessionId, replay } = input;
+    if (!sessionId) throw interrupted();
+    const { recovery, rollovers = 0, previousSignal } = transition ?? {};
+    let reservation = transition?.reservation;
+    let usage = transition?.usage;
+    const history = hash(replay.transcript);
+    const generation = epoch;
+    let owner: Owner | undefined;
+    return {
+      delta: undefined,
+      recovery,
+      stop: async () => {
+        await reservation?.stop();
+        await owner?.stop();
+      },
+      async run(request: CompletionRequest, complete: Complete) {
+        if (reservation) {
+          usage = await reservation.cancel();
+          reservation = undefined;
+        }
+        if (
+          active ||
+          generation !== epoch ||
+          request.signal?.aborted ||
+          previousSignal?.aborted
+        )
+          throw interrupted();
+        epoch++;
+        // Charge this Pi message once, even when the replacement itself parks.
+        if (usage) request.onRetiredUsage?.(usage);
+        if (!request.tools.length) return complete(request);
+        owner = start(
+          sessionId,
+          key,
+          history,
+          multi,
+          rollovers,
+          request,
+          complete,
+          () => {
+            if (active === owner) active = undefined;
+          },
+        );
+        active = owner;
+        return owner.initial;
+      },
+    };
   }
   return {
     multi,
@@ -378,90 +515,28 @@ export function createParkLoop(multi = false) {
       compacting = undefined;
     },
     prepare(input: Input) {
-      // Summary requests have no tools. Only the first request after Pi
-      // reports success can start a fresh Run from the compacted projection.
       const { sessionId, replay } = input;
       if (sessionId && active && active.sessionId !== sessionId)
         throw interrupted();
-      const checkpoint = compacted;
-      compacted = undefined;
-      const last = input.context.messages.at(-1);
-      const change = active || checkpoint ? boundary(input) : undefined;
+      const snapshot = consumeCheckpoint();
       if (
         !active &&
-        !checkpoint &&
+        !snapshot &&
         (!sessionId || !input.enabled || !replay.tools.length)
       )
         return;
       compacting = undefined;
       const key = requestKey(input);
-      let restart: ReturnType<NonNullable<typeof active>["reserveChange"]>;
-      let recovery: CompletionRequest["recovery"];
       if (active) {
-        const ticket = active.match(input, key);
-        if (ticket) return ticket;
-        restart = change && active.reserveChange(input, change);
-        if (!restart) throw interrupted();
-        recovery = change?.reason;
-      } else if (last?.role === "toolResult" || (checkpoint && change)) {
-        if (
-          !checkpoint ||
-          !input.allowRestart ||
-          checkpoint.key !== (change?.key ?? key) ||
-          checkpoint.signal?.aborted ||
-          !matchBatch(
-            input,
-            checkpoint.pending,
-            checkpoint.expected,
-            change?.prefix,
-          )
-        )
-          throw interrupted();
-        recovery = "compaction";
-      } else if (last?.role !== "user" || !input.enabled) return;
-      if (!sessionId) throw interrupted();
-      const previousSignal =
-        restart?.signal ?? (recovery ? checkpoint?.signal : undefined);
-      const history = hash(replay.transcript);
-      const generation = epoch;
-      let owner: ReturnType<typeof start> | undefined;
-      return {
-        delta: undefined,
-        recovery,
-        stop: async () => {
-          await restart?.stop();
-          await owner?.stop();
-        },
-        async run(request: CompletionRequest, complete: Complete) {
-          if (restart) {
-            await restart.cancel();
-            // Do not keep a chain of retired Runs alive through the next owner.
-            restart = undefined;
-          }
-          if (
-            active ||
-            generation !== epoch ||
-            request.signal?.aborted ||
-            previousSignal?.aborted
-          )
-            throw interrupted();
-          epoch++;
-          if (!request.tools.length) return complete(request);
-          owner = start(
-            sessionId,
-            key,
-            history,
-            multi,
-            request,
-            complete,
-            () => {
-              if (active === owner) active = undefined;
-            },
-          );
-          active = owner;
-          return owner.initial;
-        },
-      };
+        const change = boundary(input);
+        if (change || (active.lowCapacity && active.rollovers < maxRollovers))
+          return restart(input, active, key, change);
+        return match(input, active, key);
+      }
+      if (snapshot) return compaction(input, key, snapshot);
+      const last = input.context.messages.at(-1);
+      if (last?.role === "toolResult") throw interrupted();
+      if (last?.role === "user" && input.enabled) return newChain(input, key);
     },
   };
 }

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## [0.2.3]
+
+- In `multi`, switch Runs at a verified tool boundary when the next maximum-size batch would not fit. Allow three capacity switches per chain by default (`PI_CURSOR_SDK_MAX_ROLLOVERS=0` disables them). Each switch sends updated history and may increase usage.
+- Distinguish batch and Run tool limits in errors and report `rollover` in opt-in recovery metrics.
+- Credit observed usage from confirmed parked cancellations to Pi once on replacement. Keep the SDK idle clock in the bridge, including parked waits, separate from payload-hook timeout.
+- Document the 0.2.x handoff contract and require one-use spending authorizations for maintainer live probes only. Normal Pi usage is unaffected.
+- Update the Pi development baseline to 1.12.0 and TypeBox to 1.4.12. Remove obsolete semver and minimatch overrides.
+
 ## [0.2.2]
 
 - Recover from steering and tool loadout changes after a validated tool batch. Confirm cancellation and cleanup before sending the updated Pi history. A rejected provider request from another explicit session no longer cancels the active Run.

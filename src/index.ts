@@ -60,7 +60,7 @@ export default function cursorSdkExtension(pi: ExtensionAPI): void {
     : undefined;
   const parkLoop =
     parkMode === "1" || parkMode === "multi"
-      ? createParkLoop(parkMode === "multi")
+      ? createParkLoop(parkMode === "multi", config.maxRollovers)
       : undefined;
   if (parkLoop) {
     pi.on("agent_end", parkLoop.clear);

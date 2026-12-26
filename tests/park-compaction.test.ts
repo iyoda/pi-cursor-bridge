@@ -46,6 +46,18 @@ it.each([
           },
           async wait() {
             if (!isSummary && !resume) {
+              await opts?.onDelta?.({
+                update: {
+                  type: "model-call-completed",
+                  modelCallId: "prior",
+                  usage: {
+                    inputTokens: 30,
+                    outputTokens: 3,
+                    cacheReadTokens: 4,
+                    cacheWriteTokens: 1,
+                  },
+                },
+              });
               await Promise.all(
                 Array.from({ length: width }, async (_, index) => {
                   const id = `call-${index}`;
@@ -133,7 +145,10 @@ it.each([
         expect(events).not.toContain("old callback");
         expect(events.filter((e) => e === "execute")).toHaveLength(width);
         expect(events.filter((e) => e === "resume")).toHaveLength(1);
-        expect(session.messages.at(-1)).toMatchObject({ stopReason: "stop" });
+        expect(session.messages.at(-1)).toMatchObject({
+          stopReason: "stop",
+          usage: { input: 25, output: 3, totalTokens: 33 },
+        });
       },
       "extension",
     );

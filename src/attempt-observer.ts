@@ -17,7 +17,8 @@ export interface SendMetrics {
   toolCount: number;
 }
 
-export type RecoveryReason = "steer" | "tool-change" | "compaction";
+export type RecoveryReason =
+  "steer" | "tool-change" | "compaction" | "rollover";
 interface AttemptMetrics {
   recovery?: RecoveryReason;
   attemptId: string;
