@@ -5,24 +5,7 @@ import {
   RunLimitReachedError,
 } from "@cursor/sdk";
 import { isTransientCursorTransportFailure } from "./async.js";
-import type { RecoveryReason } from "./attempt-observer.js";
-
-export interface RecoveryDiagnostic {
-  /** Only supplied by the bridge's own rejected-batch path, never an SDK error. */
-  batch?: string;
-  stage: "dispatch" | "awaiting-output" | "streaming" | "tool-handoff";
-  category:
-    | "access"
-    | "quota"
-    | "transport"
-    | "run-budget"
-    | "context"
-    | "sdk"
-    | "idle"
-    | "incomplete-batch"
-    | "ambiguous-handoff"
-    | "stream-hook";
-}
+import type { RecoveryDiagnostic, RecoveryReason } from "./run-contract.js";
 
 // Only local labels may cross into Pi history, metrics or trace. Pi scans the
 // displayed text itself to decide whether to resend, even for non-retryable RPCs.

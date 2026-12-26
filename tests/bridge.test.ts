@@ -6,12 +6,12 @@ import {
   type AssistantMessage,
 } from "@earendil-works/pi-ai";
 import { formatFailure, markRetryableTransportFailure } from "../src/async.js";
-import {
-  runCompletion,
-  type BridgeAgent,
-  type BridgeRun,
-  type CompletionRequest,
-} from "../src/bridge.js";
+import { runCompletion } from "../src/bridge.js";
+import type {
+  BridgeAgent,
+  BridgeRun,
+  CompletionRequest,
+} from "../src/run-contract.js";
 
 const request: CompletionRequest = {
   apiKey: "test-key",

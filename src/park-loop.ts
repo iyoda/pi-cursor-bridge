@@ -1,9 +1,5 @@
 import { IncompleteBatchError } from "./batch-state.js";
-import type { CapacityLimit } from "./run-capacity.js";
-import {
-  RecoveryFailure,
-  type RecoveryDiagnostic,
-} from "./recovery-failure.js";
+import { RecoveryFailure } from "./recovery-failure.js";
 import { createHash } from "node:crypto";
 import type { SDKCustomToolResult, TokenUsage } from "@cursor/sdk";
 import {
@@ -15,38 +11,12 @@ import type {
   CapturedCall,
   CompletionRequest,
   CompletionResult,
-} from "./bridge.js";
+  LossReason,
+  ParkClient,
+} from "./run-contract.js";
 import { DEFAULT_CONFIG } from "./config.js";
 import type { buildPrompt } from "./prompt.js";
 
-// One SDK send, bounded Pi-owned batches, one final answer. The SDK
-// callback is never an executor. Only a matching Pi turn may settle it.
-type LossReason =
-  | "summary"
-  | "observer"
-  | "late-marker"
-  | "late-call"
-  | "late-batch"
-  | "capacity"
-  | "idle"
-  | "ended"
-  | "cancelled"
-  | `ended/${RecoveryDiagnostic["category"]}`
-  | `wait-rejected/${RecoveryDiagnostic["category"]}`
-  | "run-changed";
-export interface ParkClient {
-  multi: boolean;
-  pause(
-    calls: readonly CapturedCall[],
-    text: string,
-    rolloverDue: boolean,
-  ): Promise<SDKCustomToolResult[]>;
-  invalidate(limit?: CapacityLimit, reason?: LossReason): void;
-  failPending(reason: LossReason, usage?: TokenUsage): void;
-  readonly limitExceeded: boolean;
-  recordUsage(usage: TokenUsage): void;
-  confirmCancellation(): void;
-}
 type Input = {
   note?: string;
   sessionId?: string;

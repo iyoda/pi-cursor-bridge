@@ -1,0 +1,15 @@
+{
+  "source": "synthetic",
+  "steps": [
+    ["step", "ready"],
+    ["list:3", "missing"],
+    ["mcp", "missing"],
+    ["mcp", "missing"],
+    ["list:2", "conflict"],
+    ["call", "conflict"],
+    ["call", "conflict"]
+  ],
+  "announced": 3,
+  "handoff": 0,
+  "failure": "listing-conflict"
+}

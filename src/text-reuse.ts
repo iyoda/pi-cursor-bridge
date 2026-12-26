@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { TranscriptContext } from "@earendil-works/pi-ai";
 import { DEFAULT_CONFIG } from "./config.js";
-import type { AgentOwner } from "./bridge.js";
+import type { AgentOwner } from "./run-contract.js";
 import type { buildPrompt } from "./prompt.js";
 
 type Replay = ReturnType<typeof buildPrompt>;

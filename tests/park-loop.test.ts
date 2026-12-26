@@ -4,11 +4,8 @@ import {
   type Model,
   type TranscriptContext,
 } from "@earendil-works/pi-ai";
-import {
-  runCompletion,
-  type BridgeRun,
-  type CompletionDependencies,
-} from "../src/bridge.js";
+import { runCompletion, type CompletionDependencies } from "../src/bridge.js";
+import type { BridgeRun } from "../src/run-contract.js";
 import { createParkLoop } from "../src/park-loop.js";
 import { createCursorSdkProvider } from "../src/provider.js";
 

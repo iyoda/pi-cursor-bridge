@@ -7,11 +7,8 @@ import {
 } from "@earendil-works/pi-ai";
 import { createCursorSdkRegistration } from "../src/registration.js";
 import { createParkLoop } from "../src/park-loop.js";
-import {
-  runCompletion,
-  type CompletionDependencies,
-  type BridgeRun,
-} from "../src/bridge.js";
+import { runCompletion, type CompletionDependencies } from "../src/bridge.js";
+import type { BridgeRun } from "../src/run-contract.js";
 const model = {
   id: "auto",
   provider: "cursor-sdk",

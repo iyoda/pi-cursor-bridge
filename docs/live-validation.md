@@ -110,6 +110,10 @@ Running `/smoke-deny` again clears the block.
 
 ## Comparing Cursor SDK versions
 
+**Offline first.** Run `npm test -- sdk-contract batch-state listed-batch mcp-wait` in each checkout. CI checks the exact manifest, lockfile and installed SDK version and requires a matching `tests/fixtures/cursor-sdk/<version>/` directory. Keep earlier versions for regression tests. Review the public event types, synthetic step boundaries, listing widths, ordering of starts and callbacks, and the checkpoint wait. Add normalized cases for the candidate. Retained orders not observed on the candidate are synthetic there. Do not copy an observation label, raw SDK data or SDK code into a new record.
+
+A passing replay shows how the bridge interprets known events. It cannot detect every new order emitted by an SDK, measure checkpoint delays or prove a handoff is safe when all notifications arrive late. The [coverage table](live-validation-results.md#coverage-of-the-current-multi-path) distinguishes previous observations from open checks. A new live comparison requires separate approval and the budget checks above.
+
 Use separate builds pinned to the baseline and candidate SDK releases, with the same bridge source, Node, Pi, and `cursor-sdk/auto` selection. Create a fresh Pi settings directory, empty working directory, and private `CURSOR_DATA_DIR` for each build. Do not copy an existing auth file. Keep Pi retry and auto-compaction off, and use `--offline` to prevent startup model-catalog requests; inference is still live. Do not change the packaged SDK pin based on offline checks alone.
 
 For an explicitly approved comparison, allow up to four bridge sends per build: one tool-free response, one request interrupted after the first delta, and up to two sends for the fixed `smoke_echo` round trip. Do not retry failures. Keep tools disabled except for that round trip. Stop on unexpected tool activity, an ambiguous cancellation, or an exhausted send allowance. This allowance limits planned bridge sends, not SDK-internal traffic or charges.

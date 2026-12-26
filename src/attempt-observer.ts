@@ -1,15 +1,10 @@
-import type { RecoveryDiagnostic } from "./recovery-failure.js";
+import type {
+  PromptBreakdown,
+  RecoveryDiagnostic,
+  RecoveryReason,
+} from "./run-contract.js";
 import { randomUUID } from "node:crypto";
 import type { TokenUsage } from "@cursor/sdk";
-
-export interface PromptBreakdown {
-  instructionsBytes: number;
-  historyBytes: number;
-  toolResultsBytes: number;
-  promptToolsBytes: number;
-  harnessNotesBytes: number;
-  framingBytes: number;
-}
 
 export interface SendMetrics {
   promptBytes: number;
@@ -18,8 +13,6 @@ export interface SendMetrics {
   toolCount: number;
 }
 
-export type RecoveryReason =
-  "steer" | "tool-change" | "compaction" | "rollover";
 interface AttemptMetrics {
   recovery?: RecoveryReason;
   attemptId: string;

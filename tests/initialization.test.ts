@@ -2,10 +2,10 @@ import { setImmediate as realSetImmediate } from "node:timers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   runCompletion,
-  type BridgeAgent,
   type CompletionDependencies,
   type WorkspaceRemovalHooks,
 } from "../src/bridge.js";
+import type { BridgeAgent } from "../src/run-contract.js";
 
 const fs = vi.hoisted(() => ({
   mkdtemp: vi.fn(),

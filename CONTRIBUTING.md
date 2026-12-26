@@ -26,7 +26,7 @@ Do not share API keys, conversation logs, or temporary workspaces.
 - Add user-visible changes under **Unreleased** in [CHANGELOG.md](CHANGELOG.md).
 - Formatting uses Prettier defaults. `npm run format` applies them.
 - `@earendil-works/pi-ai` and `@earendil-works/pi-coding-agent` are provided by Pi. Do not add them to `dependencies`.
-- Do not vendor `@cursor/sdk`. Keep it external in the build.
+- Do not vendor `@cursor/sdk`. Keep it external in the build. Before changing the pin, review [SDK event compatibility](docs/live-validation.md#comparing-cursor-sdk-versions). `npm test -- architecture sdk-contract` runs the source boundary and versioned event checks.
 - Run `npm run pack:check` before publishing. It checks the tarball file list, the MIT license, the `*` peer range, that `@cursor/sdk` stays external, and that required peers of runtime dependencies (such as `zod`) are direct dependencies, because `pi install npm:` uses `--legacy-peer-deps`.
 - `npm run pack:check` writes its tarball under `.pack/` without deleting other archives. Run `npm run install:check -- <path-to-generated-tarball>` on the generated tarball (use the path printed by the check if the version changes). This installs into a temporary project, checks Pi's package discovery and removal, loads the package from a separate peerless `--legacy-peer-deps` install, and does not use real credentials or run inference. npm may contact the registry to resolve dependencies. Append `1.6.0` to run it against Pi 1.6.0 instead of the development version.
 

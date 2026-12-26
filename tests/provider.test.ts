@@ -1,7 +1,8 @@
 import { rm } from "node:fs/promises";
 import { RateLimitError } from "@cursor/sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { runCompletion, type BridgeRun } from "../src/bridge.js";
+import { runCompletion } from "../src/bridge.js";
+import type { BridgeRun } from "../src/run-contract.js";
 import {
   isRetryableAssistantError,
   normalizeContext,

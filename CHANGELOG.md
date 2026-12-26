@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## [0.2.8]
+
+- Separate SDK usage accounting from Pi session updates and share Run types without introducing a dependency between the adapter and the continuation loop. No changes to public exports, settings, prompts or handoff behavior.
+- Check dependency boundaries and replay versioned SDK event traces in CI. Document which `multi` scenarios have live evidence and which have only offline coverage.
+
 ## [0.2.7]
 
 - Avoid premature auto-compaction from cumulative Cursor usage. On Pi hosts with `appendUsage`, keep the verified last model call on a successful reply and count earlier usage separately in session totals. Successful replacements no longer use retired Runs as context. `PI_CURSOR_SDK_SPLIT_USAGE=0` restores the old behavior.

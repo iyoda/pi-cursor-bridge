@@ -7,12 +7,8 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import type { TokenUsage } from "@cursor/sdk";
 import { expect, it, vi } from "vitest";
-import {
-  emptyUsage,
-  addUsage,
-  registerContextUsage,
-  type StageUsage,
-} from "../src/context-usage.js";
+import { registerContextUsage } from "../src/context-usage.js";
+import { emptyUsage, addUsage, type StageUsage } from "../src/usage.js";
 import { runCompletion, type CompletionDependencies } from "../src/bridge.js";
 import { withOfflinePiSession } from "./offline-session.js";
 

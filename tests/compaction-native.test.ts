@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import type { CompletionRequest } from "../src/bridge.js";
+import type { CompletionRequest } from "../src/run-contract.js";
 import { withOfflinePiSession } from "./offline-session.js";
 
 const checkpoint = "Offline checkpoint: step two remains.";

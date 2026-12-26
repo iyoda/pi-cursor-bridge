@@ -8,7 +8,7 @@ import type {
   SDKCustomToolResult,
   TokenUsage,
 } from "@cursor/sdk";
-import type { CompletionRequest, CapturedCall } from "./bridge.js";
+import type { CompletionRequest, CapturedCall } from "./run-contract.js";
 import type { createAttemptObserver } from "./attempt-observer.js";
 /**
  * Executes already queued behind the first marker still belong to this batch.

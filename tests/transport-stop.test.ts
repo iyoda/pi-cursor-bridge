@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
-import { runCompletion, type BridgeRun } from "../src/bridge.js";
+import { runCompletion } from "../src/bridge.js";
+import type { BridgeRun } from "../src/run-contract.js";
 import { withOfflinePiSession } from "./offline-session.js";
 
 const failure = "[unknown] http/2 stream closed [canceled]";
