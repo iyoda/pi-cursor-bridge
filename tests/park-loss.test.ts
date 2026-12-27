@@ -49,7 +49,7 @@ it.each([
           },
         });
       const call = async (index: number) => {
-        await options.local!.customTools!.pi_tool_0!.execute(
+        await options.local!.customTools!.observe!.execute(
           { index },
           { toolCallId: `private-${index}` },
         );

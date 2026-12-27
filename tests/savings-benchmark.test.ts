@@ -184,9 +184,9 @@ async function measure(mode: Mode) {
                   isDeepStrictEqual(replay.tools, expectedReplayTools) &&
                     toolDefinitions.every(
                       ({ name, description, parameters }, index) => {
-                        const tool = registered[`pi_tool_${index}`];
+                        const tool = registered[name];
                         return (
-                          tool?.description === `${name}: ${description}` &&
+                          tool?.description === description &&
                           isDeepStrictEqual(tool.inputSchema, parameters)
                         );
                       },
@@ -198,7 +198,7 @@ async function measure(mode: Mode) {
                   : "running";
                 if (!followUp) {
                   const id = callId(turn);
-                  const tool = registered.pi_tool_0;
+                  const tool = registered.synthetic_0;
                   if (!tool)
                     throw new Error("Missing synthetic tool registration");
                   void Promise.resolve(

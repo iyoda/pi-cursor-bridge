@@ -120,7 +120,7 @@ it.each([
                       });
                       await dispatch;
                     }
-                    await tools!.pi_tool_0!.execute(
+                    await tools!.observe!.execute(
                       { index },
                       { toolCallId: callId },
                     );
@@ -150,7 +150,7 @@ it.each([
                   toolCall: { type: "shell", args: { command: "true" } },
                 },
               });
-              const result = await tools!.pi_tool_0!.execute(
+              const result = await tools!.observe!.execute(
                 {},
                 { toolCallId: "call" },
               );
@@ -437,8 +437,7 @@ it.each([
         expect(session.getSessionStats().tokens.total).toBe(104 + 2 * current);
         if (mode === "steer") expect(sends[1]).toContain("adjust course");
         if (mode === "removeTools") expect(loadouts[1]).toEqual([]);
-        if (mode === "replaceTools")
-          expect(loadouts[1]).toEqual(["other: second"]);
+        if (mode === "replaceTools") expect(loadouts[1]).toEqual(["second"]);
       }
       expect(session.messages.at(-1)).toMatchObject({ stopReason: "stop" });
     },

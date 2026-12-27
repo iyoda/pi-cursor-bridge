@@ -35,7 +35,7 @@ it.each([
     ) => ({
       async [Symbol.asyncDispose]() {},
       async send(prompt, opts) {
-        const isSummary = !options.local?.customTools?.pi_tool_0;
+        const isSummary = !options.local?.customTools?.observe;
         const resume = prompt.includes("current observation");
         if (resume && !isSummary) {
           expect(prompt).toContain("checkpoint");
@@ -95,14 +95,14 @@ it.each([
                       type: "mcp",
                       args: {
                         providerIdentifier: "custom-user-tools",
-                        toolName: "pi_tool_0",
+                        toolName: "observe",
                         args: { index },
                       },
                     },
                   });
                 await Promise.all(
                   (deficit === "callback" ? [0] : [0, 1]).map(async (index) => {
-                    await options.local!.customTools!.pi_tool_0!.execute(
+                    await options.local!.customTools!.observe!.execute(
                       { index },
                       { toolCallId: `PRIVATE-${index}` },
                     );
@@ -135,7 +135,7 @@ it.each([
                       toolCall: { type: "shell", args: { command: "true" } },
                     },
                   });
-                  await options.local!.customTools!.pi_tool_0!.execute(
+                  await options.local!.customTools!.observe!.execute(
                     { index },
                     { toolCallId: id },
                   );
@@ -269,7 +269,7 @@ it.each([
           expect(terminal?.[0].failure).toEqual(attempt.failure);
           expect(
             JSON.stringify([last.errorMessage, attempt.failure]),
-          ).not.toMatch(/PRIVATE|503|pi_tool_0|ECONNRESET/);
+          ).not.toMatch(/PRIVATE|503|pi_tool_|\bobserve\b|ECONNRESET/);
           return;
         }
         expect(session.messages.at(-1)).toMatchObject({

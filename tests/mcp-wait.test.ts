@@ -61,13 +61,13 @@ it.each([
               type: "mcp",
               args: {
                 providerIdentifier: "custom-user-tools",
-                toolName: "pi_tool_0",
+                toolName: "observe",
                 args: { i },
               },
             },
           });
         const call = async (i: number) => {
-          await options.local!.customTools!.pi_tool_0!.execute(
+          await options.local!.customTools!.observe!.execute(
             {
               i:
                 (mode === "wrong" && i === 5) ||

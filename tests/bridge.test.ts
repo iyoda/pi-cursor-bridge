@@ -96,7 +96,7 @@ describe("official SDK completion", () => {
       });
       await opts?.onDelta?.({ update: toolCallStarted() });
       void Promise.resolve(
-        h.options.local!.customTools!.pi_tool_0!.execute(
+        h.options.local!.customTools!.read!.execute(
           {},
           { toolCallId: "sdk-call" },
         ),
@@ -121,7 +121,7 @@ describe("official SDK completion", () => {
     const noteUsage = vi.fn();
     h.send.mockImplementation(async (_prompt, opts) => {
       void Promise.resolve(
-        h.options.local!.customTools!.pi_tool_0!.execute({}, {}),
+        h.options.local!.customTools!.echo!.execute({}, {}),
       ).catch(() => {});
       await opts?.onDelta?.({ update: toolCallStarted() });
       return h.run;
@@ -678,7 +678,7 @@ describe("official SDK completion", () => {
       const h = harness();
       h.send.mockImplementation(async (_message, opts) => {
         void Promise.resolve(
-          h.options.local!.customTools!.pi_tool_0!.execute(
+          h.options.local!.customTools!.bash!.execute(
             {},
             { toolCallId: "sdk-call" },
           ),
@@ -771,7 +771,7 @@ describe("official SDK completion", () => {
       const noteTrace = vi.fn();
       h.send.mockImplementation(async (_message, opts) => {
         void Promise.resolve(
-          h.options.local!.customTools!.pi_tool_0!.execute(
+          h.options.local!.customTools!.bash!.execute(
             {},
             { toolCallId: "sdk-call" },
           ),
@@ -830,7 +830,7 @@ describe("official SDK completion", () => {
       const noteTrace = vi.fn();
       const order: string[] = [];
       h.send.mockImplementation(async (_message, opts) => {
-        const callback = h.options.local!.customTools!.pi_tool_0!;
+        const callback = h.options.local!.customTools!.read!;
         void Promise.resolve(
           callback.execute({ path: "file.ts" }, { toolCallId: "sdk-call" }),
         ).catch(() => {});
@@ -885,7 +885,7 @@ describe("official SDK completion", () => {
         /file\.ts|sdk-call|network error|Read file/,
       );
       expect(h.options.tools).toEqual(["mcp"]);
-      expect(h.options.local!.customTools!.pi_tool_0!.inputSchema).toEqual({
+      expect(h.options.local!.customTools!.read!.inputSchema).toEqual({
         type: "object",
       });
       expect(result.calls).toEqual([
@@ -901,7 +901,7 @@ describe("official SDK completion", () => {
     async function complete() {
       const h = harness();
       h.send.mockImplementation(async (_message, opts) => {
-        const tool = h.options.local!.customTools!.pi_tool_0!;
+        const tool = h.options.local!.customTools!.echo!;
         for (const context of [{}, { toolCallId: "sdk-call" }, {}]) {
           void Promise.resolve(tool.execute({}, context)).catch(() => {});
         }
@@ -932,7 +932,7 @@ describe("official SDK completion", () => {
       const h = harness();
       const rejected = vi.fn();
       h.send.mockImplementation(async (_message, opts) => {
-        const tool = h.options.local!.customTools!.pi_tool_0!;
+        const tool = h.options.local!.customTools!.echo!;
         for (const n of [1, conflict ? 2 : 1])
           void Promise.resolve(
             tool.execute({ n }, { toolCallId: "same" }),
@@ -961,7 +961,7 @@ describe("official SDK completion", () => {
     const h = harness();
     const rejected: unknown[] = [];
     h.send.mockImplementation(async (_message, opts) => {
-      const tool = h.options.local!.customTools!.pi_tool_0!;
+      const tool = h.options.local!.customTools!.echo!;
       for (const id of ["first", "second"]) {
         void Promise.resolve(tool.execute({ id }, { toolCallId: id })).catch(
           (error) => rejected.push(error),
@@ -988,7 +988,7 @@ describe("official SDK completion", () => {
     expect(h.dispose).toHaveBeenCalledOnce();
     await expect(access(h.options.local!.cwd!)).rejects.toThrow();
     await expect(
-      h.options.local!.customTools!.pi_tool_0!.execute({}, {}),
+      h.options.local!.customTools!.echo!.execute({}, {}),
     ).rejects.toThrow(/closed/);
   });
   it("returns the preamble and captured tool when handoff wins on a limited run", async () => {
@@ -998,7 +998,7 @@ describe("official SDK completion", () => {
         update: { type: "text-delta", text: "Read the file." },
       });
       void Promise.resolve(
-        h.options.local!.customTools!.pi_tool_0!.execute(
+        h.options.local!.customTools!.read!.execute(
           { path: "a.ts" },
           { toolCallId: "sdk-call" },
         ),
@@ -1053,7 +1053,7 @@ describe("official SDK completion", () => {
           update: { type: "text-delta", text: visible },
         });
         void Promise.resolve(
-          h.options.local!.customTools!.pi_tool_0!.execute(args, {
+          h.options.local!.customTools!.read!.execute(args, {
             toolCallId: "sdk-call",
           }),
         ).catch(() => {});
@@ -1138,7 +1138,7 @@ describe("official SDK completion", () => {
         update: { type: "text-delta", text: "Before " },
       });
       void Promise.resolve(
-        h.options.local!.customTools!.pi_tool_0!.execute(
+        h.options.local!.customTools!.read!.execute(
           { path: "a.ts" },
           { toolCallId: "sdk-call" },
         ),
@@ -1195,7 +1195,7 @@ describe("official SDK completion", () => {
           update: { type: "text-delta", text: "Before " },
         });
         void Promise.resolve(
-          h.options.local!.customTools!.pi_tool_0!.execute(
+          h.options.local!.customTools!.read!.execute(
             { path: "a.ts" },
             { toolCallId: "sdk-call" },
           ),
@@ -1258,7 +1258,7 @@ describe("official SDK completion", () => {
     const startedAt = Date.now();
     h.send.mockImplementation(async (_message, opts) => {
       void Promise.resolve(
-        h.options.local!.customTools!.pi_tool_0!.execute(
+        h.options.local!.customTools!.read!.execute(
           { path: "a.ts" },
           { toolCallId: "sdk-call" },
         ),
@@ -1308,7 +1308,7 @@ describe("official SDK completion", () => {
       });
       h.send.mockImplementation(async (_message, opts) => {
         void Promise.resolve(
-          h.options.local!.customTools!.pi_tool_0!.execute(
+          h.options.local!.customTools!.read!.execute(
             { path: "a.ts" },
             { toolCallId: "sdk-call" },
           ),
@@ -1365,7 +1365,7 @@ describe("official SDK completion", () => {
     h.send.mockImplementation(async (_message, opts) => {
       await opts?.onDelta?.({ update: toolCallStarted("earlier") });
       void Promise.resolve(
-        h.options.local!.customTools!.pi_tool_0!.execute(
+        h.options.local!.customTools!.read!.execute(
           { path: "a.ts" },
           { toolCallId: "sdk-call" },
         ),
@@ -1409,7 +1409,7 @@ describe("official SDK completion", () => {
     });
     h.send.mockImplementation(async (_message, opts) => {
       void Promise.resolve(
-        h.options.local!.customTools!.pi_tool_0!.execute(
+        h.options.local!.customTools!.read!.execute(
           { path: "a.ts" },
           { toolCallId: "sdk-call" },
         ),
@@ -1461,7 +1461,7 @@ describe("official SDK completion", () => {
       h.send.mockImplementation(async (_message, opts) => {
         onDelta = opts?.onDelta ?? onDelta;
         void Promise.resolve(
-          h.options.local!.customTools!.pi_tool_0!.execute(
+          h.options.local!.customTools!.read!.execute(
             { path: "a.ts" },
             { toolCallId: "sdk-call" },
           ),
@@ -1521,7 +1521,7 @@ describe("official SDK completion", () => {
       });
       await opts?.onDelta?.({ update: toolCallStarted("sdk-call") });
       void Promise.resolve(
-        h.options.local!.customTools!.pi_tool_0!.execute(
+        h.options.local!.customTools!.read!.execute(
           { path: "a.ts" },
           { toolCallId: "sdk-call" },
         ),
@@ -1556,7 +1556,7 @@ describe("official SDK completion", () => {
   it("keeps a tool execute queued after the first tool-call-started", async () => {
     const h = harness();
     h.send.mockImplementation(async (_message, opts) => {
-      const tool = h.options.local!.customTools!.pi_tool_0!;
+      const tool = h.options.local!.customTools!.echo!;
       void Promise.resolve(
         tool.execute({ id: "first" }, { toolCallId: "first" }),
       ).catch(() => {});

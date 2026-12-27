@@ -10,6 +10,7 @@ import type {
 } from "@cursor/sdk";
 import type { CompletionRequest, CapturedCall } from "./run-contract.js";
 import type { createAttemptObserver } from "./attempt-observer.js";
+import { sdkToolNames } from "./tool-names.js";
 /**
  * Executes already queued behind the first marker still belong to this batch.
  * The wait restarts when another execute arrives, and stops after a few quiet
@@ -285,11 +286,12 @@ export function createToolCapture(
       for (const release of releases.splice(0)) release();
     },
     tools() {
+      const wireNames = sdkToolNames(request.tools);
       const customTools: Record<string, SDKCustomTool> = Object.fromEntries(
         request.tools.map((tool, index) => [
-          `pi_tool_${index}`,
+          wireNames[index]!,
           {
-            description: `${tool.name}: ${tool.description}`,
+            description: tool.description,
             inputSchema: JSON.parse(JSON.stringify(tool.parameters)),
             execute(
               args: CapturedCall["arguments"],
@@ -333,7 +335,7 @@ export function createToolCapture(
               } else {
                 capturedIds.set(call.id, call);
                 calls.push(call);
-                evidence.capture(toolCallId, `pi_tool_${index}`, args);
+                evidence.capture(toolCallId, wireNames[index]!, args);
                 wakeIfSettled();
                 if (calls.length === 1) trace({ phase: "tool-captured" });
               }

@@ -48,7 +48,7 @@ it.each(["delayed", "missing", "stream", "afterResume", "abort"] as const)(
               },
             });
           const call = async (n: number) => {
-            await options.local!.customTools!.pi_tool_0!.execute(
+            await options.local!.customTools!.observe!.execute(
               { n },
               { toolCallId: `id-${n}` },
             );

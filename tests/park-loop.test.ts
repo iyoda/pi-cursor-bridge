@@ -48,10 +48,7 @@ function fixture(mode = "normal") {
       send(prompt);
       const invoke = () =>
         Promise.resolve(
-          options.local!.customTools!.pi_tool_0!.execute(
-            {},
-            { toolCallId: "id" },
-          ),
+          options.local!.customTools!.echo!.execute({}, { toolCallId: "id" }),
         );
       await opts?.onDelta?.({ update: { type: "text-delta", text: "before" } });
       if (mode === "split") {
