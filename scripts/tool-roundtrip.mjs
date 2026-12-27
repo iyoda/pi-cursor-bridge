@@ -401,7 +401,7 @@ async function probe() {
                 : paired
                   ? { token: tokenFor(step) }
                   : {};
-            const result = options.local.customTools.pi_tool_0.execute(args, {
+            const result = options.local.customTools.smoke_echo.execute(args, {
               toolCallId: id,
             });
             void result.catch(() => {});
@@ -415,7 +415,7 @@ async function probe() {
                   type: "mcp",
                   args: {
                     providerIdentifier: "custom-user-tools",
-                    toolName: "pi_tool_0",
+                    toolName: "smoke_echo",
                     args,
                   },
                 },

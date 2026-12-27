@@ -1,4 +1,3 @@
-/** Limits on a single multi Run, not on Pi execution or model output. */
 export interface RunCapacity {
   maxBatch: number | null;
   maxCalls: number;

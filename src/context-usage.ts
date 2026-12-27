@@ -1,8 +1,37 @@
 import type { AssistantMessage, Usage } from "@earendil-works/pi-ai";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import {
+  estimateTokens,
+  type ExtensionAPI,
+  type ExtensionContext,
+} from "@earendil-works/pi-coding-agent";
 import { isDeepStrictEqual } from "node:util";
 import { CURSOR_SDK_API, CURSOR_SDK_PROVIDER } from "./catalog.js";
 import { splitUsage, type StageUsage } from "./usage.js";
+
+// Display only. After compaction the native percentage is unknown, and a
+// cumulative SDK total can still push it over 100% if a split was unavailable.
+function contextLabel(ctx: ExtensionContext) {
+  if (ctx.model?.provider !== CURSOR_SDK_PROVIDER) return;
+  const usage = ctx.getContextUsage();
+  if (!usage || usage.contextWindow <= 0) return;
+  const { percent, contextWindow } = usage;
+  if (percent !== null && percent <= 100) return;
+  const { messages } = ctx.sessionManager.buildSessionProjection();
+  const tokens = messages.reduce((sum, m) => sum + estimateTokens(m), 0);
+  const label = percent === null ? "Pi context" : "Pi history";
+  return `${label} ≈${((100 * tokens) / contextWindow).toFixed(1)}%`;
+}
+
+export function registerContextEstimate(pi: ExtensionAPI): void {
+  const update = (_event: unknown, ctx: ExtensionContext) => {
+    if (ctx.hasUI) ctx.ui.setStatus("cursor-sdk-context", contextLabel(ctx));
+  };
+  pi.on("session_start", update);
+  pi.on("session_compact", update);
+  pi.on("session_tree", update);
+  pi.on("model_select", update);
+  pi.on("agent_end", update);
+}
 
 // Only the host's matching message_end can commit a split. Provider-only
 // requests, summaries and discarded streams keep their original totals.

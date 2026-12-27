@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Keep `/cursor-sdk-refresh` omission counts and previews separate across overlapping commands and background discovery. Do not report success when Pi declines the catalog update or notify a stale UI after reload.
+- Register Pi tools with the SDK under their own names. Fall back to `pi_tool_N` only when a name is empty, duplicated, or unsafe as an MCP key, and reference those tools by JSON index in the harness notes.
+
 ## [0.2.8]
 
 - Separate SDK usage accounting from Pi session updates and share Run types without introducing a dependency between the adapter and the continuation loop. No changes to public exports, settings, prompts or handoff behavior.

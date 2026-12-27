@@ -47,15 +47,9 @@ export interface CompletionDependencies extends AttemptHooks {
   createAgent(options: AgentOptions): Promise<BridgeAgent>;
   workspaceRemoval?: WorkspaceRemovalHooks;
 }
-/** Same chars/4 split Pi uses when a message has no reported usage. */
+
+// Match Pi's chars/4 estimate; Thinking is not replayed.
 const ESTIMATED_CHARS_PER_TOKEN = 4;
-/**
- * When a cancelled capture has no SDK usage, estimate the context
- * that will actually be sent next time: the prompt, the assistant text, and
- * tool-argument JSON. Thinking is not sent again, so it is not counted.
- * Pi treats a non-zero total as the context size and does not re-estimate
- * earlier messages, including their thinking text.
- */
 function estimateCaptureUsage(
   prompt: string,
   text: string,
@@ -78,7 +72,6 @@ function estimateCaptureUsage(
   };
 }
 
-/** Keep post-run cleanup attached when an earlier failure is the one rethrown. */
 function attachCleanupCause(
   failure: unknown,
   cleanupFailure: unknown,

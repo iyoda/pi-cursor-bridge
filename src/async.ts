@@ -26,7 +26,6 @@ export function abortAfter(
   return {
     signal,
     clear,
-    /** Restart the countdown, turning the deadline into an idle limit. No-op once cleared or aborted. */
     refresh: () => {
       if (timer === undefined) return;
       if (signal.aborted) return clear();
@@ -44,7 +43,6 @@ export function validateTimeout(ms: number): void {
   }
 }
 
-/** Stop waiting without leaving a late rejection unobserved. */
 export function untilAborted<T>(
   operation: Promise<T>,
   signal: AbortSignal,
@@ -69,7 +67,6 @@ export function untilAborted<T>(
 const FAILURE_CODE = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
 const EMBEDDED_FAILURE_CODE = /^\[([A-Za-z][A-Za-z0-9_]{0,63})\]\s*([\s\S]*)$/;
 
-/** Text for Pi's `Error: ${message}` line. The result must not start with `Error:`. */
 export function formatFailure(
   value: unknown,
   fallback = "Cursor request failed.",
@@ -119,7 +116,6 @@ const count = (value: unknown): number | undefined =>
     ? value
     : undefined;
 
-/** Retry delay and `X-RateLimit-*` window from an SDK RateLimitError. */
 export function rateLimitDetails(value: unknown): string | undefined {
   if (!(value instanceof RateLimitError)) return undefined;
   const { retryAfterMs, rateLimit } = value;
@@ -141,10 +137,9 @@ export function rateLimitDetails(value: unknown): string | undefined {
   return parts.length ? `(${parts.join("; ")})` : undefined;
 }
 
-/** Pi matches `network error`, so this suffix makes a transport failure retryable. */
+// Pi matches the literal "network error" to decide whether to retry.
 const RETRYABLE_TRANSPORT_NOTE = " (Cursor network error; retryable)";
 
-/** Case-sensitive substrings, matching the SDK transport signature list. */
 const TRANSPORT_SIGNATURES = [
   "NGHTTP2",
   "ECONNRESET",
@@ -165,7 +160,6 @@ const TRANSPORT_SIGNATURES = [
   "HTTP/2 peer not answering",
 ] as const;
 
-/** Word-boundary match, matching the SDK DNS/network code set. */
 const NETWORK_CODES = [
   "ENOTFOUND",
   "EAI_AGAIN",
@@ -213,7 +207,6 @@ function hasTransportSignature(text: string): boolean {
   );
 }
 
-/** True when the SDK would treat this as a transient transport failure. */
 export function isTransientCursorTransportFailure(
   message: string,
   code?: string,
@@ -244,10 +237,6 @@ function piAlreadyRetries(message: string): boolean {
   } as AssistantMessage);
 }
 
-/**
- * Append a one-line marker Pi's retry regex matches. Limits, auth, validation,
- * cleanup, and text Pi already retries are returned unchanged.
- */
 export function markRetryableTransportFailure(
   message: string,
   code?: string,

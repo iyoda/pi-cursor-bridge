@@ -174,7 +174,7 @@ it.each([
                   type: "mcp",
                   args: {
                     providerIdentifier: "custom-user-tools",
-                    toolName: "pi_tool_0",
+                    toolName: "observe",
                     args: { n },
                   },
                 },
@@ -184,7 +184,7 @@ it.each([
           for (const n of indices) await mark(n);
           if (mode !== "sdk-dispatch-no-relist") await listed(size);
           const callback = async (n: number) => {
-            await options.local!.customTools!.pi_tool_0!.execute(
+            await options.local!.customTools!.observe!.execute(
               { n: mode.endsWith("-mismatch") ? 0 : n },
               { toolCallId: `id-${n}` },
             );
@@ -243,7 +243,7 @@ it.each([
                       type: "mcp",
                       args: {
                         providerIdentifier: "custom-user-tools",
-                        toolName: "pi_tool_0",
+                        toolName: "observe",
                         args: {
                           n:
                             mode === "sdk-mcp-wrong-args" ||
@@ -256,7 +256,7 @@ it.each([
                   : { type: "shell", args: { command: "true" } },
               }),
             });
-            await options.local!.customTools!.pi_tool_0!.execute(
+            await options.local!.customTools!.observe!.execute(
               { n },
               { toolCallId: callId },
             );

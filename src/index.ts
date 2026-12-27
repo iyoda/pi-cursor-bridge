@@ -1,53 +1,18 @@
-import { registerContextUsage } from "./context-usage.js";
+import {
+  registerContextEstimate,
+  registerContextUsage,
+} from "./context-usage.js";
 import { readConfig } from "./config.js";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { writeSync } from "node:fs";
 import { Agent, configureCursorSdk, Cursor } from "@cursor/sdk";
-import {
-  estimateTokens,
-  type ExtensionAPI,
-  type ExtensionContext,
-} from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { runCompletion } from "./bridge.js";
 import { CatalogRefreshError, CURSOR_SDK_PROVIDER } from "./catalog.js";
 import { createCursorSdkRegistration } from "./registration.js";
 import { createParkLoop } from "./park-loop.js";
 import { createTextReuse } from "./text-reuse.js";
 import { createTraceSink } from "./trace-sink.js";
-
-function registerContextEstimate(pi: ExtensionAPI): void {
-  const key = "cursor-sdk-context";
-  const update = (_event: unknown, ctx: ExtensionContext) => {
-    if (!ctx.hasUI) return;
-    const usage =
-      ctx.model?.provider === CURSOR_SDK_PROVIDER
-        ? ctx.getContextUsage()
-        : undefined;
-    if (
-      !usage ||
-      usage.contextWindow <= 0 ||
-      (usage.percent !== null && usage.percent <= 100)
-    ) {
-      ctx.ui.setStatus(key, undefined);
-      return;
-    }
-    // After compaction the native percentage is unknown. A cumulative SDK
-    // total can still push it over 100% if an exact split was unavailable.
-    const { messages } = ctx.sessionManager.buildSessionProjection();
-    const tokens = messages.reduce(
-      (sum, message) => sum + estimateTokens(message),
-      0,
-    );
-    ctx.ui.setStatus(
-      key,
-      `${usage.percent === null ? "Pi context" : "Pi history"} ≈${((100 * tokens) / usage.contextWindow).toFixed(1)}%`,
-    );
-  };
-  pi.on("session_start", update);
-  pi.on("session_compact", update);
-  pi.on("session_tree", update);
-  pi.on("model_select", update);
-  pi.on("agent_end", update);
-}
 
 export default function cursorSdkExtension(pi: ExtensionAPI): void {
   registerContextEstimate(pi);
@@ -91,8 +56,15 @@ export default function cursorSdkExtension(pi: ExtensionAPI): void {
   const noteTrace = tracing ? createTraceSink() : undefined;
   const writeMetrics = (event: string, metrics: object) =>
     writeSync(2, `${JSON.stringify({ event, ...metrics })}\n`);
-  let omittedModels = 0;
-  let omittedDetails: readonly string[] = [];
+  // Pi can publish the catalog before refresh() finishes. Keep the receipt
+  // with that command, not with the most recent provider or background fetch.
+  type RefreshNotice = { omissions?: string };
+  const notices = new AsyncLocalStorage<RefreshNotice>();
+  let refreshEpoch = 0;
+  pi.on("session_shutdown", () => {
+    refreshEpoch++;
+    notices.disable();
+  });
   pi.registerProvider(
     CURSOR_SDK_PROVIDER,
     createCursorSdkRegistration({
@@ -131,45 +103,53 @@ export default function cursorSdkExtension(pi: ExtensionAPI): void {
       },
       login: (options) => Cursor.auth.login(options),
       noteOmitted(count, details) {
-        omittedModels = count;
-        omittedDetails = details;
+        const notice = notices.getStore();
+        if (!notice) return;
+        const remaining = count - details.length;
+        notice.omissions = count
+          ? [
+              `${count} SDK model ${count === 1 ? "ID" : "IDs"} omitted.`,
+              ...details,
+              ...(remaining > 0 ? [`${remaining} more omitted.`] : []),
+            ].join(" ")
+          : "";
       },
     }),
   );
   pi.registerCommand("cursor-sdk-refresh", {
     description: "Refresh Cursor SDK models (catalog only; no inference)",
     handler: async (_args, context) => {
-      omittedModels = 0;
-      omittedDetails = [];
-      const result = await context.modelRegistry.refresh({
-        providers: ["cursor-sdk"],
-        allowNetwork: true,
-        force: true,
-      });
-      const error = result.errors.get("cursor-sdk");
-      const omitted = `${omittedModels} SDK model ${omittedModels === 1 ? "ID" : "IDs"} omitted.`;
-      const remaining = omittedModels - omittedDetails.length;
-      const preview = [
-        omitted,
-        ...omittedDetails,
-        ...(remaining > 0 ? [`${remaining} more omitted.`] : []),
-      ].join(" ");
-      context.ui.notify(
-        error
-          ? error instanceof CatalogRefreshError
-            ? `${error.message} Previous catalog retained.`
-            : "Cursor SDK model refresh failed. Check authentication and connectivity."
-          : result.aborted
-            ? "Cursor SDK model refresh cancelled."
-            : omittedModels > 0
-              ? `Cursor SDK model catalog refreshed. ${preview}`
-              : "Cursor SDK model catalog refreshed.",
-        error
-          ? "error"
-          : !result.aborted && omittedModels > 0
-            ? "warning"
-            : "info",
+      const epoch = refreshEpoch;
+      const notice: RefreshNotice = {};
+      const result = await notices.run(notice, () =>
+        context.modelRegistry.refresh({
+          providers: [CURSOR_SDK_PROVIDER],
+          allowNetwork: true,
+          force: true,
+        }),
       );
+      // After reload even reading the old context.ui throws.
+      if (epoch !== refreshEpoch) return;
+      const error = result.errors.get(CURSOR_SDK_PROVIDER);
+      if (error) {
+        const message =
+          error instanceof CatalogRefreshError
+            ? `${error.message} Previous catalog retained.`
+            : "Cursor SDK model refresh failed. Check authentication and connectivity.";
+        return context.ui.notify(message, "error");
+      }
+      if (result.aborted)
+        return context.ui.notify("Cursor SDK model refresh cancelled.", "info");
+      // A superseded publication can return without an error or caller abort.
+      if (notice.omissions === undefined)
+        return context.ui.notify(
+          "Cursor SDK model catalog was not updated.",
+          "info",
+        );
+      const message = "Cursor SDK model catalog refreshed.";
+      if (notice.omissions)
+        return context.ui.notify(`${message} ${notice.omissions}`, "warning");
+      context.ui.notify(message, "info");
     },
   });
 }

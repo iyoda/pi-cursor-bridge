@@ -81,7 +81,7 @@ function fixture(
                 },
               });
               return Promise.resolve(
-                options.local!.customTools![`pi_tool_${n % 2}`]!.execute(
+                options.local!.customTools![tools[n % 2]!.name]!.execute(
                   { n: repeat ? n % 2 : n },
                   { toolCallId: id },
                 ),
