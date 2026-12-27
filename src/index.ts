@@ -3,6 +3,7 @@ import {
   registerContextUsage,
 } from "./context-usage.js";
 import { readConfig } from "./config.js";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { writeSync } from "node:fs";
 import { Agent, configureCursorSdk, Cursor } from "@cursor/sdk";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -55,7 +56,15 @@ export default function cursorSdkExtension(pi: ExtensionAPI): void {
   const noteTrace = tracing ? createTraceSink() : undefined;
   const writeMetrics = (event: string, metrics: object) =>
     writeSync(2, `${JSON.stringify({ event, ...metrics })}\n`);
-  let omissionNote = "";
+  // Pi can publish the catalog before refresh() finishes. Keep the receipt
+  // with that command, not with the most recent provider or background fetch.
+  type RefreshNotice = { omissions?: string };
+  const notices = new AsyncLocalStorage<RefreshNotice>();
+  let refreshEpoch = 0;
+  pi.on("session_shutdown", () => {
+    refreshEpoch++;
+    notices.disable();
+  });
   pi.registerProvider(
     CURSOR_SDK_PROVIDER,
     createCursorSdkRegistration({
@@ -94,8 +103,10 @@ export default function cursorSdkExtension(pi: ExtensionAPI): void {
       },
       login: (options) => Cursor.auth.login(options),
       noteOmitted(count, details) {
+        const notice = notices.getStore();
+        if (!notice) return;
         const remaining = count - details.length;
-        omissionNote = count
+        notice.omissions = count
           ? [
               `${count} SDK model ${count === 1 ? "ID" : "IDs"} omitted.`,
               ...details,
@@ -108,12 +119,17 @@ export default function cursorSdkExtension(pi: ExtensionAPI): void {
   pi.registerCommand("cursor-sdk-refresh", {
     description: "Refresh Cursor SDK models (catalog only; no inference)",
     handler: async (_args, context) => {
-      omissionNote = "";
-      const result = await context.modelRegistry.refresh({
-        providers: [CURSOR_SDK_PROVIDER],
-        allowNetwork: true,
-        force: true,
-      });
+      const epoch = refreshEpoch;
+      const notice: RefreshNotice = {};
+      const result = await notices.run(notice, () =>
+        context.modelRegistry.refresh({
+          providers: [CURSOR_SDK_PROVIDER],
+          allowNetwork: true,
+          force: true,
+        }),
+      );
+      // After reload even reading the old context.ui throws.
+      if (epoch !== refreshEpoch) return;
       const error = result.errors.get(CURSOR_SDK_PROVIDER);
       if (error) {
         const message =
@@ -124,9 +140,15 @@ export default function cursorSdkExtension(pi: ExtensionAPI): void {
       }
       if (result.aborted)
         return context.ui.notify("Cursor SDK model refresh cancelled.", "info");
+      // A superseded publication can return without an error or caller abort.
+      if (notice.omissions === undefined)
+        return context.ui.notify(
+          "Cursor SDK model catalog was not updated.",
+          "info",
+        );
       const message = "Cursor SDK model catalog refreshed.";
-      if (omissionNote)
-        return context.ui.notify(`${message} ${omissionNote}`, "warning");
+      if (notice.omissions)
+        return context.ui.notify(`${message} ${notice.omissions}`, "warning");
       context.ui.notify(message, "info");
     },
   });

@@ -68,7 +68,7 @@ Team Admin API keys are outside the SDK's supported credentials. Do not paste se
 
 Model discovery fetches the catalog only and does not run inference. At startup the extension registers an `auto` fallback and restores the last catalog Pi stored for this provider, including the SDK parameter selections.
 After discovery, it builds the model and Thinking map from the variants enumerated by the SDK.
-A model that cannot be converted is omitted. Copies of one SDK id that disagree are all omitted. The remaining models are published. If that leaves no models, the refresh fails and the previous catalog stays in place. `/cursor-sdk-refresh` reports the number of omitted SDK model IDs (not `/model` rows), shows up to three IDs with reasons, and reports how many more were omitted. Startup discovery does not show this notification.
+A model that cannot be converted is omitted. Copies of one SDK id that disagree are all omitted. The remaining models are published. If that leaves no models, the refresh fails and the previous catalog stays in place. `/cursor-sdk-refresh` reports the number of omitted SDK model IDs (not `/model` rows), shows up to three IDs with reasons, and reports how many more were omitted. Each command reports only its own published catalog, even when refreshes overlap. A superseded refresh that did not publish a catalog does not report success. Startup discovery does not show this notification. Reloading Pi discards pending notifications from the previous extension instance.
 The SDK model listing has no AbortSignal API, so cancellation is checked before and after the fetch.
 
 ## Choosing a model, effort, and fast

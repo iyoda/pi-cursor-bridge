@@ -8,7 +8,7 @@ import type { ProviderDependencies } from "../src/provider.js";
 import { withOfflinePiSession } from "./offline-session.js";
 
 describe("real Pi request compatibility", () => {
-  it("shows a separate approximate context percentage until Pi has post-compaction usage", async () => {
+  it.each(["0", "1"])("post-compact estimate (split=%s)", async (split) => {
     const deps: ProviderDependencies = {
       complete: vi.fn(async () => ({
         calls: [],
@@ -38,15 +38,22 @@ describe("real Pi request compatibility", () => {
           ctx: ExtensionContext,
         ) => void | Promise<void>;
         const handlers = new Map<string, Handler[]>();
-        extension({
-          on(event: string, handler: Handler) {
-            const listeners = handlers.get(event) ?? [];
-            listeners.push(handler);
-            handlers.set(event, listeners);
-          },
-          registerCommand() {},
-          registerProvider() {},
-        } as unknown as ExtensionAPI);
+        vi.stubEnv("PI_CURSOR_SDK_SPLIT_USAGE", split);
+        try {
+          extension({
+            appendUsage: vi.fn(),
+            on(event: string, handler: Handler) {
+              const listeners = handlers.get(event) ?? [];
+              listeners.push(handler);
+              handlers.set(event, listeners);
+            },
+            registerCommand() {},
+            registerProvider() {},
+          } as unknown as ExtensionAPI);
+        } finally {
+          vi.unstubAllEnvs();
+        }
+        expect(handlers.has("message_end")).toBe(split === "1");
         const setStatus = vi.fn();
         const ctx = {
           hasUI: true,
