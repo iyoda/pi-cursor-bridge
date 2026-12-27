@@ -26,24 +26,21 @@ jobs:
           node-version: ${{ matrix.node }}
           cache: npm
       - run: npm ci --ignore-scripts
-      - run: npm run check
+      # Same checks as `npm run check`, retaining the verified archive for installation.
+      - id: pack
+        run: npm run pack:check
       - name: Offline SDK round trips and stress
         if: matrix.node == '26'
-        run: |
-          for variant in baseline prefix park chain multi stress tools-full tools-default text-full text-default steer tool-change parallel rollover long-multi; do
-            node scripts/tool-roundtrip.mjs --rehearse "$variant"
-          done
+        run: npm run rehearse -- --all
       - run: npm audit
-      # prepack runs the full check again, then pack:check verifies the tarball.
-      - run: npm run pack:check
-      - name: Packed upgrade and offline RPC (Pi 1.5.2)
-        run: npm run install:check -- ./.pack/iyoda-pi-cursor-bridge-*.tgz 1.5.2
-      - name: Packed upgrade and offline RPC (Pi 1.6.0)
-        run: npm run install:check -- ./.pack/iyoda-pi-cursor-bridge-*.tgz 1.6.0
-      - name: Packed upgrade and offline RPC (Pi 1.6.1)
-        run: npm run install:check -- ./.pack/iyoda-pi-cursor-bridge-*.tgz 1.6.1
-      - name: Packed upgrade and offline RPC (development Pi)
-        run: npm run install:check -- ./.pack/iyoda-pi-cursor-bridge-*.tgz
+      - name: Packed upgrade and offline RPC
+        env:
+          ARCHIVE: ${{ steps.pack.outputs.archive }}
+        run: |
+          for version in 1.5.2 1.6.0 1.6.1; do
+            npm run install:check -- "$ARCHIVE" "$version"
+          done
+          npm run install:check -- "$ARCHIVE"
 
   # Single stable check name for branch protection; matrix job names change
   # whenever the Node versions do.

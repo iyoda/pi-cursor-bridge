@@ -59,6 +59,40 @@ const success = { errors: new Map(), aborted: false };
 describe("Pi extension registration", () => {
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+  });
+
+  it("only warns about invalid setting names on TUI startup or reload", async () => {
+    vi.stubEnv("PI_CURSOR_SDK_PARK_TOOL", "PRIVATE_VALUE");
+    vi.stubEnv("PI_CURSOR_SDK_MAX_CALLS", "0");
+    const on = vi.fn();
+    extension({
+      on,
+      registerCommand: vi.fn(),
+      registerProvider: vi.fn(),
+    } as unknown as ExtensionAPI);
+    const notify = vi.fn();
+    async function start(mode: string, reason: string, hasUI = true) {
+      for (const [event, handler] of on.mock.calls) {
+        if (event === "session_start")
+          await handler(
+            { reason },
+            { mode, hasUI, ui: { notify, setStatus: vi.fn() } },
+          );
+      }
+    }
+    for (const mode of ["rpc", "json", "print"]) await start(mode, "startup");
+    await start("tui", "startup", false);
+    for (const reason of ["resume", "new", "fork"]) await start("tui", reason);
+    expect(notify).not.toHaveBeenCalled();
+    for (const reason of ["startup", "reload"]) await start("tui", reason);
+    expect(notify).toHaveBeenCalledTimes(2);
+    for (const [message, level] of notify.mock.calls) {
+      expect(level).toBe("warning");
+      expect(message).toContain("PI_CURSOR_SDK_PARK_TOOL");
+      expect(message).toContain("PI_CURSOR_SDK_MAX_CALLS");
+      expect(message).not.toContain("PRIVATE_VALUE");
+    }
   });
 
   it.each([

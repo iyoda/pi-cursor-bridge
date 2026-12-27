@@ -56,8 +56,11 @@
     "test": "vitest run --dir tests",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "check": "npm run typecheck && npm run format:check && npm test && npm run build",
-    "pack:check": "node scripts/check-pack.mjs",
+    "check:cli": "vitest run scripts/cli-ownership.test.ts",
+    "check:build": "npm run typecheck && npm run format:check && npm test && npm run build && npm run check:cli",
+    "check": "npm run check:build && node scripts/check-pack.mjs",
+    "pack:check": "npm run check:build && node scripts/check-pack.mjs --keep",
+    "rehearse": "node scripts/rehearse.mjs",
     "install:check": "node scripts/check-install.mjs"
   },
   "dependencies": {

@@ -1,20 +1,37 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { keepArchive } from "./keep-archive.mjs";
+import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 
-const destination = ".pack";
+const keep = process.argv[2] === "--keep";
+if (process.argv.length !== (keep ? 3 : 2))
+  throw new Error("Expected only optional --keep.");
 const expectedName = "@iyoda/pi-cursor-bridge";
 const archiveStem = expectedName.slice(1).replace("/", "-");
 const { name, version } = JSON.parse(readFileSync("package.json", "utf8"));
 if (name !== expectedName) throw new Error(`Expected package ${expectedName}.`);
 const npm = process.env.npm_execpath;
 if (!npm) throw new Error("Run through npm run pack:check.");
-mkdirSync(destination, { recursive: true });
+// prepack itself calls check. Pack the fresh build without re-entering that hook.
+const destination = mkdtempSync(join(tmpdir(), "pi-cursor-pack-"));
+process.once("exit", () =>
+  rmSync(destination, { recursive: true, force: true }),
+);
 execFileSync(
   process.execPath,
-  [npm, "pack", "--pack-destination", destination],
+  [
+    npm,
+    "pack",
+    "--offline",
+    "--ignore-scripts",
+    "--no-dry-run", // Even an outer npm pack --dry-run needs a temporary archive.
+    "--silent",
+    "--pack-destination",
+    destination,
+  ],
   {
-    stdio: "inherit",
+    stdio: ["ignore", "ignore", "inherit"],
   },
 );
 const archive = join(destination, `${archiveStem}-${version}.tgz`);
@@ -122,4 +139,11 @@ if (bundle.includes("node_modules/@cursor/sdk") || bundle.length > 200_000) {
   process.exit(1);
 }
 
-console.log(`${archive}: ${entries.length} files, @cursor/sdk stays external.`);
+console.log(`Verified ${entries.length} files; @cursor/sdk stays external.`);
+if (keep) {
+  const path = keepArchive(archive, ".pack");
+  // CI must install exactly what this invocation verified, never a stale glob.
+  if (process.env.GITHUB_OUTPUT)
+    appendFileSync(process.env.GITHUB_OUTPUT, `archive=${path}\n`);
+  console.log(path);
+}

@@ -16,7 +16,24 @@ import { createTraceSink } from "./trace-sink.js";
 
 export default function cursorSdkExtension(pi: ExtensionAPI): void {
   registerContextEstimate(pi);
-  const config = readConfig();
+  const invalid: string[] = [];
+  const config = readConfig(process.env, (name) =>
+    invalid.push(`PI_CURSOR_SDK_${name}`),
+  );
+  if (invalid.length) {
+    pi.on("session_start", ({ reason }, ctx) => {
+      if (
+        ctx.mode !== "tui" ||
+        !ctx.hasUI ||
+        (reason !== "startup" && reason !== "reload")
+      )
+        return;
+      ctx.ui.notify(
+        `Cursor SDK: invalid settings; using fallbacks for ${invalid.join(", ")}.`,
+        "warning",
+      );
+    });
+  }
   const {
     trace: tracing,
     parkTool: parkMode,

@@ -41,11 +41,14 @@ export const DEFAULT_CONFIG: Readonly<BridgeConfig> = Object.freeze({
 // Read once per extension instance. Never log environment values or credentials.
 export function readConfig(
   env: NodeJS.ProcessEnv = process.env,
+  onInvalid?: (name: string) => void,
 ): Readonly<BridgeConfig> {
   const get = (name: string) => env[`PI_CURSOR_SDK_${name}`];
   const flag = (name: string, fallback: boolean) => {
     const raw = get(name);
-    return raw === undefined ? fallback : raw === "1";
+    if (raw === undefined) return fallback;
+    if (raw !== "0" && raw !== "1") onInvalid?.(name);
+    return raw === "1";
   };
   const integer = (
     name: string,
@@ -54,12 +57,17 @@ export function readConfig(
     max: number,
   ): number => {
     const raw = get(name);
-    if (raw === undefined || !/^\d+$/.test(raw)) return fallback;
+    if (raw === undefined) return fallback;
     const n = Number(raw);
-    return Number.isSafeInteger(n) && n >= min && n <= max ? n : fallback;
+    if (/^\d+$/.test(raw) && Number.isSafeInteger(n) && n >= min && n <= max)
+      return n;
+    onInvalid?.(name);
+    return fallback;
   };
   const d = DEFAULT_CONFIG;
   const mode = get("PARK_TOOL") ?? d.parkTool;
+  if (mode !== "multi" && mode !== "1" && mode !== "0")
+    onInvalid?.("PARK_TOOL");
   // Never turn a malformed explicit safety limit into the wider new default.
   const explicitRun = get("MAX_CALLS") !== undefined;
   const maxCalls = explicitRun ? integer("MAX_CALLS", 32, 1, 64) : d.maxCalls;

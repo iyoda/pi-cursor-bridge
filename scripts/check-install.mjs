@@ -12,7 +12,12 @@ assert(
     (!piVersion || /^\d+\.\d+\.\d+$/.test(piVersion)),
   "Usage: npm run install:check -- <npm pack tarball> [Pi version]",
 );
+/** @param {string | URL} path */
 const readJson = (path) => JSON.parse(readFileSync(path, "utf8"));
+/**
+ * @param {string} path
+ * @param {unknown} data
+ */
 const writeJson = (path, data) => writeFileSync(path, JSON.stringify(data));
 const manifest = readJson(new URL("../package.json", import.meta.url));
 const expectedPi =
@@ -26,6 +31,7 @@ const bare = mkdtempSync(join(tmpdir(), "pi-cursor-bare-"));
 try {
   const npm = process.env.npm_execpath;
   assert(npm, "Run through npm run install:check.");
+  /** @param {...string} specs */
   const install = (...specs) =>
     execFileSync(
       process.execPath,
@@ -67,6 +73,11 @@ try {
   assert.equal(version, expectedPi, "Unexpected installed Pi version");
   const cli = join(host, typeof bin === "string" ? bin : bin.pi);
   const agentDir = join(root, "pi");
+  /**
+   * @param {string[]} args
+   * @param {string} [input]
+   * @param {string} [piDir]
+   */
   const runPi = (args, input, piDir = agentDir) => {
     const result = spawnSync(process.execPath, [cli, ...args], {
       cwd: root,
@@ -119,7 +130,7 @@ try {
       .trim()
       .split("\n")
       .filter(Boolean)
-      .map(JSON.parse)
+      .map((line) => JSON.parse(line))
       .find(({ type, id }) => type === "response" && id === "offline-state");
     assert.equal(
       response?.command,
@@ -152,6 +163,7 @@ try {
   const store = join(agentDir, "models-store.json");
   // Published 0.1.0 stored ProviderConfig rows without api/provider/baseUrl.
   // Use a test-only model ID so neither a built-in model nor Auto can pass.
+  /** @param {string} effort */
   const selection = (effort) => ({
     id: "upgrade-smoke",
     params: [
@@ -194,6 +206,7 @@ try {
   });
   const settings = readFileSync(settingsPath, "utf8");
   const legacy = readFileSync(store, "utf8");
+  /** @param {string} phase */
   const assertRestored = (phase) => {
     let rpcState;
     try {
@@ -241,10 +254,10 @@ try {
   assert.equal(readFileSync(store, "utf8"), legacy, "Legacy cache changed");
 
   // Empty and damaged cache must still leave a discoverable Auto fallback.
-  for (const [label, contents] of [
-    ["empty", "{}"],
-    ["damaged", "{"],
-  ]) {
+  for (const [label, contents] of Object.entries({
+    empty: "{}",
+    damaged: "{",
+  })) {
     writeFileSync(store, contents);
     const rows = list();
     assert.match(rows, auto, `${label} cache: Auto fallback not registered`);

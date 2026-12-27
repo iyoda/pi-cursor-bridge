@@ -91,6 +91,8 @@ Only after satisfying the account and billing preconditions above and approving 
 
 ## 3. Permission denial
 
+Run `npm run check` first. Its offline CLI RPC test checks that a denied call returns an error without executing, and that a fork or session switch while a tool is parked cancels and disposes the old Run without delivering a stale result. The fixture cannot verify how a live model responds to a denial or interprets history.
+
 `/smoke-deny` blocks the same test tool in Pi's `tool_call` hook.
 If a successful example has already run, check that the execution count does not increase before or after the denial.
 Running `/smoke-deny` again clears the block.
