@@ -79,7 +79,7 @@ export interface CompletionRequest {
   maxOutputTokens?: number;
   model: ModelSelection;
   prompt: string;
-  summary?: boolean;
+  summary?: "compaction" | "branch";
   promptStartedAt?: number;
   promptMs?: number;
   promptBreakdown?: PromptBreakdown | null;

@@ -403,11 +403,16 @@ function start(
       if (key !== nextKey) throw interrupted("identity");
       if (!input.enabled) throw interrupted("disabled");
       const transcript = input.replay.transcript;
-      if (hash(transcript.slice(0, -(pending.length + 1))) !== history)
+      // Always re-read Pi's prefix. Fork this request's hash before the closing
+      // bracket so verification and the next snapshot share one serialization.
+      const offset = -(pending.length + 1);
+      const prefix = JSON.stringify(transcript.slice(0, offset));
+      const open = createHash("sha256").update(prefix.slice(0, -1));
+      if (open.copy().update("]").digest("hex") !== history)
         throw interrupted("history");
       const batch = matchBatch(input, pending, expected);
       if (!batch) {
-        const assistant = input.context.messages.at(-(pending.length + 1));
+        const assistant = input.context.messages.at(offset);
         if (
           assistant?.role !== "assistant" ||
           handoffHash(assistant) !== expected
@@ -424,7 +429,12 @@ function start(
       const delta = JSON.stringify(
         batch.length === 1 ? batch[0]!.result : batch,
       );
-      const nextHistory = hash(transcript);
+      // Append the projected assistant and results in Pi order, not the
+      // reordered callback batch or its optional bridge-only note.
+      if (prefix !== "[]") open.update(",");
+      const nextHistory = open
+        .update(JSON.stringify(transcript.slice(offset)).slice(1))
+        .digest("hex");
       reserved = true;
       return {
         delta,

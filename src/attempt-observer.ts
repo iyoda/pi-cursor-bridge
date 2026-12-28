@@ -1,5 +1,6 @@
 import type { CallbackWait } from "./batch-state.js";
 import type {
+  CompletionRequest,
   PromptBreakdown,
   RecoveryDiagnostic,
   RecoveryReason,
@@ -17,6 +18,7 @@ export interface SendMetrics {
 interface AttemptMetrics {
   recovery?: RecoveryReason;
   summary?: true;
+  summaryKind?: CompletionRequest["summary"];
   attemptId: string;
   sendMode: "full-replay" | "delta";
 }
@@ -36,6 +38,10 @@ type Mark =
   | "cleanup"
   | "cleaned";
 interface PerformanceMetrics {
+  promptBytes: number | null;
+  totalMs: number | null;
+  parks: number;
+  callbackWaitMs: number[];
   promptMs: number | null;
   schemaMs: number | null;
   parkMs: number | null;
@@ -105,7 +111,7 @@ export function createAttemptObserver(
   promptStartedAt?: number,
   promptMs?: number,
   recovery?: RecoveryReason,
-  summary?: boolean,
+  summaryKind?: CompletionRequest["summary"],
 ) {
   const marks: Partial<Record<Mark, number>> = {};
   let promptToFirstTextMs: number | null = null;
@@ -114,8 +120,12 @@ export function createAttemptObserver(
     callbackWaits = 0,
     batches = 0;
   let lastCallbackWait: CallbackWait | undefined;
+  const callbackWaitMs: number[] = [];
+  let parks = 0;
+  let promptBytes: number | null = null;
   function mark(key: Mark) {
     if (!deps.noteUsage) return;
+    if (key === "park") parks++;
     if (key === "callback-wait") {
       callbackWaits++;
       return;
@@ -145,13 +155,15 @@ export function createAttemptObserver(
       attempt = {
         attemptId: randomUUID(),
         ...(recovery && { recovery }),
-        ...(summary && { summary }),
+        ...(summaryKind && { summary: true, summaryKind }),
         sendMode: reused ? "delta" : "full-replay",
       };
     }
     if (attempt && deps.noteSend) {
       try {
-        deps.noteSend(measure(), attempt);
+        const metrics = measure();
+        promptBytes = metrics.promptBytes;
+        deps.noteSend(metrics, attempt);
       } catch {
         // Diagnostics must not affect inference.
       }
@@ -219,6 +231,13 @@ export function createAttemptObserver(
       status,
       firstTextMs,
       performance: {
+        promptBytes,
+        totalMs:
+          promptStartedAt === undefined
+            ? null
+            : performance.now() - promptStartedAt,
+        parks,
+        callbackWaitMs,
         promptMs: promptMs ?? null,
         schemaMs: duration("schema-start", "schema-end"),
         parkMs,
@@ -272,6 +291,10 @@ export function createAttemptObserver(
     dispatch,
     mark,
     noteWait(wait: CallbackWait) {
+      // Grace and MCP extension can both wake for the same batch. Keep
+      // only the latest observation on their common clock, never their sum.
+      if (callbackWaits > 0 && callbackWaits <= 64)
+        callbackWaitMs[callbackWaits - 1] = wait.elapsedMs;
       lastCallbackWait = wait;
     },
     firstText,

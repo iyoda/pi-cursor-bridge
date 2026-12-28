@@ -314,9 +314,10 @@ export function createToolCapture(
     release() {
       for (const release of releases.splice(0)) release();
     },
-    tools() {
+    tools(): Record<string, SDKCustomTool> {
+      if (!request.tools.length) return {};
       const wireNames = sdkToolNames(request.tools);
-      const customTools: Record<string, SDKCustomTool> = Object.fromEntries(
+      return Object.fromEntries(
         request.tools.map((tool, index) => [
           wireNames[index]!,
           {
@@ -392,7 +393,6 @@ export function createToolCapture(
           },
         ]),
       );
-      return customTools;
     },
     onDelta: (
       event: Parameters<NonNullable<CompletionRequest["onDelta"]>>[0],

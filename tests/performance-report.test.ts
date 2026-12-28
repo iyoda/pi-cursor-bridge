@@ -10,12 +10,7 @@ it("weights SDK cache reads by input, omits missing samples and ignores unrelate
     ].map(([source, inputTokens, cacheReadTokens, firstTextMs]) =>
       JSON.stringify({
         event: "cursor-sdk-usage",
-        recovery:
-          source === "sdk-run"
-            ? "steer"
-            : source === "estimate"
-              ? "rollover"
-              : "private-unknown-field",
+        recovery: "private-unknown-field",
         source,
         inputTokens,
         cacheReadTokens,
@@ -38,7 +33,10 @@ it("weights SDK cache reads by input, omits missing samples and ignores unrelate
   );
   expect(result).not.toContain("private-unknown-field");
   expect(JSON.parse(result)).toMatchObject({
-    recoveries: { steer: 1, "tool-change": 0, compaction: 0, rollover: 1 },
+    group: "live:full-replay",
+    promptBytes: null,
+    totalMs: null,
+    outputTokens: null,
     attempts: 3,
     callbackWaits: 3,
     peakModelCallInput: 80,
@@ -51,5 +49,87 @@ it("weights SDK cache reads by input, omits missing samples and ignores unrelate
       firstTextMs: { n: 2, p50: 3, p95: 9 },
       cancelMs: { n: 0, p50: null, p95: null },
     },
+  });
+});
+
+it("separates Pi summaries, recoveries, parked attempts and text reuse without leaking arbitrary labels", () => {
+  const row = (attrs: object) =>
+    JSON.stringify({
+      event: "cursor-sdk-usage",
+      mode: "PRIVATE",
+      attemptId: "PRIVATE",
+      source: "sdk-run",
+      inputTokens: 60,
+      cacheReadTokens: 2,
+      outputTokens: 10,
+      performance: {
+        totalMs: 13.5,
+        promptBytes: 400,
+        agentCreateMs: 1,
+        callbackWaitMs: [5, 20, -1, "PRIVATE"],
+        parks: 2,
+      },
+      ...attrs,
+    });
+  const input = [
+    row({ summary: true, summaryKind: "compaction" }),
+    row({ summary: true, summaryKind: "compaction" }),
+    row({ summary: true, summaryKind: "branch" }),
+    row({ summary: true, summaryKind: "PRIVATE" }),
+    row({ recovery: "rollover" }),
+    row({ recovery: "steer" }),
+    row({ recovery: "compaction" }),
+    row({ recovery: "tool-change" }),
+    row({}),
+    row({
+      sendMode: "delta",
+      performance: { promptBytes: 0, agentCreateMs: null },
+    }),
+    row({ event: "cursor-sdk-send", promptBytes: 400 }),
+  ].join("\n");
+  const result = execFileSync(
+    process.execPath,
+    ["scripts/performance-report.mjs"],
+    { input, encoding: "utf8" },
+  );
+  expect(result).not.toContain("PRIVATE");
+  const groups = result
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  expect(groups.map((g) => g.group)).toEqual([
+    "live:compaction-summary",
+    "live:branch-summary",
+    "live:summary",
+    "live:rollover",
+    "live:steer",
+    "live:compaction",
+    "live:tool-change",
+    "live:park",
+    "live:delta",
+  ]);
+  expect(groups[0]).toMatchObject({
+    attempts: 2,
+    agentCreations: 2,
+    byteSamples: 2,
+    promptBytes: 800,
+    totalMs: 27,
+    inputTokens: 120,
+    outputTokens: 20,
+    timings: { totalMs: { n: 2, p50: 13.5, p95: 13.5 } },
+  });
+  expect(groups[3]).toMatchObject({
+    attempts: 1,
+    recoveries: { rollover: 1 },
+    parks: 2,
+  });
+  expect(groups[7]).toMatchObject({
+    timings: { callbackWaitMs: { n: 2, p50: 5, p95: 20 } },
+  });
+  expect(groups[8]).toMatchObject({
+    attempts: 1,
+    agentCreations: 0,
+    promptBytes: 0,
+    totalMs: null,
   });
 });

@@ -72,6 +72,8 @@ export default function cursorSdkExtension(pi: ExtensionAPI): void {
     pi.on("thinking_level_select", lifecycle.clear);
   }
   const compaction = createCompactionRoute(config);
+  pi.on("session_before_tree", compaction.beginTree);
+  pi.on("session_tree", compaction.endTree);
   pi.on("session_before_compact", compaction.begin);
   pi.on("session_compact", compaction.clear);
   pi.on("session_compact_failed", compaction.clear);

@@ -1735,3 +1735,23 @@ describe("replacement failures", () => {
     expect(h.run.cancel).toHaveBeenCalledOnce();
   });
 });
+
+it("takes an independent JSON snapshot of mutable schemas on each send", async () => {
+  const h = harness();
+  const field = { type: "string" };
+  const tools = [
+    {
+      name: "read",
+      description: "synthetic",
+      parameters: { type: "object", properties: { field } },
+    },
+  ];
+  await runCompletion({ ...request, tools }, h);
+  const first = h.options.local!.customTools!.read!.inputSchema;
+  field.type = "number";
+  await runCompletion({ ...request, tools }, h);
+  const second = h.options.local!.customTools!.read!.inputSchema;
+  expect(first).toMatchObject({ properties: { field: { type: "string" } } });
+  expect(second).toMatchObject({ properties: { field: { type: "number" } } });
+  expect(first).not.toBe(second);
+});

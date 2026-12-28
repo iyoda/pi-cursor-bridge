@@ -15,19 +15,43 @@ export function createCompactionRoute(
   config: Pick<BridgeConfig, "summaryThinking" | "summaryTargetChars">,
 ) {
   let signals = new WeakSet<AbortSignal>();
+  // Pi serializes tree navigation. Failed or cancelled navigation need not emit
+  // session_tree, so replace the weak reference even on a non-summary move.
+  let branch: WeakRef<AbortSignal> | undefined;
   return {
+    beginTree({
+      signal,
+      preparation,
+    }: {
+      signal: AbortSignal;
+      preparation: {
+        userWantsSummary: boolean;
+        entriesToSummarize: readonly unknown[];
+      };
+    }) {
+      branch =
+        signal &&
+        preparation?.userWantsSummary &&
+        preparation.entriesToSummarize?.length
+          ? new WeakRef(signal)
+          : undefined;
+    },
+    endTree() {
+      branch = undefined;
+    },
     begin({ signal }: { signal: AbortSignal }) {
       signals.add(signal);
     },
     clear() {
       signals = new WeakSet();
+      branch = undefined;
     },
-    matches(options?: SimpleStreamOptions) {
-      return (
-        !!options?.signal &&
-        signals.has(options.signal) &&
-        options.cacheRetention === "none"
-      );
+    kind(options?: SimpleStreamOptions) {
+      const signal = options?.signal;
+      // Even an already aborted summary must not clear a conversation ticket.
+      if (!signal || options.cacheRetention !== "none") return;
+      if (signals.has(signal)) return "compaction";
+      if (branch?.deref() === signal) return "branch";
     },
     thinking(entry: CatalogEntry | undefined, current?: ModelThinkingLevel) {
       const limit = config.summaryThinking;
@@ -48,7 +72,7 @@ export function createCompactionRoute(
           user.content.some((part) => part.type !== "text"))
       )
         throw new Error(
-          "Expected a text-only Pi compaction request without tools.",
+          "Expected a text-only Pi summary request without tools.",
         );
       const target = config.summaryTargetChars;
       // SDK limits are checked between calls, not within a final completion.
