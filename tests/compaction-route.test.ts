@@ -297,6 +297,11 @@ it("forgets incomplete tree navigations and ignores unrelated or uncached-only c
   });
   expect(route.kind(options)).toBeUndefined();
   route.beginTree({ signal, preparation });
+  const compact = { ...options, signal: new AbortController().signal };
+  route.begin(compact);
   route.clear();
+  expect(route.kind(compact)).toBeUndefined();
+  expect(route.kind(options)).toBe("branch");
+  route.endTree();
   expect(route.kind(options)).toBeUndefined();
 });

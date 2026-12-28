@@ -637,7 +637,7 @@ describe("official SDK completion", () => {
       label: "generic SDK message",
       error: { message: "Error", code: "resource_exhausted" },
       expected:
-        /^\[resource_exhausted\] Cursor rate limit or usage limit was reached\.$/,
+        /^\[resource_exhausted\] Cursor reported resource exhaustion; cause unspecified\.$/,
     },
     {
       label: "bracketed SDK message",
@@ -646,7 +646,7 @@ describe("official SDK completion", () => {
         code: "resource_exhausted",
       },
       expected:
-        /^\[resource_exhausted\] Cursor rate limit or usage limit was reached\.$/,
+        /^\[resource_exhausted\] Cursor reported resource exhaustion; cause unspecified\.$/,
     },
     {
       label: "missing SDK detail",
@@ -1640,7 +1640,10 @@ describe("replacement failures", () => {
   it.each([
     ["dispatch", "transport", "ECONNRESET"],
     ["awaiting-output", "access", "unauthenticated"],
-    ["awaiting-output", "quota", "resource_exhausted"],
+    ["awaiting-output", "resource-exhausted", "resource_exhausted"],
+    ["awaiting-output", "quota", "PRO_USER_USAGE_LIMIT"],
+    ["awaiting-output", "context", "CONTEXT_WINDOW_EXCEEDED"],
+    ["awaiting-output", "access", "PERMISSION_DENIED"],
     ["awaiting-output", "run-budget", "run_limit_reached"],
     ["awaiting-output", "context", "context_length_exceeded"],
     ["awaiting-output", "sdk", "private_unknown_code"],

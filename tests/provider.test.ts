@@ -909,7 +909,7 @@ describe("Pi provider stream", () => {
       expect(terminal?.type).toBe("error");
       if (terminal?.type !== "error") return;
       expect(terminal.error.errorMessage).toBe(
-        "[resource_exhausted] Premature close",
+        "[resource_exhausted] Cursor reported resource exhaustion; cause unspecified.",
       );
       expect(terminal.error.errorMessage).not.toContain("network error");
     });
@@ -930,7 +930,7 @@ describe("Pi provider stream", () => {
     });
   });
 
-  it("surfaces a rate limit as one Pi error line", async () => {
+  it("does not assume an account limit from a bare resource code", async () => {
     const deps = dependencies();
     vi.mocked(deps.complete).mockRejectedValue(
       Object.assign(new Error("[resource_exhausted] Error"), {
@@ -942,10 +942,10 @@ describe("Pi provider stream", () => {
     const errorMessage =
       final?.type === "error" ? final.error.errorMessage : undefined;
     expect(errorMessage).toBe(
-      "[resource_exhausted] Cursor rate limit or usage limit was reached.",
+      "[resource_exhausted] Cursor reported resource exhaustion; cause unspecified.",
     );
     expect(`Error: ${errorMessage}`).toBe(
-      "Error: [resource_exhausted] Cursor rate limit or usage limit was reached.",
+      "Error: [resource_exhausted] Cursor reported resource exhaustion; cause unspecified.",
     );
     expect(events.some((event) => event.type === "done")).toBe(false);
     expect(
@@ -964,7 +964,7 @@ describe("Pi provider stream", () => {
     );
     const final = (await collect(stream(deps))).at(-1);
     expect(final?.type === "error" && final.error.errorMessage).toBe(
-      "[resource_exhausted] Cursor rate limit or usage limit was reached. (retry after 61 s; 0 of 60 requests left; window resets 2026-12-04T06:00:00.000Z)",
+      "[resource_exhausted] Cursor request or usage limit reached. (retry after 61 s; 0 of 60 requests left; window resets 2026-12-04T06:00:00.000Z)",
     );
   });
 
@@ -1718,3 +1718,36 @@ describe("Pi provider stream", () => {
     expect(sent.prompt).toContain("Hi");
   });
 });
+
+it.each([
+  ["High Load", "High load at the model provider."],
+  ["Unable to reach the model provider", "Unable to reach the model provider."],
+] as const)(
+  "keeps %s distinct from a personal quota in ordinary turns and model refresh",
+  async (title, expected) => {
+    const deps = dependencies();
+    const error = new RateLimitError(
+      `[RESOURCE_EXHAUSTED] ${title} PRIVATE test-key 503 ECONNRESET`,
+      { code: "Resource_Exhausted", status: 429 },
+    );
+    vi.mocked(deps.complete).mockRejectedValue(error);
+    const last = (await collect(stream(deps))).at(-1);
+    expect(last).toMatchObject({
+      type: "error",
+      error: { errorMessage: `[resource_exhausted] ${expected}` },
+    });
+    if (last?.type === "error")
+      expect(isRetryableAssistantError(last.error)).toBe(false);
+    vi.mocked(deps.listModels).mockRejectedValue(error);
+    const publish = vi.fn(async () => true);
+    await expect(
+      createCursorSdkProvider(deps).refreshModels({
+        credential: { type: "api_key", key: "test-key" },
+        allowNetwork: true,
+        signal: new AbortController().signal,
+        publish,
+      }),
+    ).rejects.toMatchObject({ name: "CatalogRefreshError", message: expected });
+    expect(publish).not.toHaveBeenCalled();
+  },
+);

@@ -1,4 +1,5 @@
 import { RateLimitError } from "@cursor/sdk";
+import { sdkFailure, resourceMessages } from "./sdk-failure.js";
 import type {
   ModelListItem,
   SdkLoginOptions,
@@ -236,10 +237,15 @@ export function createCursorSdkProvider(
     } catch (error) {
       context.signal.throwIfAborted();
       if (error instanceof RateLimitError) {
-        // Only allow numeric quota metadata into the refresh notification.
+        const { issue } = sdkFailure(error, 2048);
+        // Never include service text or codes in the refresh notification.
+        const reason =
+          issue && issue !== "quota"
+            ? resourceMessages[issue]
+            : "Cursor model listing rate limited.";
         const details = rateLimitDetails(error);
         throw new CatalogRefreshError(
-          `Cursor model listing rate limited.${details ? ` ${details}` : ""}`,
+          details ? `${reason} ${details}` : reason,
         );
       }
       throw new Error("Cursor SDK model listing failed.");

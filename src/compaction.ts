@@ -44,7 +44,6 @@ export function createCompactionRoute(
     },
     clear() {
       signals = new WeakSet();
-      branch = undefined;
     },
     kind(options?: SimpleStreamOptions) {
       const signal = options?.signal;

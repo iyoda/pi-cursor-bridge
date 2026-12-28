@@ -1,3 +1,4 @@
+import { leadingCode, sdkFailure, resourceMessages } from "./sdk-failure.js";
 import { RateLimitError } from "@cursor/sdk";
 import {
   isRetryableAssistantError,
@@ -64,43 +65,24 @@ export function untilAborted<T>(
   });
 }
 
-const FAILURE_CODE = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
-const EMBEDDED_FAILURE_CODE = /^\[([A-Za-z][A-Za-z0-9_]{0,63})\]\s*([\s\S]*)$/;
-
 export function formatFailure(
   value: unknown,
   fallback = "Cursor request failed.",
 ): string {
-  const record =
-    value !== null && typeof value === "object"
-      ? (value as { message?: unknown; code?: unknown })
-      : undefined;
-  let code =
-    typeof record?.code === "string" && FAILURE_CODE.test(record.code)
-      ? record.code
-      : undefined;
-  let message =
-    value instanceof Error
-      ? value.message
-      : typeof record?.message === "string"
-        ? record.message
-        : value == null
-          ? ""
-          : String(value);
-  message = message.trim();
-  while (message.startsWith("Error:")) message = message.slice(6).trim();
-  const embedded = EMBEDDED_FAILURE_CODE.exec(message);
-  if (embedded?.[1] && (code === undefined || code === embedded[1])) {
-    code = embedded[1];
-    message = (embedded[2] ?? "").trim();
-  }
-  if (message === "" || message.toLowerCase() === "error") {
+  const { code, original, message: detail, issue } = sdkFailure(value);
+  let message = detail;
+  let label = original;
+  if (issue) {
+    label = code === "resource_exhausted" ? code : undefined;
+    // Preserve ordinary Pi throttling only for explicit retryable wording.
     message =
-      code === "resource_exhausted"
-        ? "Cursor rate limit or usage limit was reached."
-        : fallback;
-  }
-  const prefix = code ? `[${code}] ` : "";
+      issue === "quota" &&
+      /^(?:too many requests|rate limit)/i.test(message) &&
+      piAlreadyRetries(message)
+        ? "Too many requests"
+        : resourceMessages[issue];
+  } else if (!message || message.toLowerCase() === "error") message = fallback;
+  const prefix = label ? `[${label}] ` : "";
   const text = message.startsWith(prefix) ? message : `${prefix}${message}`;
   const details = rateLimitDetails(value);
   if (!details || text.endsWith(details)) return text;
@@ -196,8 +178,7 @@ function resolveFailureCode(
   message: string,
   code?: string,
 ): string | undefined {
-  const embedded = EMBEDDED_FAILURE_CODE.exec(message.trim());
-  return embedded?.[1] ?? code;
+  return leadingCode(message) ?? code;
 }
 
 function hasTransportSignature(text: string): boolean {

@@ -7,9 +7,18 @@ import { createParkLoop } from "../src/park-loop.js";
 import { readConfig } from "../src/config.js";
 import type { BridgeRun } from "../src/run-contract.js";
 import { withOfflinePiSession } from "./offline-session.js";
+
+const resourceFailures = new Map([
+  ["high-load", "High Load We're experiencing high demand right now."],
+  ["provider-connection", "Unable to reach the model provider"],
+  ["quota", "You've hit your usage limit."],
+  ["resource-exhausted", "Error"],
+]);
+
 // Reproduce the 34 + 13 boundary with synthetic Pi tools, including a replacement
 // Run. Other cases exercise the ordinary same-Run continuation after one batch.
 it.each([
+  ...resourceFailures.keys(),
   "completed",
   "running",
   "observer",
@@ -28,6 +37,7 @@ it.each([
   "full-success",
   "full-failure",
 ] as const)("post-resume %s", async (mode) => {
+  const resource = resourceFailures.get(mode);
   const full = mode.startsWith("full-");
   const success = mode === "completed" || mode === "full-success";
   const usage = vi.fn();
@@ -81,7 +91,8 @@ it.each([
         },
         usage: undefined,
         async *stream() {
-          if (initial || mode === "transport" || mode === "access") return;
+          if (initial || resource || mode === "transport" || mode === "access")
+            return;
           await interrupted;
           const event = {
             type: "summary" as const,
@@ -114,7 +125,7 @@ it.each([
             ? [2, 3, 2, 2, 3, 3, 3, 4, 3, 3, 3, 3]
             : full
               ? [3, 3, 4, 3]
-              : [3]) {
+              : [resource ? 2 : 3]) {
             await opts?.onDelta?.({
               update: {
                 type: "model-call-completed",
@@ -130,6 +141,17 @@ it.each([
             const nums = Array.from({ length: width }, () => i++);
             for (const n of nums) await marker(n);
             await Promise.all(nums.map(call));
+          }
+          if (resource) {
+            status = "error";
+            return {
+              id: "r",
+              status,
+              error: {
+                code: "RESOURCE_EXHAUSTED",
+                message: `${resource} PRIVATE 503 ECONNRESET`,
+              },
+            };
           }
           await opts?.onDelta?.({
             update: { type: "thinking-delta", text: "synthetic" },
@@ -219,8 +241,9 @@ it.each([
       if (last.role !== "assistant") throw Error("missing assistant");
       expect(sends).toBe(full ? 2 : 1);
       expect(disposes).toBe(sends);
-      expect(exec).toEqual(Array.from({ length: full ? 47 : 3 }, (_, i) => i));
-      expect(delivered).toBe(full ? 44 : 3); // last batch on the retired Run is never delivered
+      const count = full ? 47 : resource ? 2 : 3;
+      expect(exec).toEqual(Array.from({ length: count }, (_, i) => i));
+      expect(delivered).toBe(full ? 44 : count); // last batch on the retired Run is never delivered
       expect(session.getSessionStats().tokens.total).toBe(
         (full ? 16 : mode === "stalled" ? 2 : 1) * 1100,
       );
@@ -233,11 +256,17 @@ it.each([
         });
         return;
       }
-      const category = ["observer", "stalled", "late-error"].includes(mode)
-        ? "observer"
-        : mode === "transport" || mode === "access"
-          ? mode
-          : "summary";
+      if (resource)
+        expect(last.errorMessage).toContain(
+          `continuation / awaiting-output / ${mode}`,
+        );
+      const category = resource
+        ? mode
+        : ["observer", "stalled", "late-error"].includes(mode)
+          ? "observer"
+          : mode === "transport" || mode === "access"
+            ? mode
+            : "summary";
       if (mode === "stalled")
         expect(usage.mock.calls.at(-1)![0].source).toBe("sdk-run");
       expect(last.errorMessage).toContain(category + ")");

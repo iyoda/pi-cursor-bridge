@@ -124,19 +124,19 @@ describe("failure text", () => {
       label: "code and generic message",
       value: { message: "Error", code: "resource_exhausted" },
       expected:
-        "[resource_exhausted] Cursor rate limit or usage limit was reached.",
+        "[resource_exhausted] Cursor reported resource exhaustion; cause unspecified.",
     },
     {
       label: "stored bracket text",
       value: new Error("[resource_exhausted] Error"),
       expected:
-        "[resource_exhausted] Cursor rate limit or usage limit was reached.",
+        "[resource_exhausted] Cursor reported resource exhaustion; cause unspecified.",
     },
     {
       label: "repeated Error prefix",
       value: "Error: Error: [resource_exhausted] Error",
       expected:
-        "[resource_exhausted] Cursor rate limit or usage limit was reached.",
+        "[resource_exhausted] Cursor reported resource exhaustion; cause unspecified.",
     },
     {
       label: "specific message",
@@ -146,10 +146,10 @@ describe("failure text", () => {
     {
       label: "formatted text stays stable",
       value: new Error(
-        "[resource_exhausted] Cursor rate limit or usage limit was reached.",
+        "[resource_exhausted] Cursor reported resource exhaustion; cause unspecified.",
       ),
       expected:
-        "[resource_exhausted] Cursor rate limit or usage limit was reached.",
+        "[resource_exhausted] Cursor reported resource exhaustion; cause unspecified.",
     },
     {
       label: "ConnectError numeric code",
@@ -159,7 +159,7 @@ describe("failure text", () => {
         rawMessage: "Error",
       }),
       expected:
-        "[resource_exhausted] Cursor rate limit or usage limit was reached.",
+        "[resource_exhausted] Cursor reported resource exhaustion; cause unspecified.",
     },
     {
       label: "ConnectError with an empty raw message",
@@ -169,7 +169,7 @@ describe("failure text", () => {
         rawMessage: "",
       }),
       expected:
-        "[resource_exhausted] Cursor rate limit or usage limit was reached.",
+        "[resource_exhausted] Cursor reported resource exhaustion; cause unspecified.",
     },
     {
       label: "ordinary error",
@@ -249,7 +249,10 @@ describe("failure text", () => {
       { retryAfterMs: 429_000 },
       { rateLimit: { remaining: 503 } },
     ])("drops details that would change Pi's retry decision: %o", (extra) => {
-      const plain = "[resource_exhausted] Request rejected";
+      const plain =
+        "retryAfterMs" in extra
+          ? "[resource_exhausted] Cursor reported resource exhaustion; cause unspecified."
+          : "[resource_exhausted] Cursor request or usage limit reached.";
       expect(piRetries(plain)).toBe(false);
       const error = new RateLimitError("Request rejected", {
         code: "resource_exhausted",
@@ -282,7 +285,7 @@ describe("failure text", () => {
       new Error("[resource_exhausted] Error"),
     )}`;
     expect(displayed).toBe(
-      "Error: [resource_exhausted] Cursor rate limit or usage limit was reached.",
+      "Error: [resource_exhausted] Cursor reported resource exhaustion; cause unspecified.",
     );
   });
 });
@@ -347,7 +350,7 @@ describe("retryable transport failures", () => {
   });
 
   it.each([
-    "[resource_exhausted] Cursor rate limit or usage limit was reached.",
+    "[resource_exhausted] Cursor reported resource exhaustion; cause unspecified.",
     "[resource_exhausted] Premature close",
     "Cursor run did not finish.",
     "SDK cleanup failed (workspace retained at /tmp/ws): Premature close",
