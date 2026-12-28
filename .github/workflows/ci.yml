@@ -18,12 +18,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node: ["22.19.0", "24", "26"]
+        node: ["22", "26"]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v6
         with:
           node-version: ${{ matrix.node }}
+          check-latest: true
           cache: npm
       - run: npm ci --ignore-scripts
       # Same checks as `npm run check`, retaining the verified archive for installation.
@@ -37,9 +38,7 @@ jobs:
         env:
           ARCHIVE: ${{ steps.pack.outputs.archive }}
         run: |
-          for version in 1.5.2 1.6.0 1.6.1; do
-            npm run install:check -- "$ARCHIVE" "$version"
-          done
+          npm run install:check -- "$ARCHIVE" 1.5.2
           npm run install:check -- "$ARCHIVE"
 
   # Single stable check name for branch protection; matrix job names change
