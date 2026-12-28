@@ -162,7 +162,7 @@ Run `npm test -- park-multi continuation-lifecycle config.test batch-state liste
 
 Run `npm test -- rollover-recovery`. Real Pi 1.12.0 uses a synthetic Grok 256k catalog entry and a fake SDK. The fixture sets `PI_CURSOR_SDK_ROLLOVER_AT=29` to retain the original boundary. The tool returns roughly 250 KB of synthetic UTF-8 text across batches of 4, 5, 5, 5, 5 and 5. Confirm that the replacement includes all observations and that two additional callbacks 20 ms apart reach Pi together. Missing callbacks, an abort and transport failures before and after resuming the replacement must not cause another send. These scenarios are not live Grok results and cannot establish the cause of a past service failure.
 
-`npm test -- rollover-prefix` checks the observed `4/3/3` listing, start and callback counts after a synthetic rollover. With Pi retry enabled, a missing fourth pair must give `wait-end=deadline`; a terminal response during the wait must give `interrupted`. Neither may run the prefix, accept a late callback or send again. A delayed matching pair inside the same deadline releases all four together. The fixture uses shortened deadlines; the timing is synthetic.
+`npm test -- rollover-prefix` replays the [reported `4/3/3` prefix](live-validation-results.md#reported-rollover-prefix-not-a-live-probe) after a synthetic rollover. With Pi retry enabled, a missing fourth pair must give `wait-end=deadline`; a terminal response during the wait must give `interrupted`. Neither may run the prefix, accept a late callback or send again. A delayed matching pair inside the same deadline releases all four together. The fixture uses shortened deadlines; the timing is synthetic.
 
 ## Checking steering and tool changes
 

@@ -8,8 +8,8 @@ import { createParkLoop } from "../src/park-loop.js";
 import type { BridgeRun } from "../src/run-contract.js";
 import { withOfflinePiSession } from "./offline-session.js";
 
-// Force rollover with one completed operation. The replacement reproduces
-// the observed 4/3/3 ordering; only the timing of the final pair is synthetic.
+// Only the 4/3/3 prefix comes from the reported diagnostic. The forced
+// rollover, deadlines and everything after the prefix are synthetic.
 it.each(["missing", "delayed", "terminal"] as const)(
   "withholds a rollover prefix: %s",
   async (mode) => {
