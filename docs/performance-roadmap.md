@@ -53,6 +53,8 @@ node scripts/performance-report.mjs < /tmp/pi-cursor-offline.log
 | `cleanupMs`           | 待機した後処理全体。キャンセルを含むため `cancelMs` と加算しない。後発の再削除は除く                             |
 | `cacheReadRatio`      | SDK 報告の `cacheReadTokens / inputTokens`。集計時は対象レコードの合計同士を割る。入力ゼロ、推定、報告なしは除外 |
 
+`inputTokens` は SDK の有効な報告がなければ `null`、報告がすべてゼロなら `0`。入力ゼロの行も `reported` と出力集計には含める。正の入力がなければ `cacheReadRatio` は `null`。
+
 ## Phase 3：現行方式の最適化（完了）
 
 - [x] R07：テキスト継続で、直前履歴の照合と次の照合用ハッシュ計算に同じ JSON を再利用する。履歴の再生成・分岐・フックによる変更を検証。

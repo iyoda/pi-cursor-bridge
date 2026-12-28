@@ -224,9 +224,14 @@ describe("cursor-sdk extension wiring", () => {
     },
   );
 
-  it.each(["compaction", "branch"])(
-    "runs repeated %s summaries on disposable tool-free Agents",
-    async (kind) => {
+  it.each([
+    ["compaction", "session_compact"],
+    ["compaction", "session_compact_failed"],
+    ["branch", "session_tree"],
+    ["branch", "session_shutdown"],
+  ] as const)(
+    "runs repeated %s summaries on disposable tool-free Agents until %s",
+    async (kind, end) => {
       vi.stubEnv("PI_CURSOR_SDK_PAYLOAD_METRICS", "1");
       vi.stubEnv("PI_CURSOR_SDK_SUMMARY_TARGET_CHARS", "4500");
       vi.stubEnv("PI_CURSOR_SDK_REUSE_TEXT_AGENT", "1");
@@ -307,7 +312,7 @@ describe("cursor-sdk extension wiring", () => {
         });
       expect(JSON.stringify(metrics)).not.toContain("PRIVATE");
       await invoke(new AbortController().signal);
-      await fire(kind === "branch" ? "session_tree" : "session_compact");
+      await fire(end);
       await invoke(signal);
       expect(
         send.mock.calls

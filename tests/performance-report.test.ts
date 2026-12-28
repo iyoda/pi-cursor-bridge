@@ -52,6 +52,58 @@ it("weights SDK cache reads by input, omits missing samples and ignores unrelate
   });
 });
 
+it("distinguishes zero input from missing usage and excludes zero-input reads from the ratio", () => {
+  const row = (recovery: string, inputTokens?: number) =>
+    JSON.stringify({
+      event: "cursor-sdk-usage",
+      source: "sdk-run",
+      performance: {},
+      recovery,
+      inputTokens,
+      cacheReadTokens: 10,
+      outputTokens: 3,
+    });
+  const input = [
+    row("steer", 0),
+    row("compaction"),
+    row("rollover", 0),
+    row("rollover", 40),
+  ].join("\n");
+  const report = execFileSync(
+    process.execPath,
+    ["scripts/performance-report.mjs"],
+    { input, encoding: "utf8" },
+  );
+  expect(
+    report
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line)),
+  ).toMatchObject([
+    {
+      group: "live:steer",
+      reported: 1,
+      inputTokens: 0,
+      outputTokens: 3,
+      cacheReadRatio: null,
+    },
+    {
+      group: "live:compaction",
+      reported: 0,
+      inputTokens: null,
+      outputTokens: null,
+      cacheReadRatio: null,
+    },
+    {
+      group: "live:rollover",
+      reported: 2,
+      inputTokens: 40,
+      outputTokens: 6,
+      cacheReadRatio: 0.25,
+    },
+  ]);
+});
+
 it("separates Pi summaries, recoveries, parked attempts and text reuse without leaking arbitrary labels", () => {
   const row = (attrs: object) =>
     JSON.stringify({
