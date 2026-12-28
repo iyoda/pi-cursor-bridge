@@ -19,10 +19,21 @@ export const budgetDir = join(
   "pi-cursor-bridge",
   "live-validation",
 );
+/** @typedef {{version: 1, initial: number, remaining: number, cap: number, variant: string, at: number, used: boolean}} Budget */
+/** @param {number} n */
 const positive = (n) => Number.isSafeInteger(n) && n > 0;
+/**
+ * @param {unknown} ok
+ * @param {string} reason
+ * @returns {asserts ok}
+ */
 function requireBudget(ok, reason) {
   if (!ok) throw new Error(reason);
 }
+/**
+ * @param {string} dir
+ * @param {(prior: Budget | undefined) => Budget} update
+ */
 function transact(dir, update) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const file = join(dir, "budget.json"),
@@ -30,11 +41,17 @@ function transact(dir, update) {
   // Hold across the live worker. A crashed worker requires manual review.
   mkdirSync(lock, { mode: 0o700 });
   try {
+    /** @type {Budget | undefined} */
     let prior;
     try {
       prior = JSON.parse(readFileSync(file, "utf8"));
     } catch (error) {
-      if (error.code !== "ENOENT") throw error;
+      if (!(
+        error instanceof Error &&
+        "code" in error &&
+        error.code === "ENOENT"
+      ))
+        throw error;
     }
     if (prior !== undefined) {
       requireBudget(
@@ -65,11 +82,15 @@ function transact(dir, update) {
   }
 }
 
+/**
+ * @param {string} dir
+ * @param {string[]} args
+ */
 export function approve(dir, args, now = Date.now()) {
-  const [variant, balance, limit, overage, settled] = args;
+  const [variant = "", balance = "", limit = "", overage, settled] = args;
   requireBudget(
     args.length <= 5 &&
-      /^[a-z][a-z-]{0,30}$/.test(variant ?? "") &&
+      /^[a-z][a-z-]{0,30}$/.test(variant) &&
       /^\d+$/.test(balance) &&
       /^\d+$/.test(limit) &&
       overage === "--overage-disabled",
@@ -81,7 +102,7 @@ export function approve(dir, args, now = Date.now()) {
     positive(remaining) && positive(cap),
     "Positive whole cents required.",
   );
-  let available;
+  let available = 0;
   const unlock = transact(dir, (prior) => {
     if (prior) {
       requireBudget(
@@ -121,6 +142,10 @@ export function approve(dir, args, now = Date.now()) {
   return { fixedCents, availableCents: available, approvedCents: cap };
 }
 
+/**
+ * @param {string} dir
+ * @param {string} variant
+ */
 export function claim(dir, variant, now = Date.now()) {
   return transact(dir, (prior) => {
     requireBudget(
@@ -144,7 +169,9 @@ if (
     console.log(JSON.stringify(approve(budgetDir, process.argv.slice(3))));
   } catch (error) {
     console.error(
-      error.code || error instanceof SyntaxError
+      !(error instanceof Error) ||
+        "code" in error ||
+        error instanceof SyntaxError
         ? "Budget unavailable or locked. Stop and review."
         : error.message,
     );

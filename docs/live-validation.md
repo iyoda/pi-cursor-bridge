@@ -91,6 +91,8 @@ Only after satisfying the account and billing preconditions above and approving 
 
 ## 3. Permission denial
 
+Run `npm run check` first. Its offline CLI RPC test checks that a denied call returns an error without executing, and that a fork or session switch while a tool is parked cancels and disposes the old Run without delivering a stale result. The fixture cannot verify how a live model responds to a denial or interprets history.
+
 `/smoke-deny` blocks the same test tool in Pi's `tool_call` hook.
 If a successful example has already run, check that the execution count does not increase before or after the denial.
 Running `/smoke-deny` again clears the block.
@@ -162,7 +164,7 @@ Run `npm test -- park-multi continuation-lifecycle config.test batch-state liste
 
 Run `npm test -- rollover-recovery`. Real Pi 1.12.0 uses a synthetic Grok 256k catalog entry and a fake SDK. The fixture sets `PI_CURSOR_SDK_ROLLOVER_AT=29` to retain the original boundary. The tool returns roughly 250 KB of synthetic UTF-8 text across batches of 4, 5, 5, 5, 5 and 5. Confirm that the replacement includes all observations and that two additional callbacks 20 ms apart reach Pi together. Missing callbacks, an abort and transport failures before and after resuming the replacement must not cause another send. These scenarios are not live Grok results and cannot establish the cause of a past service failure.
 
-`npm test -- rollover-prefix` checks the observed `4/3/3` listing, start and callback counts after a synthetic rollover. With Pi retry enabled, a missing fourth pair must give `wait-end=deadline`; a terminal response during the wait must give `interrupted`. Neither may run the prefix, accept a late callback or send again. A delayed matching pair inside the same deadline releases all four together. The fixture uses shortened deadlines; the timing is synthetic.
+`npm test -- rollover-prefix` replays the [reported `4/3/3` prefix](live-validation-results.md#reported-rollover-prefix-not-a-live-probe) after a synthetic rollover. With Pi retry enabled, a missing fourth pair must give `wait-end=deadline`; a terminal response during the wait must give `interrupted`. Neither may run the prefix, accept a late callback or send again. A delayed matching pair inside the same deadline releases all four together. The fixture uses shortened deadlines; the timing is synthetic.
 
 ## Checking steering and tool changes
 

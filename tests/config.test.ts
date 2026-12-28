@@ -145,3 +145,42 @@ it("retains the previous full-batch reserve for paired limits, unless overridden
     readConfig({ ...caps, PI_CURSOR_SDK_ROLLOVER_AT: "30" }).rolloverAt,
   ).toBe(30);
 });
+
+it("reports only recognized invalid setting names and keeps conservative fallbacks", () => {
+  const invalid: string[] = [];
+  const config = readConfig(
+    {
+      PI_CURSOR_SDK_PARK_TOOL: "invalid",
+      PI_CURSOR_SDK_TRACE: "yes",
+      PI_CURSOR_SDK_MAX_BATCH: "0",
+      PI_CURSOR_SDK_MAX_CALLS: "1e2",
+      PI_CURSOR_SDK_UNKNOWN: "not a setting",
+      CURSOR_API_KEY: "private",
+    },
+    (name) => invalid.push(name),
+  );
+  expect(invalid.sort()).toEqual([
+    "MAX_BATCH",
+    "MAX_CALLS",
+    "PARK_TOOL",
+    "TRACE",
+  ]);
+  expect(config).toMatchObject({
+    parkTool: "0",
+    trace: false,
+    maxBatch: 8,
+    maxCalls: 32,
+  });
+  const valid = readConfig(
+    {
+      PI_CURSOR_SDK_PARK_TOOL: "0",
+      PI_CURSOR_SDK_MAX_CALLS: "2",
+      PI_CURSOR_SDK_MAX_BATCH: "8",
+      PI_CURSOR_SDK_TRACE: "0",
+    },
+    () => {
+      throw Error("Unexpected warning");
+    },
+  );
+  expect(valid.maxBatch).toBe(2);
+});

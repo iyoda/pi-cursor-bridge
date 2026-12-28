@@ -4,6 +4,8 @@
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
     "strict": true,
+    "allowJs": true,
+    "checkJs": true,
     "noUncheckedIndexedAccess": true,
     "verbatimModuleSyntax": true,
     "skipLibCheck": true,
@@ -11,5 +13,11 @@
     "noEmit": true,
     "types": ["node"]
   },
-  "include": ["src/**/*", "tests/**/*.ts", "examples/**/*.ts"]
+  "include": [
+    "src/**/*",
+    "tests/**/*.ts",
+    "examples/**/*.ts",
+    "scripts/*.test.ts",
+    "scripts/*.mjs"
+  ]
 }

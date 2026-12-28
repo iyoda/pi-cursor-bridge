@@ -13,6 +13,12 @@ No new live inference was run for 0.2.7 or the 0.2.8 boundary refactor. The obse
 | Delayed MCP delivery                | Incomplete event sequences motivated the tests. A missing event does not identify the cause or duration. | Six-second wait, changing deficits and missing pairs are tested offline.                                                                                  |
 | Fork, session change and compaction | Earlier CLI RPC checks exercised branching and summarization outside the current parked path.            | Lifecycle events and real Pi sessions with a fake SDK cover ownership and usage splitting. Switching a live parked session in the CLI remains unverified. |
 
+## Reported rollover prefix (not a live probe)
+
+A user-reported bridge diagnostic during rollover showed `step/mcp/mcp/mcp/list:4/call/call/call`: four requests listed, three MCP starts and three callbacks captured (`4/3/3`). Only that order and those counts are marked `observed` in the [SDK 1.7.0 fixture](../tests/fixtures/cursor-sdk/1.7.0/rollover-prefix.json). The diagnostic did not establish the elapsed wait, why it ended, or whether a fourth pair arrived later.
+
+The [offline regression](live-validation.md#large-rollover-regression-offline) uses a fake SDK, forced rollover and shortened deadlines. Missing, delayed and interrupted handoffs are synthetic scenarios, not additional observations of the incident.
+
 ## 0.2.6: generation and MCP dispatch counts
 
 **Passed 2026-12-27 (JST).** Pi 1.12.0, Cursor SDK 1.7.0, `cursor-sdk/auto`, Thinking off, default `multi`. The dispatch fix was tested before the subsequent parked-loss accounting changes. One SDK send, no retry, three observed model calls. The SDK reported `step/list:1/usage/end/step/mcp/mcp/mcp/list:3/call/call/call`. Pi executed all three synthetic requests in one batch, each callback returned once, and the final response matched the expected tokens in order. No extra callback wait or remaining bridge workspace. Elapsed time: 8,927 ms, excluding usage lookup. This was not a live Grok test. Separate offline tests reproduced both 2 → 3 and 3 → 2.
