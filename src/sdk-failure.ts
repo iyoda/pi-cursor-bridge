@@ -1,7 +1,5 @@
 import { RateLimitError } from "@cursor/sdk";
 
-// Run errors can carry a string code, a bracket prefix, or both. A structured
-// code wins over a conflicting prefix. Keep the original spelling for display.
 const CODE = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
 const PREFIX = /^\[([A-Za-z][A-Za-z0-9_]{0,63})\]\s*/;
 
@@ -31,8 +29,7 @@ export function sdkFailure(error: unknown, maxLength?: number) {
     message = message.slice(prefix[0].length);
   }
   const code = original?.toLowerCase();
-  // RESOURCE_EXHAUSTED itself can produce a RateLimitError. The wrapper
-  // alone is not independent evidence that a quota was reached.
+  // RESOURCE_EXHAUSTED itself can produce a RateLimitError.
   const window = error instanceof RateLimitError ? error.rateLimit : undefined;
   const limited =
     status === 429 ||
@@ -67,8 +64,6 @@ const quotaCodes = new Set([
   "api_key_rate_limit",
 ]);
 
-// The SDK can wrap upstream outages in RateLimitError. Prefer a recognized
-// heading over that wrapper; never infer a cause from incidental log text.
 function resourceIssue(
   code: string | undefined,
   message: string,

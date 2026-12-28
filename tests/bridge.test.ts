@@ -343,7 +343,6 @@ describe("official SDK completion", () => {
       { source: "unreported" },
       expect.objectContaining({ status: "aborted", firstTextMs: null }),
     );
-    // The known owner must be closed even while send() is still unresolved.
     expect(h.dispose).toHaveBeenCalledTimes(1);
     release(h.run);
     await vi.waitFor(() => expect(h.run.cancel).toHaveBeenCalledTimes(1));
@@ -1085,8 +1084,12 @@ describe("official SDK completion", () => {
         },
         { ...h, noteUsage },
       );
-      // 10 prompt chars -> 3. Text 4 + {"path":"ab"} 13 = 17 chars -> 5.
-      // The 400-character thinking delta is not part of the next prompt.
+      const estimateWithoutThinking = {
+        inputTokens: 3,
+        outputTokens: 5,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+      };
       const expected = hasUsage
         ? {
             inputTokens: 10,
@@ -1094,12 +1097,7 @@ describe("official SDK completion", () => {
             cacheReadTokens: 2,
             cacheWriteTokens: 0,
           }
-        : {
-            inputTokens: 3,
-            outputTokens: 5,
-            cacheReadTokens: 0,
-            cacheWriteTokens: 0,
-          };
+        : estimateWithoutThinking;
       expect(result).toMatchObject({
         text: visible,
         calls: [{ id: "sdk-call", name: "read", arguments: args }],
@@ -1234,8 +1232,6 @@ describe("official SDK completion", () => {
           settled = true;
         },
       );
-      // Workspace setup does real fs I/O, so a fixed number of event-loop
-      // turns can miss send() on a loaded runner. Wait for send() itself.
       await ready;
       for (let i = 0; i < 4; i++) {
         await new Promise<void>((resolve) => setImmediate(resolve));
@@ -1343,8 +1339,6 @@ describe("official SDK completion", () => {
           settled = true;
         },
       );
-      // Workspace setup does real fs I/O, so a fixed number of event-loop
-      // turns can miss send() on a loaded runner. Wait for send() itself.
       await ready;
       await new Promise<void>((resolve) => setImmediate(resolve));
       expect(settled).toBe(false);
@@ -1493,8 +1487,6 @@ describe("official SDK completion", () => {
           settled = true;
         },
       );
-      // Workspace setup does real fs I/O, so a fixed number of event-loop
-      // turns can miss send() on a loaded runner. Wait for send() itself.
       await ready;
       await vi.advanceTimersByTimeAsync(900);
       expect(settled).toBe(false);

@@ -63,8 +63,6 @@ beforeEach(() => {
   fs.stat.mockReset().mockRejectedValue(missing());
 });
 afterEach(async () => {
-  // Existence checks use the setImmediate captured at import. Drain those
-  // turns before advancing the injected sweep clock.
   await drainRemoval();
   await vi.advanceTimersByTimeAsync(1_000);
   vi.useRealTimers();
@@ -183,7 +181,7 @@ describe("completion initialization cleanup", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("retries workspace removal while the SDK store still holds state", async () => {
+  it("retries workspace removal in real time while the SDK store still holds state", async () => {
     const busy = Object.assign(
       new Error(
         "ENOTEMPTY: directory not empty, rmdir '/virtual/private-workspace/state'",
@@ -201,8 +199,6 @@ describe("completion initialization cleanup", () => {
       },
       deps(createAgent),
     );
-    // Retries wait on the setTimeout captured at import, not the fake clock.
-    // The busy workspace is removed on the second try.
     await expect(pending).rejects.toThrow(/circular/i);
     expect(fs.rm).toHaveBeenNthCalledWith(
       1,

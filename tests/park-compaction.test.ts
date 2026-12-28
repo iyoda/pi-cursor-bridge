@@ -61,8 +61,6 @@ it.each([
           },
           async wait() {
             if (!isSummary && resume && deficit) {
-              // Synthetic replacement: distinguish an unanswered declaration at
-              // terminal from a deficit after the first callback and grace wait.
               const delta = (update: unknown) =>
                 opts?.onDelta?.({
                   update: InteractionUpdateSchema.parse(update),
@@ -260,8 +258,6 @@ it.each([
           expect(last.errorMessage).toContain(
             `at=${deficit === "terminal" ? "terminal" : "capture"}, waited=${wait ? "yes" : "no"}`,
           );
-          // Pi may run another summary after the failed reply; the last
-          // metrics record does not necessarily describe this replacement.
           const attempts = noteUsage.mock.calls.filter(
             ([, entry]) => entry.recovery === "compaction",
           );

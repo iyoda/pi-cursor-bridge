@@ -32,7 +32,6 @@ describe("real Pi request compatibility", () => {
           model: runtime.getModel("cursor-sdk", "auto")!,
           thinkingLevel: "off",
         });
-        // Pi registers both the context indicator and Run lifecycle callbacks.
         type Handler = (
           event: unknown,
           ctx: ExtensionContext,
@@ -114,7 +113,6 @@ describe("real Pi request compatibility", () => {
         login: vi.fn(),
         async complete({ prompt }) {
           prompts.push(prompt);
-          // Pi supplies the same missing-tool error each time. Bound even a broken guard.
           return prompts.length <= 5
             ? {
                 calls: [

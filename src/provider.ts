@@ -93,7 +93,6 @@ function catalogDiagnostic(value: unknown, key: string, limit: number): string {
 }
 
 function measurePrompt(json: string, notes: string): PromptBreakdown {
-  // Measure the serialized projection, not the pre-serialization objects.
   const { instructions, transcript, tools } = JSON.parse(json) as {
     instructions?: unknown;
     transcript: { role: string }[];
@@ -161,8 +160,7 @@ export async function loginCursor(
 
 export function createCursorSdkProvider(
   deps: ProviderDependencies,
-  // Host policy can annotate or reject a turn before any payload hook or send.
-  requestNote?: (
+  reviewTurn?: (
     context: TranscriptContext,
     provider: string,
     model: string,
@@ -213,8 +211,6 @@ export function createCursorSdkProvider(
   }
 
   async function refreshModels(context: RefreshModelsContext): Promise<void> {
-    // Startup restores the stored catalog before any network refresh, so a
-    // saved model resolves while the fetch is still pending.
     if (!context.allowNetwork) {
       const restored = catalogFromStored(context.stored);
       if (restored) {
@@ -238,7 +234,6 @@ export function createCursorSdkProvider(
       context.signal.throwIfAborted();
       if (error instanceof RateLimitError) {
         const { issue } = sdkFailure(error, 2048);
-        // Never include service text or codes in the refresh notification.
         const reason =
           issue && issue !== "quota"
             ? resourceMessages[issue]
@@ -260,10 +255,8 @@ export function createCursorSdkProvider(
             "Cursor SDK returned an empty model catalog.",
         );
       }
-      // A saved auto selection must survive a fetch that omits the fallback.
       ensureAuto(next);
     } catch (error) {
-      // Only expose our catalog validation errors, never raw SDK/network errors.
       const detail = catalogDiagnostic(error, apiKey, 1000);
       throw new CatalogRefreshError(`Invalid Cursor model catalog: ${detail}`);
     }
@@ -378,8 +371,6 @@ export function createCursorSdkProvider(
         const timeoutMs = options?.timeoutMs ?? DEFAULT_COMPLETION_TIMEOUT_MS;
         validateTimeout(timeoutMs);
         const signal = options?.signal ?? new AbortController().signal;
-        // The bridge owns the SDK idle clock. Only pre-dispatch hooks (and
-        // standalone adapters without an SDK clock) need a local deadline.
         async function waitForHook<T>(
           run: () => T | Promise<T>,
           sdkSignal?: AbortSignal,
@@ -400,8 +391,6 @@ export function createCursorSdkProvider(
             deadline?.clear();
           }
         }
-        // Only forward a caller's explicit budget. Pi 1.8.0 leaves maxTokens
-        // unset for ordinary turns and built-in compaction summaries.
         const maxOutputTokens = deps.useRunLimits
           ? options?.maxTokens
           : undefined;
@@ -450,7 +439,7 @@ export function createCursorSdkProvider(
           : conversation();
 
         function conversation() {
-          const note = requestNote?.(context, model.provider, model.id) ?? "";
+          const note = reviewTurn?.(context, model.provider, model.id) ?? "";
           const replay = buildPrompt(
             context,
             deps.savings?.trimToolResults,
@@ -552,9 +541,7 @@ export function createCursorSdkProvider(
           if (unchanged && json !== undefined) {
             try {
               promptBreakdown = measurePrompt(json, instructions);
-            } catch {
-              // An unavailable breakdown does not prevent sending the prompt.
-            }
+            } catch {}
           }
         }
         stream.push({ type: "start", partial: output });
@@ -603,8 +590,6 @@ export function createCursorSdkProvider(
         endBlock();
         const hasRetiredUsage = output.usage.totalTokens > 0;
         if (result.usage) addUsage(result.usage);
-        // Pi already delivered the deltas; appending a different answer would
-        // corrupt history. Delta-only responses have no final text to compare.
         if (fullText && !agrees) {
           throw new Error("Cursor final text disagreed with streamed text.");
         }
@@ -656,13 +641,13 @@ export function createCursorSdkProvider(
             textParts.map((part) => part.text).join("") === result.text;
           const currentLease = lease;
           lease = undefined;
-          const publish = await currentLease.finish(
+          const publishOrDiscard = await currentLease.finish(
             retain
               ? textParts.map(({ text }) => ({ type: "text", text }))
               : undefined,
           );
-          const cleanup = publish?.(signal);
-          if (cleanup) await cleanup;
+          const discarding = publishOrDiscard?.(signal);
+          if (discarding) await discarding;
           signal.throwIfAborted();
         }
         if (!summary && (hasRetiredUsage || result.lastCall))
@@ -702,8 +687,6 @@ export function createCursorSdkProvider(
     return stream;
   }
 
-  // `stream` is required by the `Provider` contract. The Cursor SDK only
-  // supports the simple (non-typed) stream path, so delegate to `streamSimple`.
   function stream<T extends Api>(
     model: Model<T>,
     context: TranscriptContext,

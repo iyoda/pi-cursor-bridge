@@ -8,8 +8,6 @@ import { readConfig } from "../src/config.js";
 import { createParkLoop } from "../src/park-loop.js";
 import { withOfflinePiSession } from "./offline-session.js";
 
-// Either the second start and its callback lag a listing, or only the
-// callback lags an unlisted start after a parked Run resumes.
 it.each([
   "delayed",
   "disjoint",
@@ -30,7 +28,7 @@ it.each([
   "listed-fast-missing",
   "listed-fast-mismatch",
   "listed-fast-reverse",
-  "listed-transition",
+  "listed-third-after-complete-pair",
 ] as const)(
   "holds an incomplete MCP group until verified: %s",
   async (mode) => {
@@ -95,11 +93,9 @@ it.each([
             await delta({ type: "step-started", stepId: 0 });
             if (listed) {
               await mark(0);
-              if (mode === "listed-transition") {
+              if (mode === "listed-third-after-complete-pair") {
                 await mark(1);
                 await delta({ type: "tool-requests-listed", callCount: 3 });
-                // The wait starts with an outstanding callback, then needs
-                // an entire pair. A temporary 2/2 is not an end condition.
                 await Promise.all([
                   call(0),
                   delay(340).then(() => call(1)),
@@ -212,7 +208,7 @@ it.each([
                 PI_CURSOR_SDK_MCP_WAIT_MS:
                   mode === "delayed" ||
                   mode === "listed-pair" ||
-                  mode === "listed-transition"
+                  mode === "listed-third-after-complete-pair"
                     ? undefined
                     : mode === "listed-disabled"
                       ? "250"
@@ -258,7 +254,7 @@ it.each([
           "listed-pair",
           "listed-reverse",
           "listed-fast-reverse",
-          "listed-transition",
+          "listed-third-after-complete-pair",
         ].includes(mode);
         const last = session.messages.at(-1)!;
         if (last.role !== "assistant") throw Error("Missing Pi response");
@@ -269,7 +265,7 @@ it.each([
         expect(sends).toBe(1);
         expect(cancels).toBe(ok ? 0 : 1);
         const expected =
-          mode === "listed-transition"
+          mode === "listed-third-after-complete-pair"
             ? [0, 1, 2]
             : listed
               ? ok

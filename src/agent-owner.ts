@@ -1,8 +1,12 @@
 import { rm, stat } from "node:fs/promises";
+import { setTimeout as startTimer } from "node:timers";
+import {
+  setImmediate as nextTurn,
+  setTimeout as delay,
+} from "node:timers/promises";
 import { abortAfter, untilAborted } from "./async.js";
 import type { AgentOwner, BridgeAgent } from "./run-contract.js";
 
-// Late SDK writes can recreate a removed workspace, so schedule follow-up sweeps.
 export interface WorkspaceRemovalHooks {
   schedule(callback: () => void, ms: number): { unref?: () => void };
   remove(path: string): Promise<void>;
@@ -39,19 +43,9 @@ const workspaceRemoval = {
 
 const WORKSPACE_SWEEP_MS = [30, 200, 1_000] as const;
 
-// Captured at load so replacing global timers cannot leave a retry pending.
-const realSetTimeout = setTimeout;
-const realSetImmediate = setImmediate;
-
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    realSetTimeout(resolve, ms);
-  });
-}
-
 export const defaultWorkspaceRemoval: WorkspaceRemovalHooks = {
   schedule(callback, ms) {
-    return realSetTimeout(callback, ms);
+    return startTimer(callback, ms);
   },
   remove(path) {
     return rm(path, { ...workspaceRemoval });
@@ -62,7 +56,6 @@ export async function removePrivateWorkspace(
   workspace: string,
   removal: WorkspaceRemovalHooks = defaultWorkspaceRemoval,
 ): Promise<void> {
-  // Never derive deletion targets in the shared Cursor project store.
   try {
     await deleteWorkspace(workspace, removal);
   } finally {
@@ -76,9 +69,7 @@ function sweepWorkspaceLater(
 ): void {
   for (const wait of WORKSPACE_SWEEP_MS) {
     const timer = removal.schedule(() => {
-      void removal.remove(path).catch(() => {
-        // A later sweep retries. The caller already finished.
-      });
+      void removal.remove(path).catch(() => {});
     }, wait);
     timer.unref?.();
   }
@@ -122,13 +113,9 @@ async function deleteWorkspace(
       continue;
     }
     // The JSONL store can rewrite state/*.ndjson as soon as rm returns.
-    await new Promise<void>((resolve) => {
-      realSetImmediate(resolve);
-    });
+    await nextTurn();
     if (!(await pathExists(path))) return;
     if (attempt >= 20 || Date.now() - started >= 1_000) {
-      // The caller schedules the later sweep once. Scheduling it here as well
-      // would remove the same path twice.
       return;
     }
     attempt += 1;

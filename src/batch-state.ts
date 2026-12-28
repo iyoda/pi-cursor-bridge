@@ -5,8 +5,7 @@ type ToolStart = Extract<InteractionUpdate, { type: "tool-call-started" }>;
 type Callback = { wireName: string; args: Record<string, unknown> };
 
 // The local SDK emits MCP starts and dispatches custom callbacks through
-// separate channels. Match exact IDs first. Never reassign a matching ID to
-// fix a contradictory payload. Distinct ID spaces require full MCP evidence.
+// separate channels.
 function matchTools(
   starts: ReadonlyMap<string, ToolStart["toolCall"]>,
   callbacks: ReadonlyMap<string, Callback>,
@@ -63,8 +62,6 @@ type BatchIssue =
   | "missing-marker"
   | "missing-callbacks";
 
-// Only labels from this list and bounded counters may reach the error.
-// No payloads, IDs or SDK text. A new capture starts with an empty trail.
 type BatchEvent =
   | "step"
   | "end"
@@ -84,7 +81,6 @@ class BatchTrail {
     this.events.push(event === "list" ? `list:${count(n)}` : event);
   }
   change(n: number) {
-    // Keep the first divergent value even if the event window is full.
     this.changed ??= count(n);
   }
   describe() {
@@ -98,9 +94,6 @@ class BatchTrail {
   }
 }
 
-/** Evidence for one pending batch. Only execute() supplies calls and arguments.
- * SDK marker IDs need not equal custom-tool IDs. A listing is a consistency
- * check, never authority to synthesize or silently discard a tool request. */
 export class BatchState {
   private readonly trail = new BatchTrail();
   private readonly started = new Map<string, ToolStart["toolCall"]>();
@@ -110,10 +103,7 @@ export class BatchState {
   private conflict?: BatchIssue;
   private extended = false;
   private listedAfterStarts = false;
-  // One ID per channel, not necessarily the same ID across channels.
-  // null indicates a genuine conflict within a channel.
   private completionId?: string | null;
-  // A plan is a carried listing with no concrete tool activity in its step.
   private listingScope: "step" | "carried" | "plan" | "dispatch" = "step";
   private planWidth?: number;
   private markerId?: string | null;
@@ -121,7 +111,6 @@ export class BatchState {
     "open" | "reported" | "closed" | "awaiting-marker" | "continued" = "open";
 
   get announced() {
-    // Check the larger width against capacity. Never sum two declarations.
     return Math.max(this.planWidth ?? 0, this.listed ?? 0, this.started.size);
   }
   get narrowed() {
@@ -134,8 +123,6 @@ export class BatchState {
 
   private list(width: number, captured: number) {
     this.trail.note("list", width);
-    // step / mcp... / list:N / call... can precede later starts. A bare
-    // listing, a relisting or one after a callback is not this sequence.
     if (
       this.listed === undefined &&
       this.step !== undefined &&
@@ -147,8 +134,6 @@ export class BatchState {
     )
       this.listedAfterStarts = true;
     // The adjacent step can declare more OR fewer tools than generation.
-    // Its own MCP starts determine the expected width; the previous step
-    // must have no calls to discard. issue() still verifies every callback.
     if (
       this.phase === "continued" &&
       this.listingScope === "plan" &&
@@ -180,8 +165,8 @@ export class BatchState {
       this.conflict ??= "listing-conflict";
     } else this.listed = width;
   }
-  // A listing alone is not evidence of a delayed custom execute. The local
-  // SDK may hold MCP execution for a checkpoint after emitting its start.
+  // The local SDK may hold MCP execution for a checkpoint after emitting its
+  // start.
   private isCustomMcpGroup() {
     return (
       this.markerId !== null &&
@@ -200,8 +185,6 @@ export class BatchState {
     if (this.started.size > captured) return true;
     if (!this.listedAfterStarts || this.started.size >= (this.listed ?? 0))
       return false;
-    // The outstanding half can change during one wait: e.g. 3 listed,
-    // 2 starts / 1 callback -> 2 / 2 -> 2 / 3 -> 3 / 3. Never restart it.
     if (this.extended) return true;
     return (
       this.phase === "open" &&
@@ -258,8 +241,6 @@ export class BatchState {
           (captured && (this.hasListing || this.step !== undefined))
         ) {
           // Local SDK 1.7 closes a synthetic step at model-call-completed.
-          // Preserve the entire batch across ONE adjacent boundary, but
-          // don't release it without a matching marker on the other side.
           if (
             (this.extended && this.listedAfterStarts) ||
             this.phase !== "closed" ||
@@ -317,9 +298,6 @@ export class BatchState {
     if (this.phase === "awaiting-marker") return "missing-marker";
     if (Math.max(this.listed ?? 0, this.started.size) > captured)
       return "missing-callbacks";
-    // Timing affects how long we wait, never whether a missing marker is
-    // sufficient evidence. With no starts at all the callback-only SDK path
-    // is still supported. Once starts exist, require a complete bijection.
     if (this.started.size) {
       if (this.callbacks.size !== captured) return "unverified-tools";
       if (this.started.size < captured) return "missing-marker";
@@ -333,8 +311,6 @@ export class BatchState {
     if (this.completionId === null) return "multiple-completions";
     if (this.markerId === null) return "mixed-marker-models";
     if (this.completionId && this.completionId === this.markerId) return;
-    // No cross-channel key: require an exact declared batch, with each
-    // actual callback paired to a distinct marker, never just equal counts.
     if (
       this.listingScope === "step" ||
       !this.listed ||
@@ -394,8 +370,6 @@ function count(n: number | undefined) {
   return n > 64 ? "over-64" : String(n);
 }
 export class IncompleteBatchError extends Error {
-  // Construct the public snapshot once, from local labels and bounded counts.
-  // Recovery must not parse Error.message or copy arbitrary SDK errors.
   readonly detail: string;
   constructor(
     issue: BatchIssue,
@@ -408,8 +382,6 @@ export class IncompleteBatchError extends Error {
     paired: boolean,
     wait?: CallbackWait,
   ) {
-    // Milliseconds can look like retryable HTTP codes to Pi. Never put three
-    // consecutive digits or transport error keywords in a public duration.
     const timing = wait
       ? `; wait-end=${wait.end}, elapsed=${wait.elapsedMs >= 99000 ? "99s+" : (wait.elapsedMs / 1000).toFixed(2) + "s"}`
       : "";

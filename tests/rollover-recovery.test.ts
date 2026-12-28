@@ -9,8 +9,12 @@ import { runCompletion, type CompletionDependencies } from "../src/bridge.js";
 import type { BridgeRun } from "../src/run-contract.js";
 import { withOfflinePiSession } from "./offline-session.js";
 
-// Synthetic payload only: same batch widths as the reported review turn.
 const widths = [4, 5, 5, 5, 5, 5];
+const retiredCalls = widths.reduce((sum, width) => sum + width, 0);
+const retiredModelCallId = (n: number) => `m-${n}`;
+const contextWindow = 256000;
+const reserveTokens = 64644;
+const compactionThreshold = contextWindow - reserveTokens;
 const observation = (n: number) =>
   `result-${n}:` + "テスト".repeat(n === 0 ? 3400 : 870) + `:end-${n}.`;
 it.each(["delayed", "missing", "stream", "afterResume", "abort"] as const)(
@@ -25,8 +29,9 @@ it.each(["delayed", "missing", "stream", "afterResume", "abort"] as const)(
       sends: string[] = [];
     const noteUsage = vi.fn(),
       noteTrace = vi.fn();
-    // Keep the original 29-call recovery fixture independent of the default threshold.
-    const captureLimits = readConfig({ PI_CURSOR_SDK_ROLLOVER_AT: "29" });
+    const captureLimits = readConfig({
+      PI_CURSOR_SDK_ROLLOVER_AT: String(retiredCalls),
+    });
     const parkLoop = createParkLoop(true);
     const createAgent: CompletionDependencies["createAgent"] = async (
       options,
@@ -70,7 +75,7 @@ it.each(["delayed", "missing", "stream", "afterResume", "abort"] as const)(
                   await opts?.onDelta?.({
                     update: {
                       type: "model-call-completed",
-                      modelCallId: `m-${index}`,
+                      modelCallId: retiredModelCallId(index),
                       usage: {
                         inputTokens: 86000,
                         outputTokens: 1000,
@@ -97,12 +102,11 @@ it.each(["delayed", "missing", "stream", "afterResume", "abort"] as const)(
                 await opts?.onDelta?.({
                   update: { type: "thinking-delta", text: "verify" },
                 });
-                // Reuse an ID from the retired Run. Deduplication is per Run.
                 if (mode !== "delayed")
                   await opts?.onDelta?.({
                     update: {
                       type: "model-call-completed",
-                      modelCallId: "m-0",
+                      modelCallId: retiredModelCallId(0),
                       usage: {
                         inputTokens: 100,
                         outputTokens: 3,
@@ -168,20 +172,19 @@ it.each(["delayed", "missing", "stream", "afterResume", "abort"] as const)(
           ),
       },
       async ({ runtime, start }) => {
-        // Only the injected listModels fixture is consulted, never the service.
         const refresh = await runtime.refresh({
           providers: ["cursor-sdk"],
           allowNetwork: true,
         });
         expect([...refresh.errors]).toEqual([]);
         const model = runtime.getModel("cursor-sdk", "grok-4.7-256k")!;
-        expect(model.contextWindow).toBe(256000);
+        expect(model.contextWindow).toBe(contextWindow);
         const { session, manager } = await start({
           model,
           thinkingLevel: "high",
           compaction: {
             enabled: true,
-            reserveTokens: 64644,
+            reserveTokens,
             keepRecentTokens: 4000,
           },
           retry: { enabled: true, maxRetries: 1, baseDelayMs: 1 },
@@ -218,8 +221,6 @@ it.each(["delayed", "missing", "stream", "afterResume", "abort"] as const)(
           expect(sends[1]!.includes(observation(n))).toBe(true);
         expect(paths.some((path) => existsSync(path))).toBe(false);
         expect(noteUsage.mock.calls[1]![1].recovery).toBe("rollover");
-        // A successful replacement handoff must not anchor Pi at the
-        // retired Run's 522k tokens or trigger a second compaction.
         const context = session.getContextUsage()!.tokens!;
         expect(noteUsage.mock.calls[0]![1].performance.modelCallInputs).toEqual(
           Array(6).fill(86000),
@@ -251,12 +252,12 @@ it.each(["delayed", "missing", "stream", "afterResume", "abort"] as const)(
             usage: { totalTokens: 522000 },
           });
           expect(context).toBeGreaterThan(0);
-          expect(context).toBeLessThan(191356);
+          expect(context).toBeLessThan(compactionThreshold);
         } else if (mode === "abort") {
           expect(last).toMatchObject({ stopReason: "aborted" });
         } else {
           expect(context).toBeGreaterThan(0);
-          expect(context).toBeLessThan(256000);
+          expect(context).toBeLessThan(contextWindow);
           const failure =
             mode === "stream"
               ? { stage: "streaming", category: "transport" }

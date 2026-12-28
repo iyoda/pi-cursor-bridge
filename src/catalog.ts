@@ -27,7 +27,6 @@ export interface Catalog {
   skipped: string[];
 }
 
-/** The Pi store entry plus the SDK routes needed to restore it offline. */
 export interface StoredCatalog extends ModelsStoreEntry {
   cursorSdkSelections: Record<string, CatalogEntry>;
   cursorSdkAutoOmitted?: boolean;
@@ -46,7 +45,6 @@ export const thinkingLevels: readonly ModelThinkingLevel[] = Object.keys(
   blankThinkingLevels,
 ) as ModelThinkingLevel[];
 const effortIds = ["effort", "reasoning_effort", "reasoning"];
-// SDK presence is independent of whether a bare auto route was accepted.
 const autoListed = new WeakSet<Catalog>();
 
 function blankThinkingMap(): Record<ModelThinkingLevel, string | null> {
@@ -207,8 +205,6 @@ export function buildCatalog(items: ModelListItem[]): Catalog {
   const catalog: Catalog = { models: [], entries: new Map(), skipped: [] };
   const sdkIds = new Set(items.map((item) => item.id));
   if (sdkIds.has("auto")) autoListed.add(catalog);
-  // The listing does not say which copy of a repeated id is current. Keep one
-  // copy only when every copy matches. Otherwise omit that id entirely.
   const accepted = new Map<string, ModelListItem>();
   const rejected = new Set<string>();
   for (const item of items) {
@@ -243,7 +239,6 @@ export function buildCatalog(items: ModelListItem[]): Catalog {
       );
     }
   }
-  // Check all claims before publishing routes; the first claim is not safer.
   for (const [sdkId, { models, entries }] of candidates) {
     const collision = [...entries.keys()].find((id) => collisions.has(id));
     if (collision !== undefined) {
@@ -278,9 +273,8 @@ export function serializeSelections(
   return Object.fromEntries(catalog.entries);
 }
 
-function byThinkingLevel<T extends z.ZodType>(value: T) {
+function knownThinkingLevels<T extends z.ZodType>(value: T) {
   const level = value.optional();
-  // Unrecognized levels are dropped, so a newer version's rows still load.
   return z.object({
     off: level,
     minimal: level,
@@ -300,17 +294,15 @@ const selectionSchema = z.object({
 
 const catalogEntrySchema = z.object({
   defaultSelection: selectionSchema,
-  byThinking: byThinkingLevel(selectionSchema),
+  byThinking: knownThinkingLevels(selectionSchema),
 });
 
-// The legacy ProviderConfig stored rows without native model metadata, so
-// api, provider and baseUrl are not required here.
-const storedModelSchema = z.object({
+const legacyCompatibleModelSchema = z.object({
   id: z.string(),
   name: z.string(),
   type: z.literal("chat").optional(),
   reasoning: z.boolean(),
-  thinkingLevelMap: byThinkingLevel(z.string().nullable()).optional(),
+  thinkingLevelMap: knownThinkingLevels(z.string().nullable()).optional(),
   input: z.array(z.enum(["text", "image"])),
   cost: z.object({
     input: z.number(),
@@ -322,20 +314,17 @@ const storedModelSchema = z.object({
   maxTokens: z.number(),
 });
 
-// Rows and selections stay unknown so one damaged model does not discard the
-// rest of the catalog.
-const storedCatalogSchema = z.object({
+const storedCatalogEnvelopeSchema = z.object({
   models: z.array(z.unknown()),
   cursorSdkSelections: z.record(z.string(), z.unknown()),
   cursorSdkAutoOmitted: z.unknown().optional(),
 });
 
 export function catalogFromStored(stored: unknown): Catalog | undefined {
-  const record = storedCatalogSchema.safeParse(stored);
+  const record = storedCatalogEnvelopeSchema.safeParse(stored);
   if (!record.success) return undefined;
   const { models, cursorSdkSelections, cursorSdkAutoOmitted } = record.data;
   const catalog: Catalog = { models: [], entries: new Map(), skipped: [] };
-  // Preserve a saved omission and don't treat a damaged auto row as absence.
   if (
     cursorSdkAutoOmitted === true ||
     Object.hasOwn(cursorSdkSelections, "auto")
@@ -346,7 +335,7 @@ export function catalogFromStored(stored: unknown): Catalog | undefined {
     if (row && typeof row === "object" && "id" in row && row.id === "auto") {
       autoListed.add(catalog);
     }
-    const model = storedModelSchema.safeParse(row);
+    const model = legacyCompatibleModelSchema.safeParse(row);
     if (!model.success) continue;
     const entry = catalogEntrySchema.safeParse(
       cursorSdkSelections[model.data.id],
@@ -372,8 +361,7 @@ export function resolveSelection(
   const entry = catalog.entries.get(modelId);
   if (!entry) throw new Error(`Unknown model: ${modelId}`);
   if (Object.keys(entry.byThinking).length > 0) {
-    // Pi omits reasoning when Thinking is off. Use that route when the model
-    // advertises one. Otherwise keep the SDK's default variant.
+    // Pi omits reasoning when Thinking is off.
     if (thinking === undefined || thinking === "off") {
       const off = entry.byThinking.off;
       if (off) return structuredClone(off);

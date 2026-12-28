@@ -48,7 +48,6 @@ export interface CompletionDependencies extends AttemptHooks {
   workspaceRemoval?: WorkspaceRemovalHooks;
 }
 
-// Match Pi's chars/4 estimate; Thinking is not replayed.
 const ESTIMATED_CHARS_PER_TOKEN = 4;
 function estimateCaptureUsage(
   prompt: string,
@@ -118,6 +117,7 @@ export async function runCompletion(
   const { trace } = observer;
   let resumed = false;
   let summary: "running" | "completed" | "error" | undefined;
+  let summariesDrained = true;
   let observingSummaries = true;
   let summaryObservation: Promise<boolean> | undefined;
   let cleanupDeferred = false;
@@ -227,8 +227,6 @@ export async function runCompletion(
         signal,
       );
       signal.throwIfAborted();
-      // A continuation returns an array. A RunResult is terminal, even
-      // when its status is finished: the original callbacks cannot resume.
       if (!Array.isArray(next)) {
         parkOutcome =
           next.status === "error"
@@ -270,8 +268,6 @@ export async function runCompletion(
     } else {
       finished = true;
       if (!result || result.status !== "finished") {
-        // The replacement classifier needs the SDK code, not a formatted
-        // message. Keep the SDK value private even for malformed diagnostics.
         if ((request.recovery || resumed) && !request.signal?.aborted)
           throw result?.error ?? new Error("Cursor run did not finish.");
         throw new Error(
@@ -279,8 +275,7 @@ export async function runCompletion(
         );
       }
       if (resumed) {
-        // wait() and stream() finish independently. Never accept an unfinished
-        // summary or leave a late tool/observer failure racing a final answer.
+        // wait() and stream() finish independently.
         const drained = await bounded(summaryObservation, 100).catch(
           () => false,
         );
@@ -296,8 +291,6 @@ export async function runCompletion(
       }
       completed = { calls: [], text: result.result, usage: result.usage };
     }
-    // A terminal response without callbacks (or the cancel-and-replay path)
-    // must not bypass an outstanding or contradictory SDK declaration.
     if (completed?.stopReason !== "length")
       checkBatch(result ? "terminal" : "capture");
   } catch (error) {
@@ -306,8 +299,6 @@ export async function runCompletion(
       signal.aborted &&
       signal.reason instanceof Error &&
       signal.reason.message === COMPLETION_TIMEOUT_ERROR;
-    // Mark an interrupted handoff before asynchronous cleanup. Pi may return
-    // the result during disposal or well after this Run has been released.
     if (request.park && calls.length)
       request.park.failPending(
         idle
@@ -342,11 +333,9 @@ export async function runCompletion(
       summaryObservation &&
       !signal.aborted
     ) {
-      // A lagging observer must neither retain unknown state nor extend the inference deadline.
-      const observed = await bounded(summaryObservation, 100).catch(
+      summariesDrained = await bounded(summaryObservation, 100).catch(
         () => false,
       );
-      if (!observed) summary = "error";
     }
     observingSummaries = false;
     try {
@@ -357,6 +346,7 @@ export async function runCompletion(
         !signal.aborted &&
         completed?.stopReason !== "length" &&
         !summary &&
+        summariesDrained &&
         !capture.sawTool &&
         completed?.text?.trim()
       ) {
@@ -369,8 +359,6 @@ export async function runCompletion(
         await cleanup(agent, run, !cleanupDeferred);
       }
     } catch (error) {
-      // A finished answer and a confirmed cancel outrank post-run cleanup.
-      // A failed run keeps this error as its cause, including a retained workspace.
       cleanupFailure = error;
       trace({ phase: "cleanup-failed" });
     } finally {
@@ -378,15 +366,12 @@ export async function runCompletion(
     }
   }
   if (failure !== undefined) {
-    // Observed usage is not proof of cancellation. A failed Pi reply can
-    // receive it even when there is no replacement, but cannot authorize one.
     const retired =
       request.park &&
       request.signal?.aborted &&
       failure === request.signal.reason &&
       !cleanupFailure &&
       run?.status === "cancelled";
-    // Final usage can arrive before a lagging summary observer rejects a reply.
     const reported =
       resumed && raced?.status === "finished" ? raced.usage : undefined;
     const observed =
@@ -394,8 +379,6 @@ export async function runCompletion(
     if (observed) request.park!.recordUsage(observed);
     recordFailure(observed, !!reported);
     if (diagnostic) {
-      // The replacement send may already have reached Cursor. Do not let Pi
-      // classify the underlying transport message as an invitation to repeat it.
       const cause =
         cleanupFailure === undefined
           ? failure
@@ -413,8 +396,6 @@ export async function runCompletion(
         { cause },
       );
     }
-    // If acquisition was interrupted with an agent but no run, send may
-    // already have been accepted remotely. Late cleanup cannot gate a retry.
     const sendUnconfirmed = cleanupDeferred && agent && !run;
     const idleExpired =
       signal.reason instanceof Error &&
@@ -427,8 +408,6 @@ export async function runCompletion(
       // Pi can retry on the original error text even without a retry marker.
       throw new Error("SDK run termination could not be confirmed.", { cause });
     }
-    // A timeout or SDK failure can race the compaction hook during cleanup.
-    // Only acknowledge the cancellation that actually interrupted this wait.
     if (retired) request.park!.confirmCancellation();
     throw cause;
   }
@@ -513,8 +492,7 @@ export async function runCompletion(
   }
 
   async function observeSummaries(active: BridgeRun): Promise<boolean> {
-    // onDelta does not receive summary updates. The run stream keeps the
-    // idle limit alive during context summarization.
+    // onDelta does not receive summary updates.
     try {
       for await (const message of active.stream()) {
         if (!observingSummaries || signal.aborted) return false;
@@ -536,7 +514,6 @@ export async function runCompletion(
       return true;
     } catch {
       if (!observingSummaries || signal.aborted) return false;
-      // A broken observer cannot verify context continuity for a parked Run.
       request.park?.invalidate(undefined, "observer");
       return false;
     }
@@ -552,11 +529,7 @@ export async function runCompletion(
       if (signal.aborted) {
         cleanupDeferred = true;
         trace({ phase: "cleanup-deferred" });
-        void operation
-          .then(onLate, () => cleanup(agent))
-          .catch(() => {
-            // Late cleanup failure retains the private workspace; no tool calls escape.
-          });
+        void operation.then(onLate, () => cleanup(agent)).catch(() => {});
       }
       throw error;
     }
@@ -584,9 +557,7 @@ export async function runCompletion(
         let confirmed = false;
         try {
           confirmed = activeRun.status === "cancelled";
-        } catch {
-          // An unavailable status is not confirmation, nor a cleanup failure.
-        }
+        } catch {}
         trace({
           phase: "cancel-result",
           outcome: confirmed ? "confirmed" : "unconfirmed",
@@ -606,8 +577,6 @@ export async function runCompletion(
         errors.push(error);
       }
     }
-    // A failed cancel may still be using the workspace. Disposal timing out
-    // after a finished or cancelled run still removes it.
     if (!cancelFailed && removeWorkspace && workspace) {
       try {
         await removePrivateWorkspace(workspace, removal);
@@ -616,8 +585,6 @@ export async function runCompletion(
       }
     }
     if (errors.length) {
-      // Pi classifies retries from the public message. Keep paths and SDK
-      // error details in structured diagnostics, not in that message.
       throw new AggregateError(
         errors,
         cancelFailed

@@ -164,9 +164,7 @@ export function createAttemptObserver(
         const metrics = measure();
         promptBytes = metrics.promptBytes;
         deps.noteSend(metrics, attempt);
-      } catch {
-        // Diagnostics must not affect inference.
-      }
+      } catch {}
     }
     if (attempt && (deps.noteUsage || deps.noteTrace))
       dispatchedAt = performance.now();
@@ -199,9 +197,7 @@ export function createAttemptObserver(
         ...entry,
         elapsedMs: Math.round(performance.now() - dispatchedAt),
       });
-    } catch {
-      // A diagnostic sink cannot affect the SDK lifecycle.
-    }
+    } catch {}
   }
 
   function recordUsage(
@@ -282,17 +278,13 @@ export function createAttemptObserver(
           result,
         );
       }
-    } catch {
-      // Diagnostics must not affect inference.
-    }
+    } catch {}
   }
 
   return {
     dispatch,
     mark,
     noteWait(wait: CallbackWait) {
-      // Grace and MCP extension can both wake for the same batch. Keep
-      // only the latest observation on their common clock, never their sum.
       if (callbackWaits > 0 && callbackWaits <= 64)
         callbackWaitMs[callbackWaits - 1] = wait.elapsedMs;
       lastCallbackWait = wait;

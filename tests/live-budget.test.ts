@@ -5,7 +5,6 @@ import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { approve, claim } from "../scripts/live-budget.mjs";
 
-// Exercise the maintainer-only JS module with no SDK or user state.
 const script = "./scripts/live-budget.mjs";
 const roots: string[] = [];
 function root() {

@@ -7,8 +7,6 @@ import type { BridgeRun } from "../src/run-contract.js";
 import { createParkLoop } from "../src/park-loop.js";
 import { withOfflinePiSession } from "./offline-session.js";
 
-// Real Pi, synthetic SDK. Only the last tool is running when the Run is lost.
-// No commands, API calls or actual session data.
 it.each([
   "healthy",
   "ended",

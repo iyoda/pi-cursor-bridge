@@ -42,7 +42,6 @@ export const DEFAULT_CONFIG: Readonly<BridgeConfig> = Object.freeze({
   cleanupTimeoutMs: 5_000,
 });
 
-// Read once per extension instance. Never log environment values or credentials.
 export function readConfig(
   env: NodeJS.ProcessEnv = process.env,
   onInvalid?: (name: string) => void,
@@ -81,7 +80,6 @@ export function readConfig(
       ? thinking
       : d.summaryThinking;
   if (thinking !== summaryThinking) onInvalid?.("SUMMARY_THINKING");
-  // Never turn a malformed explicit safety limit into the wider new default.
   const explicitRun = get("MAX_CALLS") !== undefined;
   const maxCalls = explicitRun ? integer("MAX_CALLS", 32, 1, 64) : d.maxCalls;
   const maxBatch =

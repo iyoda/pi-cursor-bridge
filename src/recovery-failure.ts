@@ -7,8 +7,6 @@ import { sdkFailure } from "./sdk-failure.js";
 import { isTransientCursorTransportFailure } from "./async.js";
 import type { RecoveryDiagnostic, RecoveryReason } from "./run-contract.js";
 
-// Only local labels may cross into Pi history, metrics or trace. Pi scans the
-// displayed text itself to decide whether to resend, even for non-retryable RPCs.
 export function recoveryCategory(
   error: unknown,
 ): RecoveryDiagnostic["category"] {
@@ -38,14 +36,10 @@ export function recoveryCategory(
       /connection reset by peer|fetch failed/i.test(text)
     )
       return "transport";
-  } catch {
-    /* A malformed SDK error must not replace the safe message. */
-  }
+  } catch {}
   return "sdk";
 }
 
-// Snapshot progress before cleanup can change Run state. SDK deltas can arrive
-// even before send() returns a Run, so observed activity takes precedence.
 export function describeRecoveryFailure(
   error: unknown,
   progress: {

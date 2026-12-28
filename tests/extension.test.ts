@@ -141,7 +141,7 @@ describe("Pi extension registration", () => {
         await publish();
         return success;
       });
-      if (background) await publish(); // Not part of either command.
+      if (background) await publish();
       release.open();
       const firstNotice = await first;
       expect(firstNotice).toEqual([

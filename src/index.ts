@@ -82,8 +82,6 @@ export default function cursorSdkExtension(pi: ExtensionAPI): void {
   const noteTrace = tracing ? createTraceSink() : undefined;
   const writeMetrics = (event: string, metrics: object) =>
     writeSync(2, `${JSON.stringify({ event, ...metrics })}\n`);
-  // Pi can publish the catalog before refresh() finishes. Keep the receipt
-  // with that command, not with the most recent provider or background fetch.
   type RefreshNotice = { omissions?: string };
   const notices = new AsyncLocalStorage<RefreshNotice>();
   let refreshEpoch = 0;

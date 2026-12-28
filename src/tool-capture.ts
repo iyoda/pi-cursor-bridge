@@ -11,11 +11,6 @@ import type {
 import type { CompletionRequest, CapturedCall } from "./run-contract.js";
 import type { createAttemptObserver } from "./attempt-observer.js";
 import { sdkToolNames } from "./tool-names.js";
-/**
- * Executes already queued behind the first marker still belong to this batch.
- * The wait restarts when another execute arrives, and stops after a few quiet
- * turns. The limit keeps a callback that never settles from holding the handoff.
- */
 const QUEUED_CAPTURE_TURNS = 8;
 const QUEUED_CAPTURE_LIMIT = 64;
 const BATCH_GRACE_MS = 250;
@@ -39,8 +34,6 @@ export function createToolCapture(
   const capturedIds = new Map<string, CapturedCall>();
   let evidence = new BatchState();
   const batchStatus = () => evidence.status(calls.length);
-  // A contracted MCP group keeps the same bounded grace period as a
-  // deficit. A late extra start or callback must invalidate the whole group.
   const needsGrace = (state = batchStatus()) =>
     state === "missing" || (state === "ready" && evidence.narrowed);
   function wakeIfSettled(state = batchStatus()) {
@@ -77,13 +70,7 @@ export function createToolCapture(
   let handoff = nextBatch();
   async function textBeforeTools(): Promise<void> {
     // execute() can run before the SDK flushes the text that precedes the
-    // tool call. That text stays ahead of tool-call-started in the delta
-    // stream, so keep accepting until the first marker after capture starts.
-    // A marker that already arrived for this toolCallId closes in execute(),
-    // so that order does not wait out the quiet period. A different call's
-    // earlier marker does not. A quiet interval without a later delta, or a delta
-    // that never returns, closes the preamble anyway. The marker restarts
-    // that interval so a delta already in flight can finish.
+    // tool call.
     if (!preambleOpen && !pendingDeltas) return;
     let quiet = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -122,13 +109,10 @@ export function createToolCapture(
   function closePreamble(): void {
     if (!preambleOpen) return;
     preambleOpen = false;
-    // In-flight deltas keep a full quiet budget after the marker.
     armQuiet();
     for (const waiter of toolWaiters.splice(0)) waiter();
   }
 
-  // The Run can finish while waiting. Freeze the same snapshot for the
-  // public error and metrics before cleanup wakes the timer.
   function finishWait(end: CallbackWait["end"]) {
     if (!wait) return;
     if (!wait.result) {
@@ -141,11 +125,7 @@ export function createToolCapture(
     return wait.result;
   }
 
-  // setImmediate turns can elapse before the SDK dispatches the next
-  // announced callback. Never infer calls from notifications.
   function waitForAnnounced(ms: number): Promise<void> {
-    // Grace and MCP extension share a clock. Record what actually woke the
-    // last phase, not whether the clock happens to be past its deadline.
     if (wait) wait.result = undefined;
     return new Promise((resolve) => {
       const interrupt = () => done("interrupted");
@@ -164,9 +144,6 @@ export function createToolCapture(
   async function captureBatch(): Promise<void> {
     try {
       await textBeforeTools();
-      // A later execute can be queued a few turns after the marker. Each new
-      // call restarts the wait. Cleanup still cancels the run before those
-      // promises reject, so the SDK does not see a tool failure first.
       let idleTurns = 0;
       for (
         let turn = 0;
@@ -181,8 +158,6 @@ export function createToolCapture(
           setImmediate(resolve);
         });
         idleTurns = calls.length === seen ? idleTurns + 1 : 0;
-        // A wide, staggered batch may exhaust the turn budget without
-        // ever going quiet. Give it the same bounded wait, not another drain.
         if (
           (idleTurns === QUEUED_CAPTURE_TURNS ||
             turn + 1 === QUEUED_CAPTURE_LIMIT) &&
@@ -191,8 +166,6 @@ export function createToolCapture(
           !signal.aborted &&
           needsGrace()
         ) {
-          // Both windows share one origin. More notifications never restart
-          // the clock. A complete ordinary group never incurs the longer wait.
           if (!wait) {
             observer.mark("callback-wait");
             wait = { start: performance.now() };
@@ -257,14 +230,12 @@ export function createToolCapture(
       return batchStatus() === "missing";
     },
     checkBatch() {
-      // Only replay tolerates unrelated, unlisted non-MCP markers.
       return evidence.error(
         calls.length,
         !request.park,
         finishWait("interrupted"),
       );
     },
-    // An SDK summary can finish the current reply, never start a new batch.
     restrictToText() {
       textOnly = true;
       if (parked || calls.length || evidence.announced)
@@ -280,8 +251,6 @@ export function createToolCapture(
     },
     pause() {
       parked = true;
-      // The soft threshold never splits a batch. Only after Pi returns the
-      // complete results may the owner replace this Run instead of resuming.
       return request.park!.pause(
         calls,
         preamble,
@@ -363,8 +332,6 @@ export function createToolCapture(
               };
               const prior = capturedIds.get(call.id);
               if (prior) {
-                // Keep both SDK waiters parked until cancellation, but never
-                // hand the same ID to Pi twice or guess between conflicting calls.
                 if (!isDeepStrictEqual(prior, call)) conflictingCall = true;
               } else {
                 capturedIds.set(call.id, call);
@@ -373,8 +340,6 @@ export function createToolCapture(
                 wakeIfSettled();
                 if (calls.length === 1) trace({ phase: "tool-captured" });
               }
-              // A marker for this call can arrive before execute(). Another
-              // call's marker must not close the preamble.
               if (toolCallId !== undefined && evidence.hasMarker(toolCallId))
                 closePreamble();
               if (!drainScheduled) {
@@ -424,9 +389,7 @@ export function createToolCapture(
         ) {
           request.park?.invalidate(undefined, "summary");
         } else if (limit && listing && !calls.length) {
-          // The SDK can flush usage just after a listing. Allow this burst,
-          // but reject at the first marker/execute or next turn, whichever
-          // comes first. No callback is required to enforce the hard cap.
+          // The SDK can flush usage just after a listing.
           pendingLimit ??= setImmediate(() => request.park?.invalidate(limit));
         } else if (limit || (parked && (marker || state !== "ready"))) {
           request.park?.invalidate(

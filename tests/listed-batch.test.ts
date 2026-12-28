@@ -8,8 +8,6 @@ import { readConfig } from "../src/config.js";
 import { createParkLoop } from "../src/park-loop.js";
 import { withOfflinePiSession } from "./offline-session.js";
 
-// Real Pi loop, synthetic SDK. In particular, delay the last marker AND the
-// last callback: counting tool-call-started alone used to execute the prefix.
 it.each([
   { width: 2, mode: "late" },
   { width: 12, mode: "late" },
@@ -138,8 +136,8 @@ it.each([
           await listed(
             mode === "understated" ? size - 1 : mode === "zero" ? 0 : size,
           );
-        // A single usage event may be repeated. It must not transfer twice.
-        for (let i = 0; i < (dispatch ? 1 : 2); i++)
+        const usageDeliveries = dispatch ? 1 : 2;
+        for (let i = 0; i < usageDeliveries; i++)
           await opts?.onDelta?.({
             update: {
               type: "model-call-completed",
@@ -335,9 +333,9 @@ it.each([
         ids(prior + (success && !rolls ? width : 0)),
       );
       expect(sends).toBe(rolls ? 2 : 1);
-      // A finished Run with an unanswered listing is rejected, not cancelled again.
+      const finishedBeforeRejection = mode === "no-callbacks";
       expect(cancellations).toBe(
-        (success && !rolls) || mode === "no-callbacks" ? 0 : 1,
+        (success && !rolls) || finishedBeforeRejection ? 0 : 1,
       );
       const last = session.messages.at(-1)!;
       expect(last).toMatchObject({ stopReason: success ? "stop" : "error" });

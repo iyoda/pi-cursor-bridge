@@ -15,8 +15,6 @@ const resourceFailures = new Map([
   ["resource-exhausted", "Error"],
 ]);
 
-// Reproduce the 34 + 13 boundary with synthetic Pi tools, including a replacement
-// Run. Other cases exercise the ordinary same-Run continuation after one batch.
 it.each([
   ...resourceFailures.keys(),
   "completed",
@@ -241,9 +239,10 @@ it.each([
       if (last.role !== "assistant") throw Error("missing assistant");
       expect(sends).toBe(full ? 2 : 1);
       expect(disposes).toBe(sends);
+      const undeliveredAtRollover = 3;
       const count = full ? 47 : resource ? 2 : 3;
       expect(exec).toEqual(Array.from({ length: count }, (_, i) => i));
-      expect(delivered).toBe(full ? 44 : count); // last batch on the retired Run is never delivered
+      expect(delivered).toBe(full ? count - undeliveredAtRollover : count);
       expect(session.getSessionStats().tokens.total).toBe(
         (full ? 16 : mode === "stalled" ? 2 : 1) * 1100,
       );

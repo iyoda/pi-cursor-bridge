@@ -1,12 +1,6 @@
 import { expect, it } from "vitest";
 import { isDeepStrictEqual } from "node:util";
 import type { ToolResultMessage } from "@earendil-works/pi-ai";
-import {
-  createAgentSession,
-  DefaultResourceLoader,
-  SessionManager,
-  SettingsManager,
-} from "@earendil-works/pi-coding-agent";
 import { runCompletion, type SendMetrics } from "../src/bridge.js";
 import type { BridgeRun } from "../src/run-contract.js";
 import type { ProviderDependencies } from "../src/provider.js";
@@ -241,61 +235,33 @@ async function measure(mode: Mode) {
           },
         }),
     },
-    async ({ directory, runtime }) => {
-      // The shared fixture supplies the isolated runtime; this session needs custom tools.
-      const settings = SettingsManager.inMemory({
-        compaction: { enabled: false },
-        retry: { enabled: false },
-      });
-      const resourceLoader = new DefaultResourceLoader({
-        cwd: directory,
-        agentDir: directory,
-        settingsManager: settings,
-        noExtensions: true,
-        noSkills: true,
-        noPromptTemplates: true,
-        noThemes: true,
-        noContextFiles: true,
-        systemPrompt: "合成ケース。",
-      });
-      await resourceLoader.reload();
-      const { session } = await createAgentSession({
-        cwd: directory,
-        agentDir: directory,
-        modelRuntime: runtime,
+    async ({ runtime, start }) => {
+      const { session } = await start({
         model: runtime.getModel("cursor-sdk", "auto")!,
         thinkingLevel: "off",
-        noTools: "builtin",
-        tools: tools.map(({ name }) => name),
         customTools: tools,
-        settingsManager: settings,
-        resourceLoader,
-        sessionManager: SessionManager.inMemory(directory),
+        systemPrompt: "合成ケース。",
       });
-      try {
-        for (const turn of turns) {
-          await session.prompt(`手順${turn}: ${"合成会話🙂".repeat(500)}`);
-          expect(session.messages.at(-1)).toMatchObject({
-            role: "assistant",
-            stopReason: "stop",
-          });
-        }
-        const retained = session.messages.filter(
-          (message): message is ToolResultMessage =>
-            message.role === "toolResult",
-        );
-        expect(retained).toHaveLength(turns.length);
-        expect(
-          retained.every(
-            (result, index) =>
-              result.toolCallId === callId(index) &&
-              result.isError === (index === errorTurn) &&
-              isDeepStrictEqual(result.content, content(index)),
-          ),
-        ).toBe(true);
-      } finally {
-        session.dispose();
+      for (const turn of turns) {
+        await session.prompt(`手順${turn}: ${"合成会話🙂".repeat(500)}`);
+        expect(session.messages.at(-1)).toMatchObject({
+          role: "assistant",
+          stopReason: "stop",
+        });
       }
+      const retained = session.messages.filter(
+        (message): message is ToolResultMessage =>
+          message.role === "toolResult",
+      );
+      expect(retained).toHaveLength(turns.length);
+      expect(
+        retained.every(
+          (result, index) =>
+            result.toolCallId === callId(index) &&
+            result.isError === (index === errorTurn) &&
+            isDeepStrictEqual(result.content, content(index)),
+        ),
+      ).toBe(true);
     },
   );
   expect(observed).toHaveLength(turns.length * 2);

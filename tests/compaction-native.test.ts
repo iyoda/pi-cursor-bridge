@@ -101,7 +101,6 @@ it.each(["threshold", "overflow", "length"] as const)(
         try {
           await session.prompt("Finish step one.");
           if (reason === "length") {
-            // Simulate a caller setting a budget for this request only.
             const stream = runtime.streamSimple.bind(runtime);
             vi.spyOn(runtime, "streamSimple").mockImplementationOnce(
               (model, context, options) =>

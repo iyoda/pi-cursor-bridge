@@ -23,9 +23,7 @@ function fingerprint(value: unknown): string {
 async function discard(owner?: AgentOwner) {
   try {
     await owner?.dispose();
-  } catch {
-    // The owner queues its own workspace sweeps. Cleanup must not change a reply.
-  }
+  } catch {}
 }
 
 export function createTextReuse(idleMs = DEFAULT_CONFIG.textAgentIdleMs) {
@@ -39,7 +37,6 @@ export function createTextReuse(idleMs = DEFAULT_CONFIG.textAgentIdleMs) {
     return entry;
   }
   // Embedded hosts may dispose a session without a session_shutdown hook.
-  // Keep the timer outside the lease so it cannot retain the full transcript.
   function publishIdle(entry: Entry) {
     idle = entry;
     timer = setTimeout(() => {
@@ -116,7 +113,6 @@ export function createTextReuse(idleMs = DEFAULT_CONFIG.textAgentIdleMs) {
         return replayOnly();
       const key = fingerprint([sessionId, identity, replay.instructions]);
       const previous = idle;
-      // Serialize the prior messages only once, before onPayload can mutate them.
       const priorJson = JSON.stringify(replay.transcript.slice(0, -1));
       const matches =
         previous?.key === key &&
@@ -178,7 +174,6 @@ export function createTextReuse(idleMs = DEFAULT_CONFIG.textAgentIdleMs) {
                 .digest("hex"),
             };
             ready = true;
-            // Commit in the provider's terminal-event turn, without an await on success.
             return (signal: AbortSignal): Promise<void> | undefined => {
               if (signal.aborted || epoch !== generation) {
                 return discard(entry.owner).finally(release);

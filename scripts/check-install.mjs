@@ -156,13 +156,10 @@ try {
     ...readJson(settingsPath),
     defaultProvider: provider,
     defaultModel: modelId,
-    // Without the cached map, a reasoning model accepts low as-is.
     defaultThinkingLevel: "low",
     enabledModels: [`${provider}/${modelId}`],
   });
   const store = join(agentDir, "models-store.json");
-  // Published 0.1.0 stored ProviderConfig rows without api/provider/baseUrl.
-  // Use a test-only model ID so neither a built-in model nor Auto can pass.
   /** @param {string} effort */
   const selection = (effort) => ({
     id: "upgrade-smoke",
@@ -230,8 +227,7 @@ try {
     );
   };
   assertRestored("published package");
-  // Pi does not update local-path packages. Replace the package through npm
-  // while preserving the Pi registration, settings, and cache directory.
+  // Pi does not update local-path packages.
   install(candidate);
   assert.equal(installed().name, manifest.name);
   assert.equal(installed().version, manifest.version);
@@ -253,7 +249,6 @@ try {
   );
   assert.equal(readFileSync(store, "utf8"), legacy, "Legacy cache changed");
 
-  // Empty and damaged cache must still leave a discoverable Auto fallback.
   for (const [label, contents] of Object.entries({
     empty: "{}",
     damaged: "{",
@@ -275,10 +270,6 @@ try {
   runPi(["remove", pkg]);
   assert.doesNotMatch(list(), providerRow, "Plugin still loads after removal");
 
-  // `pi install npm:` uses --legacy-peer-deps in its own npm prefix, and Pi
-  // does not share its dependencies with extensions. Runtime peers of our
-  // dependencies (for example @cursor/sdk's zod) must therefore be direct
-  // dependencies of this package.
   writeJson(join(bare, "package.json"), { private: true });
   execFileSync(
     process.execPath,

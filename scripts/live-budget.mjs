@@ -1,4 +1,3 @@
-// Local authorizations for maintainer probes only. No SDK, credentials or HTTP.
 import {
   mkdirSync,
   readFileSync,
@@ -38,7 +37,6 @@ function transact(dir, update) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const file = join(dir, "budget.json"),
     lock = join(dir, "lock");
-  // Hold across the live worker. A crashed worker requires manual review.
   mkdirSync(lock, { mode: 0o700 });
   try {
     /** @type {Budget | undefined} */
@@ -120,8 +118,6 @@ export function approve(dir, args, now = Date.now()) {
         );
     } else
       requireBudget(settled === undefined, "No previous budget to settle.");
-    // Use the change in settled subscription balance, not raw token cost or
-    // chargedCents (which may be zero for subscription-covered inference).
     const initial = prior?.initial ?? remaining;
     available = Math.min(remaining, fixedCents - (initial - remaining));
     requireBudget(

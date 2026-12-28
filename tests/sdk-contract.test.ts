@@ -27,8 +27,6 @@ it("requires a reviewed event fixture set for the exact SDK pin, lock and instal
   );
 });
 
-// Fixtures are normalized traces, never SDK payloads. Only ordering and widths
-// can be observed. Identities, arguments and usage below are synthetic.
 const fixture = z.strictObject({
   source: z.enum(["observed", "synthetic"]),
   steps: z
@@ -57,9 +55,6 @@ const fixture = z.strictObject({
     .nullable(),
 });
 
-// The JSON supplies the intermediate states, not the definition of its own
-// scenario. Bind each required name to a distinct normalized event sequence
-// and outcome. Keep extras replayable without making them mandatory.
 type Failure = NonNullable<z.infer<typeof fixture>["failure"]>;
 function dispatch(plan: number, width: number) {
   const events = `step/list:${plan}/usage/end/step/${"mcp/".repeat(width)}list:${width}${"/call".repeat(width)}`;
@@ -186,7 +181,6 @@ for (const version of versions) {
             calls++;
             break;
           case "extend":
-            // A synthetic ordinary-grace boundary, not an SDK notification.
             expect(record.source).toBe("synthetic");
             expect(batch.extendMcpWait(calls)).toBe(true);
             break;
@@ -199,8 +193,6 @@ for (const version of versions) {
               calls,
             );
         }
-        // A growing dispatch may temporarily exceed the plan *before* the
-        // fresh listing. Only the drained group is a handoff candidate.
         expect(batch.status(calls), `#${index + 1} ${event}`).toBe(state);
       }
       const error = batch.error(calls);

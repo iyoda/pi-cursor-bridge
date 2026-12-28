@@ -4,8 +4,6 @@ import type { TranscriptContext } from "@earendil-works/pi-ai";
 type Message = TranscriptContext["messages"][number];
 type Result = Extract<Message, { role: "toolResult" }>;
 
-// Walk only the active branch's contiguous suffix. Parallel results can arrive
-// out of order; compare in call order, not by transient IDs or timestamps.
 function recentBatches(
   messages: readonly Message[],
   provider: string,
@@ -17,8 +15,6 @@ function recentBatches(
     const results = new Map<string, Result>();
     let turn = messages[--i];
     while (turn) {
-      // Replay omits failed replies. In particular, a previous pause must not
-      // itself unlock another request on the same branch.
       if (
         !results.size &&
         turn.role === "assistant" &&

@@ -1,7 +1,6 @@
 import type { TokenUsage } from "@cursor/sdk";
 import type { AssistantMessage, Usage } from "@earendil-works/pi-ai";
 
-// SDK accounting and the provider's optional staging hook have no host dependency.
 type Call = Omit<TokenUsage, "totalTokens">;
 const count = (n: number) => Number.isSafeInteger(n) && n >= 0;
 function validCall(call: Call) {
@@ -39,8 +38,6 @@ export function sumModelCallUsage(
   return total;
 }
 
-// The last completed call is a context proxy, not a second usage source.
-// Never substitute a peak, a mean, or a partial stream for the SDK total.
 export function verifiedLastCall(
   calls: ReadonlyMap<string, Call>,
   run: TokenUsage,
@@ -78,7 +75,7 @@ export function emptyUsage(): Usage {
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
   };
 }
-// Local SDK input already includes reads and writes. Convert each Run once.
+// Local SDK input already includes reads and writes.
 export function addUsage(total: Usage, usage: Call) {
   const {
     inputTokens,
@@ -104,8 +101,6 @@ export type StageUsage = (
   current: Call | undefined,
 ) => void;
 
-// The provider's total is unchanged. A host can commit the two parts only
-// after verifying that this exact message was accepted by its session.
 export function splitUsage(total: Usage, current: Call | undefined) {
   if (
     !total.totalTokens ||
@@ -115,8 +110,6 @@ export function splitUsage(total: Usage, current: Call | undefined) {
   )
     return;
   const anchor = emptyUsage();
-  // At a replacement's parked handoff only the retired Run may have
-  // reported usage. Leave the new turn unreported, as for any other park.
   if (current) addUsage(anchor, current);
   const earlier = emptyUsage();
   for (const k of [

@@ -1,5 +1,4 @@
 import { stripVTControlCharacters } from "node:util";
-// Read JSONL on stdin; never echo unrecognized lines or arbitrary payload fields.
 import { createInterface } from "node:readline";
 const fields = [
   "totalMs",
@@ -13,8 +12,6 @@ const fields = [
   "cancelMs",
   "cleanupMs",
 ];
-// Classify each send once. A replacement may itself park; keep its waits
-// in that group. Never use free-form diagnostics as labels.
 /** @param {{summary?: unknown, summaryKind?: unknown, recovery?: unknown, sendMode?: unknown, performance: {parks?: number, parkMs?: number}}} row */
 function route(row) {
   if (row.summary === true) {

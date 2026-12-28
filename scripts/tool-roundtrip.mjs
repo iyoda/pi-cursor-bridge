@@ -1,4 +1,3 @@
-// Explicitly invoked by a maintainer, never loaded by the extension or npm test.
 import assert from "node:assert/strict";
 import { budgetDir, claim } from "./live-budget.mjs";
 import { spawnSync } from "node:child_process";
@@ -62,7 +61,6 @@ if (
   );
   process.exit(2);
 }
-// Set private paths before Pi and the SDK are imported. No inherited Pi settings or auth.
 if (process.argv[3] !== "--worker") {
   const root = mkdtempSync(join(tmpdir(), "pi-roundtrip-"));
   let passed = false;
@@ -95,7 +93,6 @@ if (process.argv[3] !== "--worker") {
             PI_CURSOR_SDK_MAX_CALLS: "1",
             PI_CURSOR_SDK_MAX_ROLLOVERS: "1",
           }),
-          // Historical probes must not silently inherit new savings defaults.
           ...(variant === "text-full" && {
             PI_CURSOR_SDK_REUSE_TEXT_AGENT: "0",
           }),
@@ -131,7 +128,6 @@ if (process.argv[3] !== "--worker") {
       rmSync(root, { recursive: true, force: true });
       process.exit(2);
     }
-    // Do not relay arbitrary SDK output, prompts, credentials or error details.
     const events = (result.stderr ?? "").split("\n").flatMap((line) => {
       try {
         const e = JSON.parse(line);
@@ -290,8 +286,6 @@ if (process.argv[3] !== "--worker") {
       console.error(`Private probe directory retained after failure: ${root}`);
   }
 } else {
-  // The worker has a private HOME. Consume one approval before importing Pi
-  // or Cursor, even when invoked directly. Never reuse it after failure.
   let release;
   if (live) {
     try {
@@ -336,7 +330,6 @@ async function probe() {
     SettingsManager,
   } = await import("@earendil-works/pi-coding-agent");
   const { Type } = await import("typebox");
-  // Type-check before dist exists, but always probe the built extension.
   const bundle = new URL("../dist/cursor-sdk-bridge/index.js", import.meta.url);
   /** @type {typeof import("../src/index.js")} */
   const { default: extension } = await import(bundle.href);
@@ -351,7 +344,6 @@ async function probe() {
     requests = 0;
   /** @type {string[]} */
   const agents = [];
-  // The live worker records only agents it creates, never other account activity.
   if (live && (paired || compareDefaults || capacityProbe)) {
     const create = Agent.create.bind(Agent);
     Agent.create = async (options) => {
@@ -533,7 +525,6 @@ async function probe() {
   /** @type {Array<() => unknown>} */
   const shutdown = [];
   const activeTools = textOnly ? [] : [tool];
-  // This synthetic host only needs provider registration and shutdown.
   const host = {
     /**
      * @param {string} event
@@ -553,7 +544,6 @@ async function probe() {
       runtime.registerProvider(id, {
         ...config,
         streamSimple(model, ctx, options) {
-          // No unexpected recovery may reach Cursor.
           assert.ok(sends <= steps);
           assert.deepEqual(
             getCurrentTools(ctx.messages).map((t) => t.name),
@@ -562,7 +552,6 @@ async function probe() {
           assert.equal(executions, sends * width);
           sends++;
           if (historical) {
-            // Inject the same completed synthetic turn into both Pi projections.
             const messages = [...ctx.messages];
             const assistant = {
               role: /** @type {const} */ ("assistant"),
@@ -780,15 +769,13 @@ async function probe() {
             Number.isFinite(cost.chargedCents)
           )
             console.log(`probe-cost=${cost.chargedCents},${cost.rawCostCents}`);
-        } catch {
-          /* Costs can be unavailable; never print SDK messages or agent IDs. */
-        }
+        } catch {}
       }
     }
   } finally {
     for (const clear of shutdown) await clear();
     session.dispose();
   }
-  // Include the bridge's delayed sweeps for late SDK writes.
-  await delay(1200);
+  const outlastWorkspaceSweepsMs = 1200;
+  await delay(outlastWorkspaceSweepsMs);
 }

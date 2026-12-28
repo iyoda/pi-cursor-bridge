@@ -74,7 +74,6 @@ export function formatFailure(
   let label = original;
   if (issue) {
     label = code === "resource_exhausted" ? code : undefined;
-    // Preserve ordinary Pi throttling only for explicit retryable wording.
     message =
       issue === "quota" &&
       /^(?:too many requests|rate limit)/i.test(message) &&

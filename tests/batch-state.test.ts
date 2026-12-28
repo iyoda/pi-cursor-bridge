@@ -276,7 +276,6 @@ it.each([false, true])(
   "pairs a 2 → 3 dispatch across disjoint tool IDs, wrong multiplicity: %s",
   (wrongMultiplicity) => {
     const b = split(1, "usage");
-    // Two indistinguishable payloads still require two separate callbacks.
     for (const [index, n] of [0, 0, 1].entries())
       b.observe({ ...mcpStart(n), callId: `start-${index}` }, 0);
     b.observe(listing(3), 0);
@@ -295,7 +294,6 @@ it("keeps a 65-call plan visible to capacity even after a complete 2-call dispat
   for (const n of [0, 1]) b.observe(mcpStart(n), 0);
   b.observe(listing(2), 0);
   for (const n of [0, 1]) b.capture(`id-${n}`, "pi_tool_0", { n });
-  // BatchState checks completeness; Run admission is tested in listed-batch.
   expect(b.status(2)).toBe("ready");
   expect(b.announced).toBe(65);
 });

@@ -35,6 +35,7 @@ export async function withOfflinePiSession(
       options: Pick<CreateSessionInput, "model" | "thinkingLevel"> & {
         extension?: ExtensionFactory;
         customTools?: CreateSessionInput["customTools"];
+        systemPrompt?: string;
         compaction?: NonNullable<
           Parameters<typeof SettingsManager.inMemory>[0]
         >["compaction"];
@@ -82,7 +83,7 @@ export async function withOfflinePiSession(
           noPromptTemplates: true,
           noThemes: true,
           noContextFiles: true,
-          systemPrompt: "Answer briefly.",
+          systemPrompt: options.systemPrompt ?? "Answer briefly.",
         });
         await loader.reload();
         const manager = SessionManager.inMemory(directory);

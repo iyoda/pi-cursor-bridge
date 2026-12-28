@@ -1,4 +1,3 @@
-// Offline, synthetic Pi messages only. No SDK Agent, credentials, model lookup or I/O.
 import {
   normalizeContext,
   type Model,

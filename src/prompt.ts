@@ -8,8 +8,6 @@ import { DEFAULT_CONFIG } from "./config.js";
 const OMISSION =
   "\n[... historical tool output omitted from this request ...]\n";
 
-// One UTF-16 unit takes at least one UTF-8 byte on average, so a
-// bounded window covers the entire retained edge, even for ASCII.
 function resultEdge(
   parts: readonly { text: string }[],
   fromEnd: boolean,
@@ -42,7 +40,6 @@ function clipToolResult(
   const half = Math.floor((limit - Buffer.byteLength(OMISSION)) / 2);
   let head = half;
   let tail = last.length - half;
-  // Never cut a UTF-8 code point in half.
   while ((first[head]! & 0xc0) === 0x80) head--;
   while ((last[tail]! & 0xc0) === 0x80) tail++;
   return (

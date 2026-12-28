@@ -26,6 +26,11 @@ const latest = {
   cacheWriteTokens: 400,
   reasoningTokens: 45,
 };
+const contextWindow = 256000;
+const reserveTokens = 64644;
+const simulatedTrailingTokens = 10637;
+const keepRecentTokens = 4000;
+const replyBeyondKeptTokens = "x".repeat(4 * (keepRecentTokens + 100));
 const combined: TokenUsage = {
   inputTokens: 179000,
   outputTokens: 3123,
@@ -53,8 +58,6 @@ it.each([
   let stage: StageUsage | undefined;
   const reasons: string[] = [];
   const noteUsage = vi.fn();
-  // Same stale anchor as the 182123 + 10637 incident. Simulate the
-  // trailing history by adjusting the threshold, not the reported usage.
   const extra =
     mode === "real-overflow"
       ? 200000
@@ -102,8 +105,7 @@ it.each([
           return {
             id: "r",
             status: "finished",
-            // Supply enough text for a valid cut with 4000 retained tokens.
-            result: "ok".repeat(8200),
+            result: replyBeyondKeptTokens,
             usage: mode === "no-report" ? undefined : usage,
           };
         },
@@ -133,7 +135,7 @@ it.each([
     async ({ runtime, start }) => {
       await runtime.refresh({ providers: ["cursor-sdk"], allowNetwork: true });
       const model = runtime.getModel("cursor-sdk", "grok-4.7-256k")!;
-      expect(model.contextWindow).toBe(256000);
+      expect(model.contextWindow).toBe(contextWindow);
       const { session, manager } = await start({
         model,
         thinkingLevel: "off",
@@ -141,11 +143,11 @@ it.each([
           enabled: true,
           reserveTokens:
             mode === "at-limit"
-              ? 256000 - 69123
+              ? contextWindow - 69123
               : mode.startsWith("real-")
-                ? 64644
-                : 64644 + 10637,
-          keepRecentTokens: 4000,
+                ? reserveTokens
+                : reserveTokens + simulatedTrailingTokens,
+          keepRecentTokens,
         },
         extension: (pi) => {
           if (mode !== "off") stage = registerContextUsage(pi);

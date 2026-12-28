@@ -13,8 +13,6 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-// Use Pi's actual queue, transcript projection, extension event runner and tool
-// execution. Only the SDK Agent is fake. No real credentials or tool I/O.
 it.each([
   "plain",
   "defaultCapacity",
@@ -54,6 +52,11 @@ it.each([
   ].includes(mode);
   const executed: number[] = [];
   const delivered: number[] = [];
+  const staggerWithinQuietWindow = async () => {
+    await nextTurn();
+    await nextTurn();
+  };
+  const retiredRunTokens = 104;
   const paths: string[] = [];
   const events: string[] = [];
   const sends: string[] = [];
@@ -111,13 +114,8 @@ it.each([
                         toolCall: { type: "shell", args: { command: "true" } },
                       },
                     });
-                    // All markers are known, but callbacks span more than the
-                    // normal 64-turn drain without eight quiet turns in a row.
                     if (mode === "staggeredCapacity") {
-                      dispatch = dispatch.then(async () => {
-                        await nextTurn();
-                        await nextTurn();
-                      });
+                      dispatch = dispatch.then(staggerWithinQuietWindow);
                       await dispatch;
                     }
                     await tools!.observe!.execute(
@@ -214,7 +212,6 @@ it.each([
         thinkingLevel: "off",
         retry: { enabled: true, maxRetries: 1, baseDelayMs: 1 },
         extension: (pi) => {
-          // Register against the in-memory ModelRuntime created by the test harness.
           extension({
             ...pi,
             registerProvider: ((id: string, config: ProviderConfig) =>
@@ -367,9 +364,9 @@ it.each([
         expect(sends).toHaveLength(2);
         for (let i = 0; i < 36; i++)
           expect(sends[1]!.split(`seen-${i}.`)).toHaveLength(2);
-        // The batch crossing 32 is present in replay, never delivered to stale callbacks.
+        const crossedRollover = (n: number) => n >= 26 && n < 36;
         expect(delivered.sort((a, b) => a - b)).toEqual(
-          executed.filter((n) => n < 26 || n >= 36),
+          executed.filter((n) => !crossedRollover(n)),
         );
         expect(
           events.filter((e) => !["execute", "returned"].includes(e)),
@@ -397,7 +394,7 @@ it.each([
           errorMessage: expect.stringContaining(
             `${mode === "failedSend" ? "steer" : "rollover"} / dispatch / transport`,
           ),
-          usage: { totalTokens: 104 },
+          usage: { totalTokens: retiredRunTokens },
         });
         return;
       } else if (
@@ -410,7 +407,7 @@ it.each([
         if (mode === "unconfirmed" || mode === "rolloverUnconfirmed")
           expect(session.messages.at(-1)).toMatchObject({
             stopReason: "error",
-            usage: { totalTokens: 104 },
+            usage: { totalTokens: retiredRunTokens },
           });
         return;
       } else {
@@ -423,18 +420,21 @@ it.each([
           "dispose",
         ]);
         expect(sends[1]).toContain("observation");
-        // Same call ID across Runs: credit the retirement once, plus the
-        // replacement's first call, never its final context anchor twice.
-        const current = mode === "rollover" ? 18400 : 0;
+        const replacementCallTokens = mode === "rollover" ? 18400 : 0;
         expect(session.messages.at(-1)).toMatchObject({
-          usage: { totalTokens: current },
+          usage: { totalTokens: replacementCallTokens },
         });
         expect(
           manager.getEntries().filter((e) => e.type === "usage"),
         ).toMatchObject([
-          { kind: "cursor-sdk-prior", usage: { totalTokens: 104 + current } },
+          {
+            kind: "cursor-sdk-prior",
+            usage: { totalTokens: retiredRunTokens + replacementCallTokens },
+          },
         ]);
-        expect(session.getSessionStats().tokens.total).toBe(104 + 2 * current);
+        expect(session.getSessionStats().tokens.total).toBe(
+          retiredRunTokens + 2 * replacementCallTokens,
+        );
         if (mode === "steer") expect(sends[1]).toContain("adjust course");
         if (mode === "removeTools") expect(loadouts[1]).toEqual([]);
         if (mode === "replaceTools") expect(loadouts[1]).toEqual(["second"]);

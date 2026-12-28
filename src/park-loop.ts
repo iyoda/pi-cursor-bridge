@@ -32,8 +32,6 @@ type Complete = (request: CompletionRequest) => Promise<CompletionResult>;
 function hash(value: unknown) {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
-// Pi can split visible text around thinking blocks. Capture stores one
-// preamble, so join only the leading text, never text after a tool call.
 function handoffHash(
   message: Extract<
     TranscriptContext["messages"][number],
@@ -85,8 +83,6 @@ const interrupted = (reason: Interruption = "lifecycle") =>
     `Cursor tool continuation invalidated (${reason}); automatic replay suppressed. Check completed tools and send a new instruction to continue.`,
   );
 
-// Accounting only: no SDK reference, credential, signal, tool ID or payload.
-// This must never serve as a restart checkpoint.
 type LostTurn = {
   key: string;
   history: string;
@@ -120,9 +116,7 @@ function requestKey(
   ]);
 }
 
-// Pi can append steering or a loadout update *after* the complete results.
-// Verify the old declaration prefix independently of the new projection.
-function boundary(input: Input) {
+function splitTrailingSteerOrToolChange(input: Input) {
   const { messages } = input.context;
   let end = messages.length,
     users = 0,
@@ -169,8 +163,6 @@ function matchBatch(
     handoffHash(assistant) !== expected
   )
     return;
-  // Results can arrive in completion order. Validate the whole set before
-  // releasing any callback, and resolve in SDK capture order, never by position.
   const names = new Map(pending.map(({ id, name }) => [id, name]));
   if (names.size !== pending.length) return;
   const byId = new Map<
@@ -203,7 +195,6 @@ function rejectLostTurn(input: Input, key: string, lost: LostTurn): never {
   if (hash(input.replay.transcript.slice(0, offset)) !== lost.history)
     throw interrupted("history");
   const assistant = input.context.messages.at(offset);
-  // The handoff hash in matchBatch authenticates the projected calls themselves.
   if (assistant?.role !== "assistant") throw interrupted("batch");
   const calls = assistant.content.filter((p) => p.type === "toolCall");
   if (calls.length !== lost.width || !matchBatch(input, calls, lost.expected))
@@ -236,7 +227,7 @@ function start(
     observedUsage = undefined;
     return value;
   }
-  let reserved = false;
+  let claim: "restart" | "handoff" | undefined;
   let rolloverDue = false;
   let limitError: Error | undefined;
   let loss: LossReason | undefined;
@@ -266,9 +257,7 @@ function start(
       )
         return;
       loss ??= reason;
-      // A prepared handoff may be in its payload hook. It will reject on run;
-      // never publish a second consumer or let that ticket wake a dead Run.
-      if (reserved) return;
+      if (claim) return;
       reportLoss({
         key,
         history,
@@ -292,7 +281,7 @@ function start(
       rolloverDue = multi && due;
       controller.signal.throwIfAborted();
       pending = calls.map(({ id, name }) => ({ id, name }));
-      reserved = false;
+      claim = undefined;
       const content: unknown[] = text ? [{ type: "text", text }] : [];
       for (const call of calls)
         content.push({
@@ -306,8 +295,6 @@ function start(
       return result.promise;
     },
   };
-  // Keep the SDK deadline alive independently of either Pi stream. A timeout
-  // or lifecycle event still reaches runCompletion's single cleanup owner.
   const final = Promise.resolve()
     .then(() =>
       complete({
@@ -322,9 +309,6 @@ function start(
       target.signal?.removeEventListener("abort", abort);
       release();
     });
-  // Only the live consumer of a failed SDK Run gets its usage. When a tool
-  // turn already won the race, its Pi message is immutable; a verified
-  // restart, checkpoint or matching failure receipt owns the snapshot.
   function replyFor(consumer: CompletionRequest) {
     return Promise.race([turn.promise, final]).catch((error: unknown) => {
       const usage = takeUsage();
@@ -348,10 +332,10 @@ function start(
     reserveRestart(
       input: Input,
       nextKey: string,
-      change: ReturnType<typeof boundary>,
+      change: ReturnType<typeof splitTrailingSteerOrToolChange>,
     ) {
       if (
-        reserved ||
+        claim ||
         loss ||
         controller.signal.aborted ||
         !pending ||
@@ -366,7 +350,7 @@ function start(
         !matchBatch(input, pending, expected, change?.prefix)
       )
         return;
-      reserved = true;
+      claim = "restart";
       return {
         signal: target.signal,
         async cancel() {
@@ -379,9 +363,8 @@ function start(
       };
     },
     async checkpoint(): Promise<Checkpoint | undefined> {
-      // Never carry a live SDK callback across Pi's compaction boundary.
       const snapshot =
-        pending && expected && !reserved && !loss && !controller.signal.aborted
+        pending && expected && !claim && !loss && !controller.signal.aborted
           ? {
               sessionId,
               key,
@@ -398,13 +381,11 @@ function start(
     },
     match(input: Input, nextKey: string) {
       if (loss) throw interrupted(`parked/${loss}`);
-      if (reserved || controller.signal.aborted || !pending)
+      if (claim || controller.signal.aborted || !pending)
         throw interrupted("inactive");
       if (key !== nextKey) throw interrupted("identity");
       if (!input.enabled) throw interrupted("disabled");
       const transcript = input.replay.transcript;
-      // Always re-read Pi's prefix. Fork this request's hash before the closing
-      // bracket so verification and the next snapshot share one serialization.
       const offset = -(pending.length + 1);
       const prefix = JSON.stringify(transcript.slice(0, offset));
       const open = createHash("sha256").update(prefix.slice(0, -1));
@@ -420,8 +401,6 @@ function start(
           throw interrupted("handoff");
         throw interrupted("batch");
       }
-      // Parked turns have no new prompt. Annotate a copy only after the
-      // entire batch matches, before onPayload inspects the actual callback data.
       if (input.note) {
         const last = batch[batch.length - 1]!.result;
         last.content.push({ type: "text", text: input.note });
@@ -429,13 +408,11 @@ function start(
       const delta = JSON.stringify(
         batch.length === 1 ? batch[0]!.result : batch,
       );
-      // Append the projected assistant and results in Pi order, not the
-      // reordered callback batch or its optional bridge-only note.
       if (prefix !== "[]") open.update(",");
       const nextHistory = open
         .update(JSON.stringify(transcript.slice(offset)).slice(1))
         .digest("hex");
-      reserved = true;
+      claim = "handoff";
       return {
         delta,
         recovery: undefined,
@@ -453,8 +430,6 @@ function start(
           target.signal?.removeEventListener("abort", abort);
           target = next;
           target.signal?.addEventListener("abort", abort, { once: true });
-          // Install the next consumer before waking the SDK. It can invoke
-          // another tool synchronously in the first callback continuation.
           history = nextHistory;
           const previous = result;
           result = deferred<SDKCustomToolResult[]>();
@@ -504,7 +479,6 @@ export function createParkLoop(
   type Owner = ReturnType<typeof start>;
   type Restart = NonNullable<ReturnType<Owner["reserveRestart"]>>;
   function consumeCheckpoint() {
-    // One shot, even on mismatch. Summary calls must not consume compacting.
     const snapshot = compacted;
     compacted = undefined;
     return snapshot;
@@ -513,7 +487,7 @@ export function createParkLoop(
     input: Input,
     owner: Owner,
     key: string,
-    change: ReturnType<typeof boundary>,
+    change: ReturnType<typeof splitTrailingSteerOrToolChange>,
   ) {
     if (!change && !input.enabled) throw interrupted();
     const reservation = owner.reserveRestart(input, key, change);
@@ -526,7 +500,7 @@ export function createParkLoop(
     });
   }
   function compaction(input: Input, key: string, snapshot: Checkpoint) {
-    const change = boundary(input);
+    const change = splitTrailingSteerOrToolChange(input);
     if (
       !input.allowRestart ||
       snapshot.key !== (change?.key ?? key) ||
@@ -577,8 +551,6 @@ export function createParkLoop(
         )
           throw interrupted();
         epoch++;
-        // Accounting belongs to this validated Pi request even on failed
-        // cleanup. It never authorizes a replacement without cancellation.
         const usage = retirement?.usage ?? transition?.usage;
         if (usage) request.onRunUsage?.(usage);
         if (retirement && !retirement.confirmed)
@@ -608,7 +580,6 @@ export function createParkLoop(
     multi,
     clear,
     async clearRequest(sessionId?: string) {
-      // A rejected request from another session must not kill the owner.
       const owner = active ?? compacted ?? compacting;
       if (owner && sessionId && owner.sessionId !== sessionId) return;
       await clear();
@@ -644,7 +615,7 @@ export function createParkLoop(
       compacting = undefined;
       const key = requestKey(input);
       if (active) {
-        const change = boundary(input);
+        const change = splitTrailingSteerOrToolChange(input);
         if (change || (active.rolloverDue && active.rollovers < maxRollovers))
           return restart(input, active, key, change);
         return active.match(input, key);

@@ -1,5 +1,3 @@
-// Type-only boundary shared by the provider, SDK adapter and continuation
-// loop. No dependency on a Run implementation or Pi extension lifecycle.
 import type {
   ModelSelection,
   Run,
@@ -27,7 +25,6 @@ type Invalidation =
   "summary" | "observer" | "late-marker" | "late-call" | "late-batch";
 
 export interface RecoveryDiagnostic {
-  /** Only supplied by the bridge's own rejected-batch path, never an SDK error. */
   batch?: string;
   stage: "dispatch" | "awaiting-output" | "streaming" | "tool-handoff";
   category:
@@ -47,8 +44,6 @@ export interface RecoveryDiagnostic {
     | "stream-hook";
 }
 
-// One SDK send, bounded Pi-owned batches, one final answer. The SDK
-// callback is never an executor. Only a matching Pi turn may settle it.
 export type LossReason =
   | Invalidation
   | "capacity"
@@ -95,7 +90,6 @@ export interface CompletionRequest {
     event: Parameters<NonNullable<DeltaHandler>>[0],
     sdkSignal?: AbortSignal,
   ) => void | Promise<void>;
-  /** Observed on a failed or retired Run, once per owning Pi reply. */
   onRunUsage?: (usage: TokenUsage) => void;
   textReuse?: { take(): AgentOwner | undefined; hold(owner: AgentOwner): void };
 }
