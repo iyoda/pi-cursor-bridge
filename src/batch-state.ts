@@ -48,6 +48,11 @@ function matchTools(
   return pending.size === 0;
 }
 
+export interface CallbackWait {
+  end: "deadline" | "ready" | "conflict" | "ineligible" | "interrupted";
+  elapsedMs: number;
+}
+
 type BatchIssue =
   | "step-boundary"
   | "mixed-marker-models"
@@ -348,7 +353,7 @@ export class BatchState {
       : "conflict";
   }
 
-  error(captured: number, replay = false) {
+  error(captured: number, replay = false, wait?: CallbackWait) {
     const issue = this.issue(captured);
     if (
       replay &&
@@ -377,6 +382,7 @@ export class BatchState {
           this.started.size === captured &&
           captured <= 64 &&
           matchTools(this.started, this.callbacks),
+        wait,
       );
   }
 }
@@ -400,8 +406,14 @@ export class IncompleteBatchError extends Error {
     extended: boolean,
     models: "mixed" | "missing" | "same" | "different",
     paired: boolean,
+    wait?: CallbackWait,
   ) {
-    const detail = `${issue}; listed=${count(listed)}, started=${count(started)}, captured=${count(captured)}; ${trail.describe()}; models=${models}, paired=${paired ? "yes" : "no"}${extended ? "; mcp-wait=yes" : ""}`;
+    // Milliseconds can look like retryable HTTP codes to Pi. Never put three
+    // consecutive digits or transport error keywords in a public duration.
+    const timing = wait
+      ? `; wait-end=${wait.end}, elapsed=${wait.elapsedMs >= 99000 ? "99s+" : (wait.elapsedMs / 1000).toFixed(2) + "s"}`
+      : "";
+    const detail = `${issue}; listed=${count(listed)}, started=${count(started)}, captured=${count(captured)}; ${trail.describe()}; models=${models}, paired=${paired ? "yes" : "no"}${extended ? "; mcp-wait=yes" : ""}${timing}`;
     super(
       `Cursor tool batch incomplete or inconsistent (${detail}); batch withheld, automatic replay suppressed. Check completed tools before continuing.`,
     );

@@ -39,6 +39,7 @@ const fixture = z.strictObject({
           "list:1",
           "list:2",
           "list:3",
+          "list:4",
           "usage",
           "end",
           "mcp",
@@ -79,6 +80,11 @@ const scenarios = {
   "dispatch-grow.json": dispatch(2, 3),
   "dispatch-1-to-3.json": dispatch(1, 3),
   "dispatch-shrink.json": dispatch(3, 2),
+  "rollover-prefix.json": withheld(
+    "step/mcp/mcp/mcp/list:4/call/call/call",
+    4,
+    "missing-callbacks",
+  ),
   "listed-prefix.json": withheld(
     "step/mcp/list:2/call",
     2,

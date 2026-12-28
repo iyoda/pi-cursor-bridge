@@ -522,3 +522,37 @@ it("does not ignore unlisted MCP deficits in replay, but accepts callbacks with 
   b.observe(mcpStart(1), 1);
   expect(b.error(1, true)?.message).toContain("missing-callbacks");
 });
+
+it("keeps measured waits out of HTTP retry patterns even for slow event loops", () => {
+  const b = new BatchState();
+  b.observe(listing(4), 0);
+  for (const elapsedMs of [
+    0,
+    429,
+    500,
+    502,
+    503,
+    504,
+    520,
+    524,
+    525,
+    1503,
+    6001,
+    10000,
+    99503,
+    Number.MAX_SAFE_INTEGER,
+  ]) {
+    const { message: errorMessage } = b.error(0, false, {
+      end: "deadline",
+      elapsedMs,
+    })!;
+    expect(errorMessage).toContain("wait-end=deadline, elapsed=");
+    expect(errorMessage).not.toMatch(/\d{3}/);
+    expect(
+      isRetryableAssistantError({
+        stopReason: "error",
+        errorMessage,
+      } as AssistantMessage),
+    ).toBe(false);
+  }
+});
