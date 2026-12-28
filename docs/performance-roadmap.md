@@ -101,7 +101,7 @@ node scripts/performance-report.mjs < /tmp/pi-cursor-offline.log
 
 - [x] R10・R11：ツール結果の直後に Pi が追加した指示（steer）とツール構成変更を識別。直前の履歴・要求元・バッチが一致し、旧 Run のキャンセルと後処理が完了した場合に限って新しい履歴で再開。旧コールバックには結果を渡さない。
 - [x] R12：テキスト Agent の待機時間を既定 5 分に制限。`session_shutdown` が通知されない組み込み環境でもプロセスが稼働していれば解放を開始する。プロセス終了時の削除は保証しない。
-- [x] R13：Pi 1.11.0 と模擬 SDK で、割り込み、後続指示、権限拒否、ツール変更、リロード、分岐、終了を検証。fork とセッション切替は事前イベントを注入。50 ターン連続で追加指示を投入し、50 回の Pi 実行と 100 個のワークスペースの削除を確認。`npm test -- continuation-lifecycle park-compaction park-loop park-multi text-reuse` で再現できる。
+- [x] R13：Pi 1.11.0 と模擬 SDK で、割り込み、後続指示、権限拒否、ツール変更、リロード、分岐、終了を検証。fork とセッション切替は事前イベントを注入。50 ターン連続で追加指示を投入し、50 回の Pi 実行と 100 個のワークスペースの削除を確認。`npm test -- continuation-lifecycle park-compaction park-loop text-reuse` で再現できる。
 - [x] 別セッションの要求拒否で待機中の所有者を取り消さない。`PI_CURSOR_SDK_PAYLOAD_METRICS=1` の `recovery` で再開理由を分類し、切替理由は固定のラベルで集計。
 - [ ] 実サービスでの長時間利用、実際の fork・セッション切替を含む CLI 操作とメモリ使用量は別途確認する。再開時は新規送信となり、同じ作業をモデルが再要求する可能性は残る。
 

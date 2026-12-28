@@ -22,50 +22,39 @@ interface AttemptMetrics {
   attemptId: string;
   sendMode: "full-replay" | "delta";
 }
-type Mark =
-  | "schema-start"
-  | "schema-end"
-  | "park"
-  | "resume"
-  | "create"
-  | "created"
-  | "tool-captured"
-  | "callback-wait"
-  | "captured"
-  | "quiet"
-  | "cancel-requested"
-  | "cancel-end"
-  | "cleanup"
-  | "cleaned";
-interface PerformanceMetrics {
-  promptBytes: number | null;
-  totalMs: number | null;
-  parks: number;
-  callbackWaitMs: number[];
-  promptMs: number | null;
-  schemaMs: number | null;
-  parkMs: number | null;
-  batches: number;
-  toolCalls: number;
-  observedModelCalls: number;
-  modelCallInputs: number[];
-  peakModelCallInput: number | null;
-  callbackWaits: number;
-  lastCallbackWait?: CallbackWait;
-  agentCreateMs: number | null;
-  promptToFirstTextMs: number | null;
-  toolWaitMs: number | null;
-  quietTimeout: boolean;
-  cancelMs: number | null;
-  cleanupMs: number | null;
-  cacheReadRatio: number | null;
-}
+const unmeasured = null as number | null;
+const newPerformance = () => ({
+  promptBytes: unmeasured,
+  totalMs: unmeasured,
+  parks: 0,
+  callbackWaitMs: [] as number[],
+  promptMs: unmeasured,
+  schemaMs: unmeasured,
+  parkMs: unmeasured,
+  batches: 0,
+  toolCalls: 0,
+  observedModelCalls: 0,
+  modelCallInputs: [] as number[],
+  peakModelCallInput: unmeasured,
+  callbackWaits: 0,
+  lastCallbackWait: undefined as CallbackWait | undefined,
+  agentCreateMs: unmeasured,
+  promptToFirstTextMs: unmeasured,
+  toolWaitMs: unmeasured,
+  quietTimeout: false,
+  cancelMs: unmeasured,
+  cleanupMs: unmeasured,
+  cacheReadRatio: unmeasured,
+});
+type Span =
+  "schema" | "agentCreate" | "park" | "toolWait" | "cancel" | "cleanup";
+
 type AttemptResultMetrics = AttemptMetrics & {
   failure?: RecoveryDiagnostic;
   status:
     "finished" | "length" | "tool-capture" | "aborted" | "timeout" | "error";
   firstTextMs: number | null;
-  performance: PerformanceMetrics;
+  performance: ReturnType<typeof newPerformance>;
 };
 
 type UsageCounts = Pick<
@@ -107,201 +96,143 @@ export interface AttemptHooks {
 }
 
 export function createAttemptObserver(
-  deps: AttemptHooks,
-  promptStartedAt?: number,
-  promptMs?: number,
-  recovery?: RecoveryReason,
-  summaryKind?: CompletionRequest["summary"],
+  hooks: AttemptHooks,
+  request: Pick<
+    CompletionRequest,
+    "promptStartedAt" | "promptMs" | "recovery" | "summary"
+  > = {},
 ) {
-  const marks: Partial<Record<Mark, number>> = {};
-  let promptToFirstTextMs: number | null = null;
-  let parkMs: number | null = null,
-    toolWaitMs: number | null = null,
-    callbackWaits = 0,
-    batches = 0;
-  let lastCallbackWait: CallbackWait | undefined;
-  const callbackWaitMs: number[] = [];
-  let parks = 0;
-  let promptBytes: number | null = null;
-  function mark(key: Mark) {
-    if (!deps.noteUsage) return;
-    if (key === "park") parks++;
-    if (key === "callback-wait") {
-      callbackWaits++;
-      return;
-    }
-    const now = performance.now();
-    if (key === "resume" && marks.park !== undefined) {
-      parkMs = (parkMs ?? 0) + (now - marks.park);
-      delete marks.park;
-    } else if (key === "captured" && marks["tool-captured"] !== undefined) {
-      batches++;
-      toolWaitMs = (toolWaitMs ?? 0) + (now - marks["tool-captured"]);
-      delete marks["tool-captured"];
-    } else marks[key] ??= now;
-  }
-  function duration(start: Mark, end: Mark) {
-    const a = marks[start],
-      b = marks[end];
-    return a === undefined || b === undefined ? null : b - a;
-  }
+  const { promptStartedAt, promptMs = null, recovery, summary } = request;
+  const measured = newPerformance();
+  const running: Partial<Record<Span, number>> = {};
+  const traced = new Set<TracePhase["phase"]>();
   let attempt: AttemptMetrics | undefined;
-  let dispatchedAt: number | undefined;
+  let dispatchedAt = 0;
   let firstTextMs: number | null = null;
-  const tracePhases = deps.noteTrace && new Set<TracePhase["phase"]>();
-  let traceClosed = false;
-  function dispatch(reused: boolean, measure: () => SendMetrics) {
-    if (deps.noteSend || deps.noteUsage || deps.noteTrace) {
-      attempt = {
-        attemptId: randomUUID(),
-        ...(recovery && { recovery }),
-        ...(summaryKind && { summary: true, summaryKind }),
-        sendMode: reused ? "delta" : "full-replay",
-      };
-    }
-    if (attempt && deps.noteSend) {
-      try {
-        const metrics = measure();
-        promptBytes = metrics.promptBytes;
-        deps.noteSend(metrics, attempt);
-      } catch {
-        // Diagnostics must not affect inference.
-      }
-    }
-    if (attempt && (deps.noteUsage || deps.noteTrace))
-      dispatchedAt = performance.now();
-    trace({ phase: "dispatch" });
-  }
-  function firstText() {
-    if (dispatchedAt === undefined || firstTextMs !== null) return;
-    const now = performance.now();
-    firstTextMs = Math.round(now - dispatchedAt);
-    if (promptStartedAt !== undefined)
-      promptToFirstTextMs = now - promptStartedAt;
-    trace({ phase: "first-text" });
-  }
+
   function trace(entry: TracePhase) {
-    if (entry.phase === "tool-captured" || entry.phase === "cancel-requested")
-      mark(entry.phase);
-    if (
-      !attempt ||
-      dispatchedAt === undefined ||
-      traceClosed ||
-      !tracePhases ||
-      tracePhases.has(entry.phase)
-    )
-      return;
-    tracePhases.add(entry.phase);
-    if (entry.phase === "terminal") traceClosed = true;
+    const { phase } = entry;
+    if (!attempt || traced.has("terminal") || traced.has(phase)) return;
+    traced.add(phase);
     try {
-      deps.noteTrace?.({
+      hooks.noteTrace?.({
         ...attempt,
         ...entry,
         elapsedMs: Math.round(performance.now() - dispatchedAt),
       });
-    } catch {
-      // A diagnostic sink cannot affect the SDK lifecycle.
-    }
-  }
-
-  function recordUsage(
-    status: AttemptResultMetrics["status"],
-    source: UsageMetrics["source"],
-    toolCalls: number,
-    modelCalls: number,
-    usage?: TokenUsage,
-    observed?: ReadonlyMap<string, Pick<TokenUsage, "inputTokens">>,
-    failure?: RecoveryDiagnostic,
-  ) {
-    trace({
-      phase: "terminal",
-      ...(failure && { failure: { ...failure } }),
-      status,
-      usageSource: usage ? source : "unreported",
-      toolCalls,
-      modelCalls,
-    });
-    if (!attempt || !deps.noteUsage) return;
-    const inputs = observed
-      ? Array.from(observed.values(), (item) => item.inputTokens)
-      : [];
-    const result = {
-      ...attempt,
-      ...(failure && { failure: { ...failure } }),
-      status,
-      firstTextMs,
-      performance: {
-        promptBytes,
-        totalMs:
-          promptStartedAt === undefined
-            ? null
-            : performance.now() - promptStartedAt,
-        parks,
-        callbackWaitMs,
-        promptMs: promptMs ?? null,
-        schemaMs: duration("schema-start", "schema-end"),
-        parkMs,
-        batches,
-        toolCalls,
-        observedModelCalls: modelCalls,
-        modelCallInputs: inputs.slice(0, 64),
-        peakModelCallInput: inputs.length
-          ? inputs.reduce((a, b) => Math.max(a, b))
-          : null,
-        callbackWaits,
-        ...(lastCallbackWait && { lastCallbackWait }),
-        agentCreateMs: duration("create", "created"),
-        promptToFirstTextMs,
-        toolWaitMs,
-        quietTimeout: marks.quiet !== undefined,
-        cancelMs: duration("cancel-requested", "cancel-end"),
-        cleanupMs: duration("cleanup", "cleaned"),
-        cacheReadRatio:
-          usage &&
-          source !== "estimate" &&
-          source !== "unreported" &&
-          usage.inputTokens > 0
-            ? usage.cacheReadTokens / usage.inputTokens
-            : null,
-      },
-    };
-    try {
-      if (source === "unreported" || !usage) {
-        deps.noteUsage({ source: "unreported" }, result);
-      } else {
-        const { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens } =
-          usage;
-        deps.noteUsage(
-          {
-            source,
-            inputTokens,
-            outputTokens,
-            cacheReadTokens,
-            cacheWriteTokens,
-          },
-          result,
-        );
-      }
-    } catch {
-      // Diagnostics must not affect inference.
-    }
+    } catch {}
   }
 
   return {
-    dispatch,
-    mark,
-    noteWait(wait: CallbackWait) {
-      // Grace and MCP extension can both wake for the same batch. Keep
-      // only the latest observation on their common clock, never their sum.
-      if (callbackWaits > 0 && callbackWaits <= 64)
-        callbackWaitMs[callbackWaits - 1] = wait.elapsedMs;
-      lastCallbackWait = wait;
-    },
-    firstText,
+    measured,
     trace,
-    recordUsage,
-    get tracing() {
-      return !!tracePhases && !traceClosed;
+    start(span: Span) {
+      if (span === "park") measured.parks++;
+      running[span] ??= performance.now();
+    },
+    stop(span: Span) {
+      const from = running[span];
+      if (from === undefined) return;
+      delete running[span];
+      if (span === "toolWait") measured.batches++;
+      measured[`${span}Ms`] =
+        (measured[`${span}Ms`] ?? 0) + (performance.now() - from);
+    },
+    dispatch(reused: boolean, measure: () => SendMetrics) {
+      if (!hooks.noteSend && !hooks.noteUsage && !hooks.noteTrace) return;
+      attempt = {
+        attemptId: randomUUID(),
+        ...(recovery && { recovery }),
+        ...(summary && { summary: true, summaryKind: summary }),
+        sendMode: reused ? "delta" : "full-replay",
+      };
+      if (hooks.noteSend) {
+        try {
+          const metrics = measure();
+          measured.promptBytes = metrics.promptBytes;
+          hooks.noteSend(metrics, attempt);
+        } catch {}
+      }
+      dispatchedAt = performance.now();
+      trace({ phase: "dispatch" });
+    },
+    noteWait(wait: CallbackWait) {
+      const { callbackWaits, callbackWaitMs } = measured;
+      if (callbackWaits <= 64)
+        callbackWaitMs[callbackWaits - 1] = wait.elapsedMs;
+      measured.lastCallbackWait = wait;
+    },
+    firstText() {
+      if (!attempt || firstTextMs !== null) return;
+      const now = performance.now();
+      firstTextMs = Math.round(now - dispatchedAt);
+      if (promptStartedAt !== undefined)
+        measured.promptToFirstTextMs = now - promptStartedAt;
+      trace({ phase: "first-text" });
+    },
+    recordUsage({
+      status,
+      source,
+      usage,
+      failure,
+      toolCalls,
+      modelCalls,
+    }: {
+      status: AttemptResultMetrics["status"];
+      source: Exclude<UsageMetrics["source"], "unreported">;
+      usage?: TokenUsage;
+      failure?: RecoveryDiagnostic;
+      toolCalls: number;
+      modelCalls: ReadonlyMap<string, Pick<TokenUsage, "inputTokens">>;
+    }) {
+      const outcome = { ...(failure && { failure: { ...failure } }), status };
+      trace({
+        phase: "terminal",
+        ...outcome,
+        usageSource: usage ? source : "unreported",
+        toolCalls,
+        modelCalls: modelCalls.size,
+      });
+      if (!attempt || !hooks.noteUsage) return;
+      const inputs = Array.from(modelCalls.values(), (m) => m.inputTokens);
+      let metrics: UsageMetrics = { source: "unreported" };
+      let cacheReadRatio: number | null = null;
+      if (usage) {
+        const { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens } =
+          usage;
+        metrics = {
+          source,
+          inputTokens,
+          outputTokens,
+          cacheReadTokens,
+          cacheWriteTokens,
+        };
+        if (source !== "estimate" && inputTokens > 0)
+          cacheReadRatio = cacheReadTokens / inputTokens;
+      }
+      const result = {
+        ...attempt,
+        ...outcome,
+        firstTextMs,
+        performance: {
+          ...measured,
+          totalMs:
+            promptStartedAt === undefined
+              ? null
+              : performance.now() - promptStartedAt,
+          promptMs,
+          toolCalls,
+          observedModelCalls: modelCalls.size,
+          modelCallInputs: inputs.slice(0, 64),
+          peakModelCallInput: inputs.length
+            ? inputs.reduce((a, b) => Math.max(a, b))
+            : null,
+          cacheReadRatio,
+        },
+      };
+      try {
+        hooks.noteUsage(metrics, result);
+      } catch {}
     },
   };
 }

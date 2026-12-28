@@ -4,7 +4,6 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { AgentOptions } from "@cursor/sdk";
 import type { BridgeAgent, BridgeRun } from "../../../src/run-contract.js";
 
-// Only fixed event names leave the mock. No SDK, credentials or real tools.
 const mark = (event: string) => appendFileSync("events", `${event}\n`);
 export class AuthenticationError extends Error {}
 export class NetworkError extends Error {}

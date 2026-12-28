@@ -1,10 +1,3 @@
-import { leadingCode, sdkFailure, resourceMessages } from "./sdk-failure.js";
-import { RateLimitError } from "@cursor/sdk";
-import {
-  isRetryableAssistantError,
-  type AssistantMessage,
-} from "@earendil-works/pi-ai";
-
 export const MAX_TIMEOUT_MS = 2_147_483_647;
 export const DEFAULT_COMPLETION_TIMEOUT_MS = 180_000;
 export const COMPLETION_TIMEOUT_ERROR = "Cursor completion timed out.";
@@ -65,167 +58,14 @@ export function untilAborted<T>(
   });
 }
 
-export function formatFailure(
-  value: unknown,
-  fallback = "Cursor request failed.",
-): string {
-  const { code, original, message: detail, issue } = sdkFailure(value);
-  let message = detail;
-  let label = original;
-  if (issue) {
-    label = code === "resource_exhausted" ? code : undefined;
-    // Preserve ordinary Pi throttling only for explicit retryable wording.
-    message =
-      issue === "quota" &&
-      /^(?:too many requests|rate limit)/i.test(message) &&
-      piAlreadyRetries(message)
-        ? "Too many requests"
-        : resourceMessages[issue];
-  } else if (!message || message.toLowerCase() === "error") message = fallback;
-  const prefix = label ? `[${label}] ` : "";
-  const text = message.startsWith(prefix) ? message : `${prefix}${message}`;
-  const details = rateLimitDetails(value);
-  if (!details || text.endsWith(details)) return text;
-  const detailed = `${text} ${details}`;
-  // Pi reads bare numbers such as 500 as HTTP statuses; never flip its decision.
-  return piAlreadyRetries(detailed) === piAlreadyRetries(text)
-    ? detailed
-    : text;
-}
-
-const count = (value: unknown): number | undefined =>
-  typeof value === "number" && Number.isSafeInteger(value) && value >= 0
-    ? value
-    : undefined;
-
-export function rateLimitDetails(value: unknown): string | undefined {
-  if (!(value instanceof RateLimitError)) return undefined;
-  const { retryAfterMs, rateLimit } = value;
-  const parts: string[] = [];
-  if (Number.isFinite(retryAfterMs) && retryAfterMs! >= 0)
-    parts.push(`retry after ${Math.ceil(retryAfterMs! / 1000)} s`);
-  const limit = count(rateLimit?.limit);
-  const remaining = count(rateLimit?.remaining);
-  const reset = count(rateLimit?.reset);
-  if (remaining !== undefined)
-    parts.push(
-      limit === undefined
-        ? `${remaining} requests left`
-        : `${remaining} of ${limit} requests left`,
-    );
-  else if (limit !== undefined) parts.push(`limit ${limit} requests`);
-  if (reset !== undefined && reset * 1000 <= 8.64e15)
-    parts.push(`window resets ${new Date(reset * 1000).toISOString()}`);
-  return parts.length ? `(${parts.join("; ")})` : undefined;
-}
-
-// Pi matches the literal "network error" to decide whether to retry.
-const RETRYABLE_TRANSPORT_NOTE = " (Cursor network error; retryable)";
-
-const TRANSPORT_SIGNATURES = [
-  "NGHTTP2",
-  "ECONNRESET",
-  "ECONNREFUSED",
-  "ETIMEDOUT",
-  "EPIPE",
-  "socket hang up",
-  "Premature close",
-  "UND_ERR_SOCKET",
-  "ERR_STREAM",
-  "protocol error",
-  "http/2 stream",
-  "ERR_HTTP2_SESSION_ERROR",
-  "Session closed with error code",
-  "connection aborted",
-  "PING timed out",
-  "HTTP/2 session not established",
-  "HTTP/2 peer not answering",
-] as const;
-
-const NETWORK_CODES = [
-  "ENOTFOUND",
-  "EAI_AGAIN",
-  "EAI_FAIL",
-  "ENODATA",
-  "ESERVFAIL",
-  "EHOSTUNREACH",
-  "ENETDOWN",
-  "ENETUNREACH",
-  "ECONNABORTED",
-] as const;
-
-const NETWORK_CODE_SET = new Set<string>(NETWORK_CODES);
-const NETWORK_CODE_PATTERN = new RegExp(`\\b(?:${NETWORK_CODES.join("|")})\\b`);
-
-const BLOCKED_CODES = new Set([
-  "resource_exhausted",
-  "unauthenticated",
-  "permission_denied",
-  "unauthorized",
-]);
-
-const BLOCKED_TEXT = [
-  "SDK cleanup failed",
-  "SDK cleanup timed out",
-  "not confirmed",
-  "Deadline values must be",
-  "Unsupported Cursor SDK request control",
-  "image input and image tool results are not supported",
-  "onPayload must return",
-] as const;
-
-function resolveFailureCode(
-  message: string,
-  code?: string,
-): string | undefined {
-  return leadingCode(message) ?? code;
-}
-
-function hasTransportSignature(text: string): boolean {
-  return (
-    TRANSPORT_SIGNATURES.some((signature) => text.includes(signature)) ||
-    NETWORK_CODE_PATTERN.test(text)
-  );
-}
-
-export function isTransientCursorTransportFailure(
-  message: string,
-  code?: string,
-): boolean {
-  const resolved = resolveFailureCode(message, code);
-  if (resolved === "connection_stalled") return true;
-  if (hasTransportSignature(message)) return true;
-  if (resolved === undefined) return false;
-  return (
-    NETWORK_CODE_SET.has(resolved) ||
-    TRANSPORT_SIGNATURES.some((signature) => resolved.includes(signature))
-  );
-}
-
-function mustNotMark(message: string, code: string | undefined): boolean {
-  if (code !== undefined && BLOCKED_CODES.has(code.toLowerCase())) return true;
-  if (BLOCKED_TEXT.some((text) => message.includes(text))) return true;
-  if (/rate limit|usage limit/i.test(message)) return true;
-  return /\bunauthori[sz]ed\b|\bunauthenticated\b|permission denied|not logged in|sign in required|\bauthentication\b|\bauth token\b|invalid api key|bad api key/i.test(
-    message,
-  );
-}
-
-function piAlreadyRetries(message: string): boolean {
-  return isRetryableAssistantError({
-    stopReason: "error",
-    errorMessage: message,
-  } as AssistantMessage);
-}
-
-export function markRetryableTransportFailure(
-  message: string,
-  code?: string,
-): string {
-  if (message.includes(RETRYABLE_TRANSPORT_NOTE)) return message;
-  const resolved = resolveFailureCode(message, code);
-  if (mustNotMark(message, resolved)) return message;
-  if (piAlreadyRetries(message)) return message;
-  if (!isTransientCursorTransportFailure(message, code)) return message;
-  return `${message}${RETRYABLE_TRANSPORT_NOTE}`;
+export async function bounded<T>(
+  operation: Promise<T>,
+  ms: number,
+): Promise<T> {
+  const deadline = abortAfter(ms, "SDK cleanup timed out.");
+  try {
+    return await untilAborted(operation, deadline.signal);
+  } finally {
+    deadline.clear();
+  }
 }

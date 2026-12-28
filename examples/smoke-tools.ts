@@ -1,4 +1,3 @@
-/** Manual, opt-in live validation only. Never loaded by the package or CI. */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 

@@ -1,321 +1,246 @@
-import type { AssistantMessage, Usage } from "@earendil-works/pi-ai";
-import type {
-  ExtensionAPI,
-  ExtensionContext,
-  MessageEndEvent,
-  MessageEndEventResult,
-} from "@earendil-works/pi-coding-agent";
 import type { TokenUsage } from "@cursor/sdk";
+import type { AssistantMessage } from "@earendil-works/pi-ai";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { expect, it, vi } from "vitest";
 import { registerContextUsage } from "../src/context-usage.js";
-import { emptyUsage, addUsage, type StageUsage } from "../src/usage.js";
-import { runCompletion, type CompletionDependencies } from "../src/bridge.js";
-import { withOfflinePiSession } from "./offline-session.js";
+import { addUsage, emptyUsage } from "../src/usage.js";
+import { observeWithPi, tokens, usageEntries } from "./kit.js";
 
-const earlier = {
-  inputTokens: 110000,
-  outputTokens: 3000,
-  cacheReadTokens: 82000,
-  cacheWriteTokens: 4000,
-  reasoningTokens: 1800,
-};
-const latest = {
-  inputTokens: 69000,
-  outputTokens: 123,
-  cacheReadTokens: 60000,
-  cacheWriteTokens: 400,
-  reasoningTokens: 45,
-};
-const combined: TokenUsage = {
-  inputTokens: 179000,
-  outputTokens: 3123,
-  cacheReadTokens: 142000,
-  cacheWriteTokens: 4400,
-  reasoningTokens: 1845,
-  totalTokens: 182123,
-};
+const contextWindow = 256000;
+const keepRecentTokens = 4000;
+const earlier = (input = 110000) => tokens(input, 3000, 82000, 4000, 1800);
+const latest = (input = 69000) => tokens(input, 123, 60000, 400, 45);
+const inPi = (usage: TokenUsage) => ({
+  input: usage.inputTokens - usage.cacheReadTokens - usage.cacheWriteTokens,
+  output: usage.outputTokens,
+  cacheRead: usage.cacheReadTokens,
+  cacheWrite: usage.cacheWriteTokens,
+  reasoning: usage.reasoningTokens,
+  totalTokens: usage.totalTokens,
+});
 
-it.each([
-  "threshold",
-  "overflow",
-  "at-limit",
-  "listener-error",
-  "real-threshold",
-  "real-overflow",
-  "off",
-  "no-report",
-  "partial",
-  "duplicate",
-  "different-cache",
-  "different-output",
-  "different-reasoning",
-] as const)("uses Pi native compaction and stats with %s", async (mode) => {
-  let stage: StageUsage | undefined;
-  const reasons: string[] = [];
-  const noteUsage = vi.fn();
-  // Same stale anchor as the 182123 + 10637 incident. Simulate the
-  // trailing history by adjusting the threshold, not the reported usage.
-  const extra =
-    mode === "real-overflow"
-      ? 200000
-      : mode === "real-threshold"
-        ? 130000
-        : mode === "overflow"
-          ? 90000
-          : 0;
-  const shiftEarlier = mode === "overflow" ? extra : 0;
-  const first = { ...earlier, inputTokens: earlier.inputTokens + shiftEarlier };
-  const last = {
-    ...latest,
-    inputTokens: latest.inputTokens + extra - shiftEarlier,
-  };
-  const usage = {
-    ...combined,
-    inputTokens: combined.inputTokens + extra,
-    totalTokens: combined.totalTokens + extra,
-  };
-  let sends = 0;
-  const createAgent: CompletionDependencies["createAgent"] = async () => ({
-    async [Symbol.asyncDispose]() {},
-    async send(_, opts) {
-      sends++;
-      return {
-        status: "finished",
-        usage: undefined,
-        async cancel() {},
-        async *stream() {},
-        async wait() {
-          const delta = (modelCallId: string, usage: typeof earlier) =>
-            opts?.onDelta?.({
-              update: { type: "model-call-completed", modelCallId, usage },
-            });
-          if (mode !== "partial") await delta("first", first);
-          if (mode === "duplicate") await delta("last", last);
-          await delta("last", {
-            ...last,
-            ...(mode === "different-cache"
-              ? { cacheReadTokens: last.cacheReadTokens - 1 }
-              : {}),
-            ...(mode === "different-output" ? { outputTokens: 122 } : {}),
-            ...(mode === "different-reasoning" ? { reasoningTokens: 44 } : {}),
-          });
-          return {
-            id: "r",
-            status: "finished",
-            // Supply enough text for a valid cut with 4000 retained tokens.
-            result: "ok".repeat(8200),
-            usage: mode === "no-report" ? undefined : usage,
-          };
-        },
-      };
-    },
-  });
-  await withOfflinePiSession(
-    "pi-split-",
+it.each<
+  [
+    label: string,
+    split: boolean,
+    reasons: string[],
+    options?: {
+      first?: TokenUsage;
+      last?: TokenUsage;
+      calls?: TokenUsage[];
+      reported?: false;
+      threshold?: number;
+    } & Parameters<typeof observeWithPi>[1],
+  ]
+>([
+  ["a Run over the threshold", true, []],
+  ["a Run over the window", true, [], { first: earlier(200000) }],
+  ["a last call at the threshold", true, [], { threshold: 69123 }],
+  [
+    "a last call over the threshold",
+    true,
+    ["threshold"],
+    { last: latest(199000) },
+  ],
+  ["a last call over the window", true, ["overflow"], { last: latest(269000) }],
+  [
+    "a listener that throws after another append",
+    true,
+    [],
     {
-      stageUsage: (...args) => stage?.(...args),
-      login: vi.fn(),
-      complete: (req) => runCompletion(req, { createAgent, noteUsage }),
-      listModels: async () => [
-        {
-          id: "grok-4.7",
-          displayName: "Synthetic Grok",
-          variants: [
-            {
-              displayName: "Default",
-              isDefault: true,
-              params: [{ id: "context", value: "256k" }],
-            },
-          ],
-        },
-      ],
-    },
-    async ({ runtime, start }) => {
-      await runtime.refresh({ providers: ["cursor-sdk"], allowNetwork: true });
-      const model = runtime.getModel("cursor-sdk", "grok-4.7-256k")!;
-      expect(model.contextWindow).toBe(256000);
-      const { session, manager } = await start({
-        model,
-        thinkingLevel: "off",
-        compaction: {
-          enabled: true,
-          reserveTokens:
-            mode === "at-limit"
-              ? 256000 - 69123
-              : mode.startsWith("real-")
-                ? 64644
-                : 64644 + 10637,
-          keepRecentTokens: 4000,
-        },
-        extension: (pi) => {
-          if (mode !== "off") stage = registerContextUsage(pi);
-          pi.on("session_before_compact", (event) => {
-            reasons.push(event.reason);
-            return { cancel: true };
-          });
-        },
-      });
-      if (mode === "listener-error")
+      prepare: (session) =>
         session.subscribe((event) => {
           if (event.type !== "entry_appended" || event.entry.type !== "usage")
             return;
-          manager.appendCustomEntry("listener", {});
-          throw Error("listener failed after another append");
-        });
-      await session.prompt("Check");
-      expect(sends).toBe(1);
-      const split = [
-        "threshold",
-        "overflow",
-        "at-limit",
-        "listener-error",
-        "real-threshold",
-        "real-overflow",
-      ].includes(mode);
-      const saved = manager.getEntries().filter((e) => e.type === "usage");
-      expect(saved).toHaveLength(split ? 1 : 0);
-      expect(reasons).toEqual(
-        mode === "real-overflow"
-          ? ["overflow"]
-          : mode === "real-threshold" || (!split && mode !== "no-report")
-            ? ["threshold"]
-            : [],
-      );
-      const context =
-        mode === "no-report"
-          ? 0
-          : split
-            ? last.inputTokens + 123
-            : usage.totalTokens;
-      expect(session.messages.at(-1)).toMatchObject({
-        role: "assistant",
-        stopReason: "stop",
-        usage: { totalTokens: context },
-      });
-      if (mode === "no-report") return;
-      expect(session.getContextUsage()?.tokens).toBe(context);
-      expect(session.getSessionStats().tokens).toEqual({
-        input: 32600 + extra,
-        output: 3123,
-        cacheRead: 142000,
-        cacheWrite: 4400,
-        total: usage.totalTokens,
-      });
-      expect(noteUsage.mock.calls[0]![0]).toMatchObject({
-        source: "sdk-run",
-        inputTokens: usage.inputTokens,
-        outputTokens: usage.outputTokens,
-      });
-      if (split) {
-        expect(saved[0]).toMatchObject({
-          kind: "cursor-sdk-prior",
-          model: model.id,
-          provider: model.provider,
-          usage: {
-            input: 24000 + shiftEarlier,
-            output: 3000,
-            cacheRead: 82000,
-            cacheWrite: 4000,
-            reasoning: 1800,
-            totalTokens: 113000 + shiftEarlier,
-          },
-        });
-        expect(manager.buildSessionProjection().messages.at(-1)).toMatchObject({
-          role: "assistant",
-          usage: {
-            input: last.inputTokens - 60400,
-            output: 123,
-            cacheRead: 60000,
-            cacheWrite: 400,
-            reasoning: 45,
-            totalTokens: context,
-          },
-        });
-      }
+          session.sessionManager.appendCustomEntry("listener", {});
+          throw Error("listener failed");
+        }),
     },
-    "extension",
-  );
-});
+  ],
+  ["splitting off", false, ["threshold"], { splitUsage: false }],
+  ["no Run usage", false, [], { reported: false }],
+  ["an unreported call", false, ["threshold"], { calls: [latest()] }],
+  [
+    "a call reported twice",
+    false,
+    ["threshold"],
+    { calls: [earlier(), latest(), latest()] },
+  ],
+  ...(["cacheReadTokens", "outputTokens", "reasoningTokens"] as const).map(
+    (bucket) =>
+      [
+        `other ${bucket} than the Run`,
+        false,
+        ["threshold"],
+        {
+          calls: [earlier(), { ...latest(), [bucket]: latest()[bucket]! - 1 }],
+        },
+      ] as [string, boolean, string[], object],
+  ),
+])(
+  "reports usage to Pi with %s",
+  async (
+    _,
+    split,
+    reasons,
+    {
+      first = earlier(),
+      last = latest(),
+      calls = [first, last],
+      reported = true,
+      threshold = 180719,
+      ...options
+    } = {},
+  ) => {
+    const run = tokens(
+      first.inputTokens + last.inputTokens,
+      3123,
+      142000,
+      4400,
+      1845,
+    );
+    const current = split ? last : run;
+    const compactions: string[] = [];
+    await observeWithPi(
+      {
+        async wait(turn) {
+          for (const [i, call] of calls.entries())
+            await turn.usage(i ? "last" : "first", call);
+          return {
+            result: "x".repeat(4 * (keepRecentTokens + 100)),
+            usage: reported ? run : undefined,
+          };
+        },
+      },
+      {
+        grok: true,
+        splitUsage: true,
+        session: {
+          customTools: undefined,
+          compaction: {
+            enabled: true,
+            reserveTokens: contextWindow - threshold,
+            keepRecentTokens,
+          },
+        },
+        extend: (pi) =>
+          pi.on("session_before_compact", ({ reason }) => {
+            compactions.push(reason);
+            return { cancel: true };
+          }),
+        ...options,
+      },
+      ({ session, manager, sdk, usages }) => {
+        const { model } = session;
+        expect(model!.contextWindow).toBe(contextWindow);
+        expect(sdk.count("send")).toBe(1);
+        expect(compactions).toEqual(reasons);
+        expect(usageEntries(manager)).toMatchObject(
+          split
+            ? [
+                {
+                  kind: "cursor-sdk-prior",
+                  model: model!.id,
+                  provider: model!.provider,
+                  usage: inPi(first),
+                },
+              ]
+            : [],
+        );
+        const { messages } = manager.buildSessionProjection();
+        expect(messages.at(-1)).toMatchObject({
+          role: "assistant",
+          stopReason: "stop",
+          usage: reported ? inPi(current) : { totalTokens: 0 },
+        });
+        if (!reported) return;
+        expect(session.getContextUsage()!.tokens).toBe(current.totalTokens);
+        const { reasoning, totalTokens: total, ...buckets } = inPi(run);
+        expect(session.getSessionStats().tokens).toEqual({ ...buckets, total });
+        const { inputTokens, outputTokens } = run;
+        expect(usages[0]![0]).toMatchObject({
+          source: "sdk-run",
+          inputTokens,
+          outputTokens,
+        });
+      },
+    );
+  },
+);
 
-it.each([
-  "normal",
-  "no-api",
-  "no-session",
-  "foreign",
-  "cloned",
-  "changed",
-  "cost",
-  "length",
-  "aborted",
-  "error",
-  "throw-before",
-  "throw-after",
-  "append-then-throw",
-] as const)("requires a single matching Pi receipt: %s", (mode) => {
+type Receipt = { message: AssistantMessage; session?: string };
+it.each<
+  [
+    label: string,
+    appends: number,
+    staged?: (receipt: Receipt) => void,
+    ended?: (receipt: Receipt) => void,
+  ]
+>([
+  ["a match", 1],
+  ["a failed append", 1],
+  ["no session", 0, (receipt) => delete receipt.session],
+  ["a cost", 0, ({ message }) => (message.usage.cost.total = 1)],
+  ...(["length", "aborted", "error"] as const).map(
+    (reason): [string, number, (receipt: Receipt) => void] => [
+      reason,
+      0,
+      ({ message }) => (message.stopReason = reason),
+    ],
+  ),
+  ["another session", 0, , (receipt) => (receipt.session = "other")],
+  [
+    "a cloned message",
+    0,
+    ,
+    (receipt) => (receipt.message = structuredClone(receipt.message)),
+  ],
+  ["changed usage", 0, , ({ message }) => message.usage.output++],
+])("requires one matching Pi receipt: %s", (label, appends, staged, ended) => {
   const usage = emptyUsage();
-  addUsage(usage, combined);
-  const message: AssistantMessage = {
-    role: "assistant",
-    api: "cursor-sdk-api",
-    provider: "cursor-sdk",
-    model: "auto",
-    timestamp: 1,
-    stopReason:
-      mode === "length" || mode === "aborted" || mode === "error"
-        ? mode
-        : "stop",
-    usage,
-    content: [],
+  addUsage(usage, tokens(179000, 3123, 142000, 4400, 1845));
+  const receipt: Receipt = {
+    message: {
+      role: "assistant",
+      api: "cursor-sdk-api",
+      provider: "cursor-sdk",
+      model: "auto",
+      timestamp: 1,
+      stopReason: "stop",
+      usage,
+      content: [],
+    },
+    session: "owner",
   };
-  let end!: (
-    event: MessageEndEvent,
-    ctx: ExtensionContext,
-  ) => MessageEndEventResult | undefined;
-  const entries: unknown[] = [];
-  const appendUsage = vi.fn((e: { usage: Usage }) => {
-    if (mode === "throw-before") throw Error("not written");
-    entries.push({ type: "usage", usage: e.usage });
-    if (mode === "append-then-throw") {
-      entries.push({ type: "custom" });
-      throw Error("listener failed after append");
-    }
-    if (mode === "throw-after") throw Error("listener failed");
+  const on = vi.fn();
+  const failed = label === "a failed append";
+  const appendUsage = vi.fn(() => {
+    if (failed) throw Error("not written");
   });
   const stage = registerContextUsage({
-    appendUsage: mode === "no-api" ? undefined : appendUsage,
-    on: (name: string, fn: typeof end) => {
-      expect(name).toBe("message_end");
-      end = fn;
-    },
-  } as unknown as ExtensionAPI);
-  if (mode === "no-api") {
-    expect(stage).toBeUndefined();
-    return;
-  }
-  if (mode === "cost") usage.cost.total = 1;
-  stage!(message, mode === "no-session" ? undefined : "owner", latest);
+    on,
+    appendUsage,
+  } as unknown as ExtensionAPI)!;
+  staged?.(receipt);
+  stage(receipt.message, receipt.session, latest());
   expect(appendUsage).not.toHaveBeenCalled();
-  expect(message.usage.totalTokens).toBe(182123);
-  if (mode === "changed") usage.output++;
-  const ctx = {
-    sessionManager: {
-      getSessionId: () => (mode === "foreign" ? "other" : "owner"),
-      getLeafEntry: () => entries.at(-1),
-      getEntries: () => entries,
-    },
-  } as unknown as ExtensionContext;
-  const event: MessageEndEvent = {
-    type: "message_end",
-    message: mode === "cloned" ? structuredClone(message) : message,
-  };
-  const result = end(event, ctx);
-  const written =
-    mode === "normal" || mode === "throw-after" || mode === "append-then-throw";
-  if (written)
-    expect(result?.message).toMatchObject({ usage: { totalTokens: 69123 } });
-  else expect(result).toBeUndefined();
-  expect(end(event, ctx)).toBeUndefined();
-  expect(appendUsage).toHaveBeenCalledTimes(
-    written || mode === "throw-before" ? 1 : 0,
-  );
+  expect(receipt.message.usage.totalTokens).toBe(182123);
+  ended?.(receipt);
+  const end = () =>
+    on.mock.calls[0]![1](receipt, {
+      sessionManager: {
+        getSessionId: () => receipt.session,
+        getEntries: () => [],
+      },
+    });
+  const replaced = end();
+  if (appends && !failed)
+    expect(replaced.message.usage.totalTokens).toBe(69123);
+  else expect(replaced).toBeUndefined();
+  expect(end()).toBeUndefined();
+  expect(appendUsage).toHaveBeenCalledTimes(appends);
+});
+
+it("does not split without Pi's usage API", () => {
+  expect(registerContextUsage({} as ExtensionAPI)).toBeUndefined();
 });

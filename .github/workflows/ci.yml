@@ -27,7 +27,6 @@ jobs:
           check-latest: true
           cache: npm
       - run: npm ci --ignore-scripts
-      # Same checks as `npm run check`, retaining the verified archive for installation.
       - id: pack
         run: npm run pack:check
       - name: Offline SDK round trips and stress

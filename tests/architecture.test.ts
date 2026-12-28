@@ -19,9 +19,6 @@ if (!config || config.errors.length)
 
 const options = { ...config.options, types: [], noLib: true };
 
-// Observe TypeScript's import requests, including type-only edges. Let NodeNext
-// select the target for each use (.mjs -> .mts, .cjs -> .cts, aliases, etc.).
-// This graph-only program stops at package boundaries; tsc checks their types.
 function sourceGraph(directory: string, rootNames: string[]) {
   const host = ts.createCompilerHost(options);
   const graph = new Map<string, string[]>();

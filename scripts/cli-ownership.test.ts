@@ -2,9 +2,11 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import {
   copyFileSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -13,7 +15,6 @@ import { createInterface } from "node:readline";
 import type { RpcCommand } from "@earendil-works/pi-coding-agent";
 import { it, expect } from "vitest";
 
-// Classify selected startup failures without echoing stderr, paths or RPC payloads.
 function diagnostic(text: string) {
   const hints = [];
   if (/extension.*(?:error|fail)|fail.*extension/i.test(text))
@@ -44,7 +45,6 @@ it("reports CLI startup categories without reflecting arbitrary output", () => {
 it("owns parked tools across CLI RPC denial, fork and session switch", async ({
   onTestFinished,
 }) => {
-  // Fail before starting Pi if any SDK import survives in the temporary bundle.
   const build = readFileSync("dist/cursor-sdk-bridge/index.js", "utf8");
   const fixture = build.replaceAll('"@cursor/sdk"', '"./fake.ts"');
   expect(fixture !== build && !fixture.includes("@cursor/sdk")).toBe(true);
@@ -54,6 +54,12 @@ it("owns parked tools across CLI RPC denial, fork and session switch", async ({
     bridge = join(cwd, "bridge.js");
   copyFileSync("tests/fixtures/cli/fake.ts", fake);
   writeFileSync(bridge, fixture);
+  mkdirSync(join(cwd, "node_modules"));
+  symlinkSync(
+    resolve("node_modules/zod"),
+    join(cwd, "node_modules/zod"),
+    "junction",
+  );
   const cli = resolve(
     "node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js",
   );
@@ -102,7 +108,6 @@ it("owns parked tools across CLI RPC denial, fork and session switch", async ({
   const closed = once(child, "close");
   let stderr = "";
   child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
-    // Keep both the initial error and the code following a long minified line.
     stderr += chunk;
     if (stderr.length > 8192)
       stderr = stderr.slice(0, 4096) + stderr.slice(-4096);
@@ -114,7 +119,6 @@ it("owns parked tools across CLI RPC denial, fork and session switch", async ({
       `Pi CLI ${phase}: ${reason} (exit=${exit}; ${diagnostic(stderr + "\n" + detail.slice(0, 4096))})`,
     );
   }
-  // One RPC at a time. Wait on real lifecycle events, not sleeps or model text.
   const lines = createInterface({ input: child.stdout })[
     Symbol.asyncIterator
   ]();

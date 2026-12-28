@@ -8,8 +8,6 @@ import { isDeepStrictEqual } from "node:util";
 import { CURSOR_SDK_API, CURSOR_SDK_PROVIDER } from "./catalog.js";
 import { splitUsage, type StageUsage } from "./usage.js";
 
-// Display only. After compaction the native percentage is unknown, and a
-// cumulative SDK total can still push it over 100% if a split was unavailable.
 function contextLabel(ctx: ExtensionContext) {
   if (ctx.model?.provider !== CURSOR_SDK_PROVIDER) return;
   const usage = ctx.getContextUsage();
@@ -33,8 +31,6 @@ export function registerContextEstimate(pi: ExtensionAPI): void {
   pi.on("agent_end", update);
 }
 
-// Only the host's matching message_end can commit a split. Provider-only
-// requests, summaries and discarded streams keep their original totals.
 export function registerContextUsage(pi: ExtensionAPI): StageUsage | undefined {
   if (typeof pi.appendUsage !== "function") return;
   const pending = new WeakMap<
@@ -71,11 +67,8 @@ export function registerContextUsage(pi: ExtensionAPI): StageUsage | undefined {
         usage: split.earlier,
       });
     } catch {
-      // A synchronous listener can throw *after* Pi appended the entry.
-      // Never retry. Only subtract a known committed record in that case.
-      // A listener may also append another entry before throwing. The
-      // current leaf is not a receipt. This usage object is unique to this
-      // attempt and Pi stores it by reference; only scan on the error path.
+      // A synchronous listener can throw after Pi appended the entry, and can
+      // append another entry first. Pi stores this usage object by reference.
       if (
         !ctx.sessionManager
           .getEntries()

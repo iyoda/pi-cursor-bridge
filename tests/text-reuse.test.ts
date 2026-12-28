@@ -1,544 +1,299 @@
-import { access } from "node:fs/promises";
-import {
-  normalizeContext,
-  type Model,
-  type TranscriptContext,
-} from "@earendil-works/pi-ai";
-import { expect, it, vi } from "vitest";
-import { isRetryableAssistantError } from "@earendil-works/pi-ai";
-import { runCompletion, type CompletionDependencies } from "../src/bridge.js";
-import { createCursorSdkProvider } from "../src/provider.js";
+import { existsSync } from "node:fs";
+import { setImmediate as nextTurn } from "node:timers/promises";
+import type { SimpleStreamOptions } from "@earendil-works/pi-ai";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createTextReuse } from "../src/text-reuse.js";
-import { withOfflinePiSession } from "./offline-session.js";
+import {
+  fakeSdk,
+  gate,
+  observeWithPi,
+  openChat,
+  piRetries,
+  tool,
+  user,
+  type Script,
+} from "./kit.js";
 
-function fixture(idleMs?: number) {
-  const cache = createTextReuse(idleMs);
-  const sent: { id: number; prompt: string }[] = [];
-  const disposed: number[] = [];
-  const workspaces: string[] = [];
-  const fail = vi.fn<(count: number) => void>();
-  const summarize = vi.fn<(count: number) => boolean>();
-  const createAgent: CompletionDependencies["createAgent"] = async (
-    options,
-  ) => {
-    const id = workspaces.push(options.local!.cwd!);
-    return {
-      async send(prompt) {
-        sent.push({ id, prompt });
-        fail(sent.length);
-        const turn = sent.length;
-        return {
-          status: "finished",
-          usage: undefined,
-          wait: async () => ({
-            id: String(turn),
-            status: "finished",
-            result: `answer-${turn}`,
-          }),
-          cancel: async () => {},
-          stream: async function* () {
-            if (summarize(turn)) {
-              await new Promise<void>((resolve) => setImmediate(resolve));
-              yield {
-                type: "summary" as const,
-                agent_id: String(id),
-                run_id: String(turn),
-                status: "completed" as const,
-              };
-            }
-          },
-        };
-      },
-      async [Symbol.asyncDispose]() {
-        disposed.push(id);
-      },
-    };
-  };
-  const deps = {
-    textReuse: cache,
-    listModels: vi.fn(async () => []),
-    login: vi.fn(),
-    complete: (request: Parameters<typeof runCompletion>[0]) =>
-      runCompletion(request, { createAgent }),
-  };
-  return {
-    cache,
-    sent,
-    disposed,
-    fail,
-    workspaces,
-    summarize,
-    deps,
-    provider: createCursorSdkProvider(deps),
-  };
+type Sdk = ReturnType<typeof fakeSdk>;
+type Chat = ReturnType<typeof open>;
+
+const answers: Script = {
+  wait: async ({ n }) => ({ result: `answer-${n}` }),
+};
+const owners = ({ turns, agents }: Sdk) =>
+  turns.map(({ options }) => agents.indexOf(options));
+const kept = ({ agents }: Sdk) =>
+  agents.map(({ local }) => existsSync(local!.cwd!));
+
+function open(script?: Script) {
+  const textReuse = createTextReuse();
+  onTestFinished(textReuse.clear);
+  const sdk = fakeSdk({ ...answers, ...script });
+  return { ...openChat(sdk, {}, { textReuse }), textReuse, sdk };
 }
 
-it("retains a clean Agent in a real offline Pi session and drops abandoned history", async () => {
-  const h = fixture();
-  try {
-    await withOfflinePiSession(
-      "pi-cursor-reuse-",
-      h.deps,
-      async ({ runtime, start }) => {
-        const { session, manager } = await start({
-          model: runtime.getModel("cursor-sdk", "auto")!,
-          thinkingLevel: "off",
-        });
-        await session.prompt("first");
+describe("in a real Pi session", () => {
+  const using = (textReuse: ReturnType<typeof createTextReuse>) => ({
+    deps: { textReuse },
+    session: { customTools: undefined },
+  });
+
+  it("retains a clean Agent and drops abandoned history", async () => {
+    const textReuse = createTextReuse();
+    await observeWithPi(
+      answers,
+      using(textReuse),
+      async ({ session, manager, sdk }) => {
         const first = manager.getLeafId()!;
         await session.prompt("abandoned branch");
-        expect(h.sent[1]).toEqual({ id: 1, prompt: "abandoned branch" });
+        expect(sdk.turns[1]!.prompt).toBe("abandoned branch");
         await session.navigateTree(first);
         await session.prompt("new branch");
-        expect(h.sent.map(({ id }) => id)).toEqual([1, 1, 2]);
-        expect(h.sent[2]!.prompt).toContain("first");
-        expect(h.sent[2]!.prompt).not.toContain("abandoned branch");
-        expect(h.disposed).toEqual([1]);
+        expect(owners(sdk)).toEqual([0, 0, 1]);
+        expect(sdk.turns[2]!.prompt).toContain('"Observe"');
+        expect(sdk.turns[2]!.prompt).not.toContain("abandoned branch");
+        expect(kept(sdk)).toEqual([false, true]);
+        await textReuse.clear();
+        expect(kept(sdk)).toEqual([false, false]);
+        expect(sdk.count("dispose")).toBe(2);
       },
     );
-  } finally {
-    await h.cache.clear();
-  }
-  expect(h.disposed).toEqual([1, 2]);
-  for (const path of h.workspaces)
-    await expect(access(path)).rejects.toMatchObject({ code: "ENOENT" });
-});
-
-it("does not retain an Agent after the SDK reports a summary late", async () => {
-  const h = fixture();
-  h.summarize.mockImplementation((turn) => turn === 1);
-  try {
-    const first = user("seed");
-    const answer = await h.provider
-      .streamSimple(model, normalizeContext({ messages: [first] }), options)
-      .result();
-    expect(answer.stopReason).toBe("stop");
-    expect(h.disposed).toEqual([1]);
-    await h.provider
-      .streamSimple(
-        model,
-        normalizeContext({
-          messages: [first, answer, user("after SDK summary")],
-        }),
-        options,
-      )
-      .result();
-    expect(h.sent.map((x) => x.id)).toEqual([1, 2]);
-    expect(h.sent[1]!.prompt).toContain("seed");
-  } finally {
-    await h.cache.clear();
-  }
-});
-
-it("does not let real Pi automatic retry replay an ambiguous reused send", async () => {
-  const h = fixture();
-  h.fail.mockImplementation((turn) => {
-    if (turn === 2) throw new Error("503 Service Unavailable");
   });
-  try {
-    await withOfflinePiSession(
-      "pi-cursor-reuse-retry-",
-      h.deps,
-      async ({ runtime, start }) => {
-        const { session } = await start({
-          model: runtime.getModel("cursor-sdk", "auto")!,
-          retry: { enabled: true, maxRetries: 1, baseDelayMs: 1 },
-        });
-        await session.prompt("first");
+
+  it("does not let automatic retry replay an ambiguous reused send", async () => {
+    await observeWithPi(
+      {
+        ...answers,
+        send({ n }) {
+          if (n) throw Error("503 Service Unavailable");
+        },
+      },
+      using(createTextReuse()),
+      async ({ session, sdk }) => {
         await session.prompt("might already be accepted");
         await session.waitForIdle();
-        expect(h.sent.map((x) => x.id)).toEqual([1, 1]);
-        expect(h.disposed).toEqual([1]);
+        expect(owners(sdk)).toEqual([0, 0]);
+        expect(sdk.log).toEqual(["send", "send", "dispose"]);
         expect(session.messages.at(-1)).toMatchObject({ stopReason: "error" });
       },
     );
-  } finally {
-    await h.cache.clear();
-  }
-});
-
-function user(content: string) {
-  return { role: "user" as const, content, timestamp: 1 };
-}
-const model: Model<"cursor-sdk-api"> = {
-  type: "chat",
-  id: "auto",
-  name: "Auto",
-  reasoning: false,
-  api: "cursor-sdk-api",
-  provider: "cursor-sdk",
-  baseUrl: "https://example.invalid",
-  input: ["text"],
-  contextWindow: 64000,
-  maxTokens: 8192,
-  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-};
-const options = { apiKey: "fixture-key", sessionId: "fixture-session" };
-
-it("does not let an overlapping request publish or borrow a stale continuation", async () => {
-  const h = fixture();
-  const initial = user("seed");
-  const run = (
-    context: TranscriptContext,
-    extra: Parameters<typeof h.provider.streamSimple>[2] = {},
-  ) =>
-    h.provider.streamSimple(model, context, { ...options, ...extra }).result();
-  let entered!: () => void;
-  const atHook = new Promise<void>((resolve) => {
-    entered = resolve;
   });
-  let unblock!: () => void;
-  const blocked = new Promise<void>((resolve) => {
-    unblock = resolve;
-  });
-  try {
-    const answer = await run(normalizeContext({ messages: [initial] }));
-    const first = run(
-      normalizeContext({ messages: [initial, answer, user("held")] }),
-      {
-        onPayload: async () => {
-          entered();
-          await blocked;
-        },
-      },
-    );
-    await atHook;
-    const next = user("overlap");
-    const overlap = await run(
-      normalizeContext({ messages: [initial, answer, next] }),
-    );
-    unblock();
-    expect((await first).stopReason).toBe("error");
-    expect(h.sent.map((x) => x.id)).toEqual([1, 2]);
-    expect(h.sent[1]!.prompt).toContain("seed");
-    await run(
-      normalizeContext({
-        messages: [initial, answer, next, overlap, user("after overlap")],
-      }),
-    );
-    expect(h.sent.map((x) => x.id)).toEqual([1, 2, 3]);
-  } finally {
-    unblock();
-    await h.cache.clear();
-  }
-});
 
-it("replays a same-session regenerated assistant answer instead of resuming the old answer", async () => {
-  const h = fixture();
-  const seed = user("unchanged user turn");
-  try {
-    const first = await h.provider
-      .streamSimple(model, normalizeContext({ messages: [seed] }), options)
-      .result();
-    const regenerated = {
-      ...first,
-      content: [{ type: "text" as const, text: "replacement answer" }],
-    };
-    const next = await h.provider
-      .streamSimple(
-        model,
-        normalizeContext({ messages: [seed, regenerated, user("follow-up")] }),
-        options,
-      )
-      .result();
-    expect(next.stopReason).toBe("stop");
-    expect(h.sent.map(({ id }) => id)).toEqual([1, 2]);
-    expect(h.sent[1]!.prompt).toContain("replacement answer");
-    expect(h.sent[1]!.prompt).not.toContain("answer-1");
-  } finally {
-    await h.cache.clear();
-  }
-});
-
-it.each([false, true])(
-  "matches the sent transcript when a payload hook mutates Pi history (delta: %s)",
-  async (delta) => {
-    const h = fixture();
-    const content = [{ type: "text" as const, text: "sent text" }];
-    const editable = { ...user(""), content };
-    const run = (
-      messages: Parameters<typeof normalizeContext>[0]["messages"],
-      onPayload?: () => void,
-    ) =>
-      h.provider
-        .streamSimple(model, normalizeContext({ messages }), {
-          ...options,
-          onPayload,
-        })
-        .result();
-    try {
-      const seed = user("seed turn");
-      const prefix = delta ? [seed, await run([seed])] : [];
-      const answer = await run([...prefix, editable], () => {
-        content[0]!.text = "unsent edit";
-      });
-      expect(answer.stopReason).toBe("stop");
-      expect(h.sent.at(-1)!.prompt).toContain("sent text");
-      expect(h.sent.at(-1)!.prompt).not.toContain("unsent edit");
-      const next = await run([...prefix, editable, answer, user("follow-up")]);
-      expect(next.stopReason).toBe("stop");
-      expect(h.sent.at(-1)).toMatchObject({ id: 2 });
-      expect(h.sent.at(-1)!.prompt).toContain("unsent edit");
-    } finally {
-      await h.cache.clear();
-    }
-  },
-);
-
-it.each([false, true])(
-  "disposes the Agent if Pi aborts before publishing the completed turn (delta: %s)",
-  async (delta) => {
-    const h = fixture();
-    const controller = new AbortController();
-    const run = (
-      messages: Parameters<typeof normalizeContext>[0]["messages"],
-      signal?: AbortSignal,
-    ) =>
-      h.provider
-        .streamSimple(model, normalizeContext({ messages }), {
-          ...options,
-          signal,
-        })
-        .result();
-    try {
-      const seed = user("prior request");
-      const prefix = delta ? [seed, await run([seed])] : [];
-      const begin = h.cache.begin.bind(h.cache);
-      vi.spyOn(h.cache, "begin").mockImplementationOnce((input) => {
-        const lease = begin(input);
-        if (!lease.transport) return lease;
-        const finish = lease.finish.bind(lease);
-        vi.spyOn(lease, "finish").mockImplementation(async (...args) => {
-          const result = await finish(...args);
-          controller.abort();
-          return result;
-        });
-        return lease;
-      });
-      const request = user("request aborted at completion");
-      const result = await run([...prefix, request], controller.signal);
-      expect(result.stopReason).toBe("aborted");
-      expect(h.disposed).toEqual([1]);
-      await expect(access(h.workspaces[0]!)).rejects.toMatchObject({
-        code: "ENOENT",
-      });
-      const retry = await run([
-        ...prefix,
-        request,
-        { ...result, stopReason: "stop" },
-        user("new request"),
-      ]);
-      expect(retry.stopReason).toBe("stop");
-      expect(h.sent.at(-1)).toMatchObject({ id: 2 });
-    } finally {
-      await h.cache.clear();
-    }
-  },
-);
-
-it("releases an undispatched Agent during session invalidation", async () => {
-  const h = fixture();
-  const seed = user("seed");
-  const run = (
-    messages: Parameters<typeof normalizeContext>[0]["messages"],
-    onPayload?: () => Promise<void>,
-  ) =>
-    h.provider
-      .streamSimple(model, normalizeContext({ messages }), {
-        ...options,
-        onPayload,
-      })
-      .result();
-  const answer = await run([seed]);
-  let disposedAtInvalidation: number[] = [];
-  try {
-    const result = await run([seed, answer, user("second")], async () => {
-      await h.cache.clear();
-      disposedAtInvalidation = [...h.disposed];
-    });
-    expect(disposedAtInvalidation).toEqual([1]);
-    expect(result.stopReason).toBe("error");
-    expect(h.sent).toHaveLength(1);
-    expect(h.disposed).toEqual([1]);
-    await expect(access(h.workspaces[0]!)).rejects.toMatchObject({
-      code: "ENOENT",
-    });
-  } finally {
-    await h.cache.clear();
-  }
-});
-
-it("does not retain a text continuation while an ineligible side request is pending", async () => {
-  const h = fixture();
-  let entered!: () => void;
-  const atHook = new Promise<void>((resolve) => {
-    entered = resolve;
-  });
-  let unblock!: () => void;
-  const blocked = new Promise<void>((resolve) => {
-    unblock = resolve;
-  });
-  const side = h.provider
-    .streamSimple(
-      model,
-      normalizeContext({ messages: [user("auxiliary request")] }),
-      {
-        apiKey: options.apiKey,
-        onPayload: async () => {
-          entered();
-          await blocked;
-        },
-      },
-    )
-    .result();
-  try {
-    await atHook;
-    const seed = user("seed");
-    const answer = await h.provider
-      .streamSimple(model, normalizeContext({ messages: [seed] }), options)
-      .result();
-    await h.provider
-      .streamSimple(
-        model,
-        normalizeContext({ messages: [seed, answer, user("next")] }),
-        options,
-      )
-      .result();
-    expect(h.sent.map(({ id }) => id)).toEqual([1, 2]);
-    expect(h.sent[1]!.prompt).toContain("seed");
-  } finally {
-    unblock();
-    await side;
-    await h.cache.clear();
-  }
-});
-
-it.each([
-  "tools",
-  "session",
-  "instructions",
-  "abort",
-  "replace",
-  "invalidate",
-  "503",
-] as const)(
-  "does not dispatch a delta into the wrong history or repeat an uncertain send: %s",
-  async (scenario) => {
-    const h = fixture();
-    const first = user("seed context");
-    const next = user("new request");
-    const run = (
-      context: TranscriptContext,
-      extra: Parameters<typeof h.provider.streamSimple>[2] = {},
-    ) =>
-      h.provider
-        .streamSimple(model, context, { ...options, ...extra })
-        .result();
-    try {
-      const answer = await run(normalizeContext({ messages: [first] }));
-      const abort = new AbortController();
-      if (scenario === "503")
-        h.fail.mockImplementation((count) => {
-          if (count === 2) throw new Error("503 Service Unavailable");
-        });
-      const result = await run(
-        normalizeContext({
-          messages: [first, answer, next],
-          ...(scenario === "tools"
-            ? {
-                tools: [
-                  {
-                    name: "synthetic",
-                    description: "fixture",
-                    parameters: { type: "object" },
-                  },
-                ],
-              }
-            : {}),
-          ...(scenario === "instructions"
-            ? { systemPrompt: "changed instructions" }
-            : {}),
-        }),
-        {
-          ...(scenario === "session" ? { sessionId: "another-session" } : {}),
-          ...(scenario === "replace"
-            ? { onPayload: () => ({ prompt: "replacement" }) }
-            : {}),
-          ...(scenario === "invalidate"
-            ? {
-                onPayload: async () => {
-                  await h.cache.clear();
-                },
-              }
-            : {}),
-          ...(scenario === "abort"
-            ? {
-                signal: abort.signal,
-                onPayload: () => {
-                  abort.abort();
-                },
-              }
-            : {}),
-        },
-      );
-      if (["tools", "session", "instructions"].includes(scenario)) {
-        expect(result.stopReason).toBe("stop");
-        expect(h.sent.map((x) => x.id)).toEqual([1, 2]);
-        expect(h.sent[1]!.prompt).toContain("seed context");
-      } else {
-        expect(result.stopReason).toBe(
-          scenario === "abort" ? "aborted" : "error",
-        );
-        expect(h.sent.map((x) => x.id)).toEqual(
-          scenario === "503" ? [1, 1] : [1],
-        );
-        expect(h.disposed).toContain(1);
-        if (scenario === "503")
-          expect(isRetryableAssistantError(result)).toBe(false);
-        await run(
-          normalizeContext({
-            messages: [first, answer, user("after refusal")],
-          }),
-        );
-        expect(h.sent.at(-1)).toMatchObject({ id: 2 });
-        expect(h.sent.at(-1)!.prompt).toContain("seed context");
-      }
-    } finally {
-      await h.cache.clear();
-    }
-  },
-);
-
-it("expires the idle owner after raw Pi disposal without a shutdown event", async () => {
-  const h = fixture(1000);
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  try {
-    await withOfflinePiSession(
-      "pi-idle-expire-",
-      h.deps,
-      async ({ runtime, start }) => {
-        const { session } = await start({
-          model: runtime.getModel("cursor-sdk", "auto")!,
-          thinkingLevel: "off",
-        });
-        await session.prompt("first");
+  it("expires the idle owner after disposal without a shutdown event", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => void vi.useRealTimers());
+    let idle!: Sdk;
+    await observeWithPi(
+      answers,
+      using(createTextReuse(1000)),
+      async ({ session, sdk }) => {
+        idle = sdk;
         await vi.advanceTimersByTimeAsync(900);
         await session.prompt("second");
-        expect(h.sent.map((s) => s.id)).toEqual([1, 1]);
+        expect(owners(sdk)).toEqual([0, 0]);
       },
     );
     await vi.advanceTimersByTimeAsync(999);
-    expect(h.disposed).toEqual([]);
+    expect(idle.count("dispose")).toBe(0);
     await vi.advanceTimersByTimeAsync(1);
-    expect(h.disposed).toEqual([1]);
-  } finally {
+    expect(idle.count("dispose")).toBe(1);
     vi.useRealTimers();
-    await h.cache.clear();
-  }
-  expect(h.disposed).toEqual([1]);
-  await vi.waitFor(async () => {
-    await expect(access(h.workspaces[0]!)).rejects.toMatchObject({
-      code: "ENOENT",
-    });
+    await vi.waitFor(() => expect(kept(idle)).toEqual([false]));
   });
+});
+
+describe("a changed second request", () => {
+  type Request = Chat & {
+    options: SimpleStreamOptions;
+    context: NonNullable<Parameters<Chat["ask"]>[2]>;
+  };
+  type Change = (request: Request) => unknown;
+  async function second(chat: Chat, change: Change) {
+    await chat.step();
+    const request: Request = { ...chat, options: {}, context: {} };
+    change(request);
+    return chat.ask(
+      [...chat.messages, user("new request")],
+      request.options,
+      request.context,
+    );
+  }
+
+  it.each<[string, Change]>([
+    ["tools", ({ context }) => (context.tools = [tool("synthetic")])],
+    ["session", ({ options }) => (options.sessionId = "other")],
+    ["instructions", ({ context }) => (context.systemPrompt = "changed")],
+    [
+      "answer",
+      ({ messages }) =>
+        Object.assign(messages[1]!, {
+          content: [{ type: "text", text: "regenerated" }],
+        }),
+    ],
+  ])(
+    "replays the history to another Agent after new %s",
+    async (changed, change) => {
+      const chat = open();
+      const reply = await second(chat, change);
+      const { prompt } = chat.sdk.turns[1]!;
+      expect(reply.stopReason).toBe("stop");
+      expect(owners(chat.sdk)).toEqual([0, 1]);
+      expect(prompt).toContain("run the fixture");
+      expect(prompt).toContain(
+        changed === "answer" ? "regenerated" : "answer-0",
+      );
+      if (changed === "answer") expect(prompt).not.toContain("answer-0");
+    },
+  );
+
+  it.each<[string, Change, stopReason?: string]>([
+    [
+      "is aborted",
+      ({ options }) => {
+        const controller = new AbortController();
+        options.signal = controller.signal;
+        options.onPayload = () => controller.abort();
+      },
+      "aborted",
+    ],
+    [
+      "has its payload replaced",
+      ({ options }) => (options.onPayload = () => ({ prompt: "replacement" })),
+    ],
+    [
+      "is invalidated",
+      ({ options, textReuse }) => (options.onPayload = textReuse.clear),
+    ],
+    ["fails to send", () => {}],
+  ])(
+    "neither sends nor repeats a delta that %s",
+    async (failure, change, stopReason = "error") => {
+      const fails = failure === "fails to send";
+      const chat = open({
+        send({ n }) {
+          if (fails && n === 1) throw Error("503 Service Unavailable");
+        },
+      });
+      const reply = await second(chat, change);
+      expect(reply.stopReason).toBe(stopReason);
+      expect(piRetries(reply.errorMessage)).toBe(false);
+      expect(chat.sdk.log).toEqual([
+        "send",
+        ...(fails ? ["send"] : []),
+        "dispose",
+      ]);
+      await chat.step(user("after refusal"));
+      expect(owners(chat.sdk).at(-1)).toBe(1);
+      expect(chat.sdk.turns.at(-1)!.prompt).toContain("run the fixture");
+    },
+  );
+
+  it("releases an undispatched Agent while its session is invalidated", async () => {
+    const chat = open();
+    let released: boolean[] | undefined;
+    const reply = await second(chat, ({ options, textReuse, sdk }) => {
+      options.onPayload = async () => {
+        await textReuse.clear();
+        released = kept(sdk);
+      };
+    });
+    expect(released).toEqual([false]);
+    expect(reply.stopReason).toBe("error");
+    expect(chat.sdk.log).toEqual(["send", "dispose"]);
+  });
+});
+
+describe.each([false, true])("with an Agent to reuse: %s", (reuse) => {
+  async function opened() {
+    const chat = open();
+    if (reuse) await chat.step();
+    else chat.messages.pop();
+    return chat;
+  }
+
+  it("matches the sent transcript when a payload hook edits Pi history", async () => {
+    const { sdk, messages, step, ask } = await opened();
+    const part = { type: "text" as const, text: "sent text" };
+    messages.push({ ...user(""), content: [part] });
+    const reply = await ask(messages, {
+      onPayload: () => void (part.text = "unsent edit"),
+    });
+    expect(reply.stopReason).toBe("stop");
+    expect(sdk.turns.at(-1)!.prompt).toContain("sent text");
+    expect(sdk.turns.at(-1)!.prompt).not.toContain("unsent edit");
+    expect((await step(reply, user("follow-up"))).stopReason).toBe("stop");
+    expect(owners(sdk).at(-1)).toBe(1);
+    expect(sdk.turns.at(-1)!.prompt).toContain("unsent edit");
+  });
+
+  it("disposes the Agent if Pi aborts before publishing the completed turn", async () => {
+    const { sdk, textReuse, messages, step, ask } = await opened();
+    const controller = new AbortController();
+    const { begin } = textReuse;
+    vi.spyOn(textReuse, "begin").mockImplementationOnce((input) => {
+      const lease = begin(input);
+      const { finish } = lease;
+      return Object.assign(lease, {
+        async finish(content?: unknown) {
+          const publish = await finish(content);
+          controller.abort();
+          return publish;
+        },
+      });
+    });
+    messages.push(user("aborted at completion"));
+    const reply = await ask(messages, { signal: controller.signal });
+    expect(reply.stopReason).toBe("aborted");
+    expect(sdk.count("dispose")).toBe(1);
+    expect(kept(sdk)).toEqual([false]);
+    const next = await step({ ...reply, stopReason: "stop" }, user("next"));
+    expect(next.stopReason).toBe("stop");
+    expect(owners(sdk).at(-1)).toBe(1);
+  });
+});
+
+it("does not retain an Agent after the SDK reports a summary late", async () => {
+  const { sdk, step } = open({
+    async *stream({ n }) {
+      if (n) return;
+      await nextTurn();
+      yield { type: "summary", status: "completed" };
+    },
+  });
+  expect((await step()).stopReason).toBe("stop");
+  expect(sdk.log).toEqual(["send", "dispose"]);
+  await step(user("after SDK summary"));
+  expect(owners(sdk)).toEqual([0, 1]);
+  expect(sdk.turns[1]!.prompt).toContain("run the fixture");
+});
+
+it("does not let an overlapping request publish or borrow a stale continuation", async () => {
+  const { sdk, messages, step, ask } = open();
+  await step();
+  const hook = gate();
+  const held = ask([...messages, user("held")], { onPayload: hook.pass });
+  await hook.reached;
+  await step(user("overlap"));
+  hook.open();
+  expect((await held).stopReason).toBe("error");
+  expect(owners(sdk)).toEqual([0, 1]);
+  expect(sdk.turns[1]!.prompt).toContain("run the fixture");
+  await step(user("after overlap"));
+  expect(owners(sdk)).toEqual([0, 1, 2]);
+});
+
+it("does not retain a text continuation while an ineligible side request is pending", async () => {
+  const { sdk, step, ask } = open();
+  const hook = gate();
+  const side = ask([user("auxiliary request")], {
+    sessionId: undefined,
+    onPayload: hook.pass,
+  });
+  await hook.reached;
+  await step();
+  await step(user("next"));
+  expect(owners(sdk)).toEqual([0, 1]);
+  expect(sdk.turns[1]!.prompt).toContain("run the fixture");
+  hook.open();
+  await side;
 });

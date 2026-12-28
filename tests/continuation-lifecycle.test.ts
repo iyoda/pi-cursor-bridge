@@ -1,11 +1,18 @@
 import { existsSync } from "node:fs";
 import { setImmediate as nextTurn } from "node:timers/promises";
-import { Agent, type SDKAgent } from "@cursor/sdk";
-import type { ProviderConfig } from "@earendil-works/pi-coding-agent";
+import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { afterEach, expect, it, vi } from "vitest";
-import type { BridgeAgent, BridgeRun } from "../src/run-contract.js";
 import extension from "../src/index.js";
+import {
+  range,
+  sorted,
+  stubSdk,
+  tokens,
+  usageEntries,
+  type Script,
+  type fakeSdk,
+} from "./kit.js";
 import { withOfflinePiSession } from "./offline-session.js";
 
 afterEach(() => {
@@ -13,192 +20,34 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-// Use Pi's actual queue, transcript projection, extension event runner and tool
-// execution. Only the SDK Agent is fake. No real credentials or tool I/O.
-it.each([
-  "plain",
-  "defaultCapacity",
-  "overflowCapacity",
-  "staggeredCapacity",
-  "rollover",
-  "rolloverUnconfirmed",
-  "rolloverFailedSend",
-  "steer",
-  "followUp",
-  "abort",
-  "deny",
-  "terminate",
-  "removeTools",
-  "replaceTools",
-  "unconfirmed",
-  "failedSend",
-  "textShutdown",
-  "tree",
-  "reload",
-  "forkHook",
-  "switchHook",
-  "stress",
-] as const)("runs the registered extension through Pi: %s", async (mode) => {
-  vi.stubEnv("PI_CURSOR_SDK_PARK_TOOL", "multi");
-  vi.stubEnv("PI_CURSOR_SDK_SPLIT_USAGE", undefined);
-  vi.stubEnv("PI_CURSOR_SDK_REUSE_TEXT_AGENT", "1");
-  for (const name of ["MAX_CALLS", "MAX_BATCH", "MAX_ROLLOVERS", "ROLLOVER_AT"])
-    vi.stubEnv(`PI_CURSOR_SDK_${name}`, undefined);
-  if (mode.startsWith("rollover")) vi.stubEnv("PI_CURSOR_SDK_MAX_CALLS", "1");
-  const textOnly = [
-    "textShutdown",
-    "tree",
-    "reload",
-    "forkHook",
-    "switchHook",
-  ].includes(mode);
+type Options = {
+  maxCalls?: string;
+  deny?: boolean;
+  textOnly?: boolean;
+  during?(session: AgentSession): unknown;
+};
+
+async function withExtension(
+  script: Script,
+  { maxCalls, deny, textOnly, during }: Options,
+  check: (pi: {
+    session: AgentSession;
+    sdk: ReturnType<typeof fakeSdk>;
+    executed: number[];
+  }) => Promise<void> | void,
+) {
+  for (const [name, value] of Object.entries({
+    PARK_TOOL: "multi",
+    REUSE_TEXT_AGENT: "1",
+    SPLIT_USAGE: undefined,
+    MAX_CALLS: maxCalls,
+    MAX_BATCH: undefined,
+    MAX_ROLLOVERS: undefined,
+    ROLLOVER_AT: undefined,
+  }))
+    vi.stubEnv(`PI_CURSOR_SDK_${name}`, value);
+  const sdk = stubSdk(script);
   const executed: number[] = [];
-  const delivered: number[] = [];
-  const paths: string[] = [];
-  const events: string[] = [];
-  const sends: string[] = [];
-  const loadouts: string[][] = [];
-  vi.spyOn(Agent, "create").mockImplementation(async (options) => {
-    const tools = options?.local?.customTools;
-    paths.push(options!.local!.cwd!);
-    const agent: BridgeAgent = {
-      async [Symbol.asyncDispose]() {
-        events.push("dispose");
-      },
-      async send(prompt, opts) {
-        const first =
-          mode === "stress" ? sends.length % 2 === 0 : !sends.length;
-        sends.push(prompt);
-        events.push("send");
-        loadouts.push(
-          Object.values(tools ?? {}).map((tool) => tool.description ?? ""),
-        );
-        if ((mode === "failedSend" || mode === "rolloverFailedSend") && !first)
-          throw Error("connection reset by peer");
-        let status: BridgeRun["status"] = "running";
-        return {
-          get status() {
-            return status;
-          },
-          usage: undefined,
-          async *stream() {},
-          async cancel() {
-            events.push("cancel");
-            if (mode !== "unconfirmed" && mode !== "rolloverUnconfirmed")
-              status = "cancelled";
-          },
-          async wait() {
-            if (
-              mode === "defaultCapacity" ||
-              mode === "overflowCapacity" ||
-              mode === "staggeredCapacity"
-            ) {
-              let next = first ? 0 : 36;
-              let widths = first ? [2, 6, 6, 12, 10] : [15];
-              if (mode === "overflowCapacity") widths = [2, 6, 6, 51];
-              if (mode === "staggeredCapacity") widths = first ? [64] : [];
-              let dispatch = Promise.resolve();
-              for (const width of widths) {
-                await Promise.all(
-                  Array.from({ length: width }, async () => {
-                    const index = next++;
-                    const callId = `call-${index}`;
-                    await opts?.onDelta?.({
-                      update: {
-                        type: "tool-call-started",
-                        callId,
-                        modelCallId: `m-${next}`,
-                        toolCall: { type: "shell", args: { command: "true" } },
-                      },
-                    });
-                    // All markers are known, but callbacks span more than the
-                    // normal 64-turn drain without eight quiet turns in a row.
-                    if (mode === "staggeredCapacity") {
-                      dispatch = dispatch.then(async () => {
-                        await nextTurn();
-                        await nextTurn();
-                      });
-                      await dispatch;
-                    }
-                    await tools!.observe!.execute(
-                      { index },
-                      { toolCallId: callId },
-                    );
-                    delivered.push(index);
-                    events.push("returned");
-                  }),
-                );
-              }
-            } else if (first && !textOnly) {
-              await opts?.onDelta?.({
-                update: {
-                  type: "model-call-completed",
-                  modelCallId: "m",
-                  usage: {
-                    inputTokens: 101,
-                    outputTokens: 3,
-                    cacheReadTokens: 4,
-                    cacheWriteTokens: 1,
-                  },
-                },
-              });
-              await opts?.onDelta?.({
-                update: {
-                  type: "tool-call-started",
-                  callId: "call",
-                  modelCallId: "m",
-                  toolCall: { type: "shell", args: { command: "true" } },
-                },
-              });
-              const result = await tools!.observe!.execute(
-                {},
-                { toolCallId: "call" },
-              );
-              events.push(
-                result &&
-                  typeof result === "object" &&
-                  "isError" in result &&
-                  result.isError
-                  ? "denied"
-                  : "returned",
-              );
-            }
-            status = "finished";
-            if (mode === "rollover" && !first) {
-              const call = {
-                inputTokens: 18000,
-                outputTokens: 400,
-                cacheReadTokens: 17000,
-                cacheWriteTokens: 30,
-              };
-              for (const id of ["m", "final"])
-                await opts?.onDelta?.({
-                  update: {
-                    type: "model-call-completed",
-                    modelCallId: id,
-                    usage: call,
-                  },
-                });
-              return {
-                id: "r",
-                status: "finished",
-                result: "done",
-                usage: {
-                  inputTokens: 36000,
-                  outputTokens: 800,
-                  cacheReadTokens: 34000,
-                  cacheWriteTokens: 60,
-                  totalTokens: 36800,
-                },
-              };
-            }
-            return { id: "r", status: "finished", result: "done" };
-          },
-        };
-      },
-    };
-    return agent as SDKAgent;
-  });
   await withOfflinePiSession(
     "pi-lifetime-",
     {
@@ -209,237 +58,269 @@ it.each([
       listModels: async () => [],
     },
     async ({ runtime, start }) => {
-      const { session, manager } = await start({
+      const { session } = await start({
         model: runtime.getModel("cursor-sdk", "auto")!,
         thinkingLevel: "off",
         retry: { enabled: true, maxRetries: 1, baseDelayMs: 1 },
-        extension: (pi) => {
-          // Register against the in-memory ModelRuntime created by the test harness.
-          extension({
-            ...pi,
-            registerProvider: ((id: string, config: ProviderConfig) =>
-              runtime.registerProvider(
-                id,
-                config,
-              )) as typeof pi.registerProvider,
-          });
-          if (mode === "deny")
+        extension(pi) {
+          extension(pi);
+          if (deny)
             pi.on("tool_call", () => ({ block: true, reason: "denied" }));
         },
         customTools: textOnly
           ? undefined
-          : [
-              {
-                name: "observe",
-                label: "observe",
-                description: "first",
-                parameters: Type.Object({
-                  index: Type.Optional(Type.Integer()),
-                }),
-                async execute(_, { index }) {
-                  if (index !== undefined) executed.push(index);
-                  events.push("execute");
-                  if (
-                    mode === "stress" ||
-                    mode === "steer" ||
-                    mode === "unconfirmed" ||
-                    mode === "failedSend"
-                  )
-                    await session.steer("adjust course");
-                  if (mode === "followUp") await session.followUp("next task");
-                  if (mode === "abort") void session.abort();
-                  if (mode === "removeTools") session.setActiveToolsByName([]);
-                  if (mode === "replaceTools")
-                    session.setActiveToolsByName(["other"]);
-                  return {
-                    content: [
-                      {
-                        type: "text",
-                        text:
-                          index === undefined
-                            ? "observation"
-                            : `seen-${index}.`,
-                      },
-                    ],
-                    details: {},
-                    terminate: mode === "terminate",
-                  };
-                },
+          : ["observe", "other"].map((name) => ({
+              name,
+              label: name,
+              description: name,
+              parameters: Type.Object({ n: Type.Integer() }),
+              async execute(_, args) {
+                const { n } = args as { n: number };
+                sdk.log.push("execute");
+                executed.push(n);
+                return {
+                  content: [{ type: "text", text: `seen-${n}.` }],
+                  details: {},
+                  terminate: (await during?.(session)) === true,
+                };
               },
-              {
-                name: "other",
-                label: "other",
-                description: "second",
-                parameters: Type.Object({}),
-                async execute() {
-                  throw Error("unexpected second tool");
-                },
-              },
-            ],
+            })),
       });
-      if (mode === "stress") {
-        for (let i = 0; i < 50; i++) {
-          await session.prompt(`Observe ${i}`);
-          expect(events.slice(i * 6)).toEqual([
-            "send",
-            "execute",
-            "cancel",
-            "dispose",
-            "send",
-            "dispose",
-          ]);
-          expect(session.messages.at(-1)).toMatchObject({ stopReason: "stop" });
-          expect(paths.slice(-2).some((path) => existsSync(path))).toBe(false);
-        }
-        expect(new Set(paths).size).toBe(100);
-        expect(session.getSessionStats().tokens.total).toBe(50 * 104);
-        expect(
-          manager.getEntries().filter((e) => e.type === "usage"),
-        ).toHaveLength(50);
-        return;
-      }
       await session.prompt("Observe");
-      if (textOnly) {
-        expect(events).toEqual(["send"]);
-        if (mode === "reload") await session.reload();
-        if (mode === "forkHook")
-          await session.extensionRunner.emit({
-            type: "session_before_fork",
-            entryId: manager.getLeafId()!,
-            position: "at",
-          });
-        if (mode === "switchHook")
-          await session.extensionRunner.emit({
-            type: "session_before_switch",
-            reason: "new",
-          });
-        if (mode !== "textShutdown" && mode !== "tree")
-          expect(events).toEqual(["send", "dispose"]);
-        if (mode === "tree") {
-          const first = manager.getLeafId()!;
-          await session.prompt("side branch");
-          expect(sends[1]).toBe("side branch");
-          await session.navigateTree(first);
-          expect(events.at(-1)).toBe("dispose");
-          await session.prompt("new branch");
-          expect(sends[2]).toContain("Observe");
-          expect(sends[2]).not.toContain("side branch");
-        }
-        await session.extensionRunner.emit({
-          type: "session_shutdown",
-          reason: "quit",
-        });
-        expect(events.at(-1)).toBe("dispose");
-        expect(events.filter((e) => e === "dispose")).toHaveLength(
-          mode === "tree" ? 2 : 1,
-        );
-        return;
-      }
-      if (mode === "staggeredCapacity") {
-        expect(session.messages.at(-1)).toMatchObject({ stopReason: "stop" });
-        expect(executed.sort((a, b) => a - b)).toEqual(
-          Array.from({ length: 64 }, (_, i) => i),
-        );
-        expect(events).not.toContain("returned");
-        expect(sends).toHaveLength(2);
-        expect(paths.some((path) => existsSync(path))).toBe(false);
-        return;
-      }
-      if (mode === "overflowCapacity") {
-        expect(session.messages.at(-1)).toMatchObject({
-          stopReason: "error",
-          errorMessage: expect.stringContaining("PI_CURSOR_SDK_MAX_CALLS"),
-        });
-        expect(executed.sort((a, b) => a - b)).toEqual(
-          Array.from({ length: 14 }, (_, n) => n),
-        );
-        expect(sends).toHaveLength(1);
-        expect(events.filter((e) => e === "returned")).toHaveLength(14);
-        expect(events.slice(-2)).toEqual(["cancel", "dispose"]);
-        expect(paths.some((path) => existsSync(path))).toBe(false);
-        return;
-      }
-      if (mode === "defaultCapacity") {
-        expect(session.messages.at(-1)).toMatchObject({ stopReason: "stop" });
-        expect(executed.sort((a, b) => a - b)).toEqual(
-          Array.from({ length: 51 }, (_, n) => n),
-        );
-        expect(sends).toHaveLength(2);
-        for (let i = 0; i < 36; i++)
-          expect(sends[1]!.split(`seen-${i}.`)).toHaveLength(2);
-        // The batch crossing 32 is present in replay, never delivered to stale callbacks.
-        expect(delivered.sort((a, b) => a - b)).toEqual(
-          executed.filter((n) => n < 26 || n >= 36),
-        );
-        expect(
-          events.filter((e) => !["execute", "returned"].includes(e)),
-        ).toEqual(["send", "cancel", "dispose", "send", "dispose"]);
-        expect(paths.some((path) => existsSync(path))).toBe(false);
-        return;
-      }
-      if (mode === "deny")
-        expect(events).toEqual(["send", "denied", "dispose"]);
-      else if (mode === "plain")
-        expect(events).toEqual(["send", "execute", "returned", "dispose"]);
-      else if (mode === "followUp")
-        expect(events).toEqual([
-          "send",
-          "execute",
-          "returned",
-          "dispose",
-          "send",
-          "dispose",
-        ]);
-      else if (mode === "failedSend" || mode === "rolloverFailedSend") {
-        expect(sends).toHaveLength(2);
-        expect(session.messages.at(-1)).toMatchObject({
-          stopReason: "error",
-          errorMessage: expect.stringContaining(
-            `${mode === "failedSend" ? "steer" : "rollover"} / dispatch / transport`,
-          ),
-          usage: { totalTokens: 104 },
-        });
-        return;
-      } else if (
-        mode === "abort" ||
-        mode === "terminate" ||
-        mode === "rolloverUnconfirmed" ||
-        mode === "unconfirmed"
-      ) {
-        expect(events).toEqual(["send", "execute", "cancel", "dispose"]);
-        if (mode === "unconfirmed" || mode === "rolloverUnconfirmed")
-          expect(session.messages.at(-1)).toMatchObject({
-            stopReason: "error",
-            usage: { totalTokens: 104 },
-          });
-        return;
-      } else {
-        expect(events).toEqual([
-          "send",
-          "execute",
-          "cancel",
-          "dispose",
-          "send",
-          "dispose",
-        ]);
-        expect(sends[1]).toContain("observation");
-        // Same call ID across Runs: credit the retirement once, plus the
-        // replacement's first call, never its final context anchor twice.
-        const current = mode === "rollover" ? 18400 : 0;
-        expect(session.messages.at(-1)).toMatchObject({
-          usage: { totalTokens: current },
-        });
-        expect(
-          manager.getEntries().filter((e) => e.type === "usage"),
-        ).toMatchObject([
-          { kind: "cursor-sdk-prior", usage: { totalTokens: 104 + current } },
-        ]);
-        expect(session.getSessionStats().tokens.total).toBe(104 + 2 * current);
-        if (mode === "steer") expect(sends[1]).toContain("adjust course");
-        if (mode === "removeTools") expect(loadouts[1]).toEqual([]);
-        if (mode === "replaceTools") expect(loadouts[1]).toEqual(["second"]);
-      }
-      expect(session.messages.at(-1)).toMatchObject({ stopReason: "stop" });
+      await check({ session, sdk, executed });
+      for (const { local } of sdk.agents)
+        expect(existsSync(local!.cwd!)).toBe(false);
     },
   );
+}
+
+const retiredTokens = 103;
+const once: Script = {
+  async wait(turn) {
+    if (!turn.n) await turn.play("usage/start/call");
+  },
+};
+const failsAgain: Script = {
+  ...once,
+  send(turn) {
+    if (turn.n) throw Error("connection reset by peer");
+  },
+};
+const ignoresCancel: Script = { ...once, cancel() {} };
+const steer = (session: AgentSession) => session.steer("adjust course");
+const stopped = "send execute cancel dispose";
+const replaced = `${stopped} send dispose`;
+const lost = (errorMessage = "") => ({
+  stopReason: "error",
+  errorMessage: expect.stringContaining(errorMessage),
+  usage: { totalTokens: retiredTokens },
 });
+
+it.each<
+  [label: string, log: string, options: Options, last?: object, script?: Script]
+>([
+  ["a result", "send execute dispose", {}, { stopReason: "stop" }],
+  ["a denied call", "send dispose", { deny: true }, { stopReason: "stop" }],
+  [
+    "a follow-up",
+    "send execute dispose send dispose",
+    { during: (session) => session.followUp("next task") },
+    { stopReason: "stop" },
+  ],
+  ["an abort", stopped, { during: (session) => void session.abort() }],
+  ["a result that ends the turn", stopped, { during: () => true }],
+  ["an unconfirmed steer", stopped, { during: steer }, lost(), ignoresCancel],
+  [
+    "an unconfirmed rollover",
+    stopped,
+    { maxCalls: "1" },
+    lost(),
+    ignoresCancel,
+  ],
+  [
+    "a failed steer",
+    replaced,
+    { during: steer },
+    lost("steer / dispatch / transport"),
+    failsAgain,
+  ],
+  [
+    "a failed rollover",
+    replaced,
+    { maxCalls: "1" },
+    lost("rollover / dispatch / transport"),
+    failsAgain,
+  ],
+])("handles %s", (_, log, options, last = {}, script = once) =>
+  withExtension(script, options, ({ session, sdk }) => {
+    expect(sdk.log.join(" ")).toBe(log);
+    expect(session.messages.at(-1)).toMatchObject(last);
+  }),
+);
+
+it.each<[label: string, options: Options, prompt?: string, tools?: string[]]>([
+  ["a rollover", { maxCalls: "1" }],
+  ["a steer", { during: steer }, "adjust course"],
+  [
+    "losing all tools",
+    { during: (session) => session.setActiveToolsByName([]) },
+    ,
+    [],
+  ],
+  [
+    "getting other tools",
+    { during: (session) => session.setActiveToolsByName(["other"]) },
+    ,
+    ["other"],
+  ],
+])(
+  "sends the results to a new Run after %s",
+  (_, options, prompt = "", tools = ["observe", "other"]) =>
+    withExtension(
+      {
+        async wait(turn) {
+          if (!turn.n) return turn.play("usage/start/call");
+          for (const id of ["usage", "final"])
+            await turn.usage(id, tokens(18000, 400, 17000, 30));
+          return { usage: tokens(36000, 800, 34000, 60) };
+        },
+      },
+      options,
+      ({ session, sdk }) => {
+        expect(sdk.log.join(" ")).toBe(replaced);
+        const second = sdk.turns[1]!;
+        expect(second.prompt).toContain("seen-0.");
+        expect(second.prompt).toContain(prompt);
+        expect(Object.keys(second.options.local!.customTools!)).toEqual(tools);
+        expect(session.messages.at(-1)).toMatchObject({
+          stopReason: "stop",
+          usage: { totalTokens: 18400 },
+        });
+        expect(usageEntries(session.sessionManager)).toMatchObject([
+          {
+            kind: "cursor-sdk-prior",
+            usage: { totalTokens: retiredTokens + 18400 },
+          },
+        ]);
+        expect(session.getSessionStats().tokens.total).toBe(
+          retiredTokens + 36800,
+        );
+      },
+    ),
+);
+
+it("survives 50 steered turns", () =>
+  withExtension(
+    {
+      async wait(turn) {
+        if (turn.n % 2 === 0) await turn.play("usage/start/call");
+      },
+    },
+    { during: steer },
+    async ({ session, sdk }) => {
+      for (let turn = 1; ; turn++) {
+        expect(sdk.log.splice(0).join(" ")).toBe(replaced);
+        expect(session.messages.at(-1)).toMatchObject({ stopReason: "stop" });
+        if (turn === 50) break;
+        await session.prompt(`Observe ${turn}`);
+      }
+      const paths = sdk.agents.map(({ local }) => local!.cwd);
+      expect(new Set(paths).size).toBe(100);
+      expect(usageEntries(session.sessionManager)).toHaveLength(50);
+      expect(session.getSessionStats().tokens.total).toBe(50 * retiredTokens);
+    },
+  ));
+
+const shutdown = { type: "session_shutdown", reason: "quit" } as const;
+it.each([
+  shutdown,
+  { type: "reload" } as const,
+  { type: "session_before_fork", entryId: "leaf", position: "at" } as const,
+  { type: "session_before_switch", reason: "new" } as const,
+])("disposes a kept Agent once on $type", (event) =>
+  withExtension({}, { textOnly: true }, async ({ session, sdk }) => {
+    expect(sdk.log).toEqual(["send"]);
+    if (event.type === "reload") await session.reload();
+    else await session.extensionRunner.emit(event);
+    expect(sdk.log).toEqual(["send", "dispose"]);
+    await session.extensionRunner.emit(shutdown);
+    expect(sdk.log).toEqual(["send", "dispose"]);
+  }),
+);
+it("starts a new Agent on another branch", () =>
+  withExtension({}, { textOnly: true }, async ({ session, sdk }) => {
+    const first = session.sessionManager.getLeafId()!;
+    await session.prompt("side branch");
+    expect(sdk.turns[1]!.prompt).toBe("side branch");
+    await session.navigateTree(first);
+    expect(sdk.log.join(" ")).toBe("send send dispose");
+    await session.prompt("new branch");
+    const { prompt } = sdk.turns[2]!;
+    expect(prompt).toContain("Observe");
+    expect(prompt).not.toContain("side branch");
+    await session.extensionRunner.emit(shutdown);
+    expect(sdk.log.join(" ")).toBe("send send dispose send dispose");
+  }));
+
+const batches = (...widths: number[]) =>
+  widths
+    .map((width) => "start/".repeat(width) + "call/".repeat(width) + "&/")
+    .join("");
+it.each<
+  [
+    label: string,
+    trails: string[],
+    resent: number,
+    executed: number,
+    returned: number[],
+  ]
+>([
+  [
+    "rolls over between batches",
+    [
+      batches(2, 6, 6, 12, 10),
+      range(15, 36)
+        .map((n) => `start:${n}/call:${n}/`)
+        .join(""),
+    ],
+    36,
+    51,
+    [...range(26), ...range(15, 36)],
+  ],
+  [
+    "collects 64 calls over many event-loop turns",
+    ["start/".repeat(64) + "tick/tick/call/".repeat(64), ""],
+    64,
+    64,
+    [],
+  ],
+  [
+    "withholds a batch over the call limit",
+    [batches(2, 6, 6, 51)],
+    0,
+    14,
+    range(14),
+  ],
+])("%s", (_, trails, resent, count, returned) =>
+  withExtension(
+    { wait: (turn) => turn.play(trails[turn.n]!, { tick: nextTurn }) },
+    {},
+    ({ session, sdk, executed }) => {
+      expect(session.messages.at(-1)).toMatchObject(
+        resent
+          ? { stopReason: "stop" }
+          : {
+              stopReason: "error",
+              errorMessage: expect.stringContaining("PI_CURSOR_SDK_MAX_CALLS"),
+            },
+      );
+      expect(sorted(executed)).toEqual(range(count));
+      expect(sorted(sdk.returned())).toEqual(returned);
+      expect(sdk.log.filter((e) => e !== "execute").join(" ")).toBe(
+        `send cancel dispose${resent ? " send dispose" : ""}`,
+      );
+      for (const n of range(resent))
+        expect(sdk.turns[1]!.prompt.split(`seen-${n}.`)).toHaveLength(2);
+    },
+  ),
+);

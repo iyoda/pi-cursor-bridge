@@ -1,15 +1,35 @@
+import { createHash } from "node:crypto";
 import {
   getCurrentSystemPrompt,
   getCurrentTools,
   type TranscriptContext,
 } from "@earendil-works/pi-ai";
-
 import { DEFAULT_CONFIG } from "./config.js";
+
+export const hash = (value: unknown) =>
+  createHash("sha256").update(JSON.stringify(value)).digest("hex");
+
+export function openTranscript(entries: readonly unknown[]) {
+  const open = createHash("sha256").update("[");
+  let separator = "";
+  const transcript = {
+    append(more: readonly unknown[]) {
+      for (const entry of more) {
+        open.update(separator + JSON.stringify(entry));
+        separator = ",";
+      }
+      return transcript;
+    },
+    digest: () => open.copy().update("]").digest("hex"),
+  };
+  return transcript.append(entries);
+}
+
+export type Replay = ReturnType<typeof buildPrompt>;
+
 const OMISSION =
   "\n[... historical tool output omitted from this request ...]\n";
 
-// One UTF-16 unit takes at least one UTF-8 byte on average, so a
-// bounded window covers the entire retained edge, even for ASCII.
 function resultEdge(
   parts: readonly { text: string }[],
   fromEnd: boolean,
@@ -42,7 +62,6 @@ function clipToolResult(
   const half = Math.floor((limit - Buffer.byteLength(OMISSION)) / 2);
   let head = half;
   let tail = last.length - half;
-  // Never cut a UTF-8 code point in half.
   while ((first[head]! & 0xc0) === 0x80) head--;
   while ((last[tail]! & 0xc0) === 0x80) tail++;
   return (

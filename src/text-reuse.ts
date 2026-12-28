@@ -1,10 +1,8 @@
-import { createHash } from "node:crypto";
 import type { TranscriptContext } from "@earendil-works/pi-ai";
 import { DEFAULT_CONFIG } from "./config.js";
+import { hash, openTranscript, type Replay } from "./prompt.js";
 import type { AgentOwner } from "./run-contract.js";
-import type { buildPrompt } from "./prompt.js";
 
-type Replay = ReturnType<typeof buildPrompt>;
 type Entry = { owner: AgentOwner; key: string; history: string };
 
 function singleText(content: unknown): string | undefined {
@@ -16,21 +14,18 @@ function singleText(content: unknown): string | undefined {
     : undefined;
 }
 
-function fingerprint(value: unknown): string {
-  return createHash("sha256").update(JSON.stringify(value)).digest("hex");
-}
-
 async function discard(owner?: AgentOwner) {
   try {
     await owner?.dispose();
-  } catch {
-    // The owner queues its own workspace sweeps. Cleanup must not change a reply.
-  }
+  } catch {}
 }
 
 export function createTextReuse(idleMs = DEFAULT_CONFIG.textAgentIdleMs) {
   let idle: Entry | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let generation = 0;
+  let active = 0;
+  let retireReservation: (() => Promise<void>) | undefined;
   function takeIdle() {
     clearTimeout(timer);
     timer = undefined;
@@ -39,7 +34,6 @@ export function createTextReuse(idleMs = DEFAULT_CONFIG.textAgentIdleMs) {
     return entry;
   }
   // Embedded hosts may dispose a session without a session_shutdown hook.
-  // Keep the timer outside the lease so it cannot retain the full transcript.
   function publishIdle(entry: Entry) {
     idle = entry;
     timer = setTimeout(() => {
@@ -47,9 +41,6 @@ export function createTextReuse(idleMs = DEFAULT_CONFIG.textAgentIdleMs) {
     }, idleMs);
     timer.unref();
   }
-  let generation = 0;
-  let active = 0;
-  let retireReservation: (() => Promise<void>) | undefined;
 
   async function clear() {
     generation++;
@@ -75,15 +66,20 @@ export function createTextReuse(idleMs = DEFAULT_CONFIG.textAgentIdleMs) {
 
   return {
     clear,
-    begin(input: {
+    begin({
+      sessionId,
+      replay,
+      context,
+      model,
+      identity,
+    }: {
       sessionId?: string;
       replay: Replay;
       context: TranscriptContext;
       model: { provider: string; id: string };
       identity: unknown;
     }) {
-      if (active || input.replay.tools.length) return replayOnly();
-      const { sessionId, replay, context, model, identity } = input;
+      if (active || replay.tools.length) return replayOnly();
       const latest = context.messages.at(-1);
       const prior = context.messages
         .filter((message) => message.role !== "system")
@@ -94,39 +90,28 @@ export function createTextReuse(idleMs = DEFAULT_CONFIG.textAgentIdleMs) {
         !sessionId ||
         !text?.trim() ||
         text.trimStart().startsWith("/") ||
-        !prior.every((message, i) => {
-          if (i % 2 === 0)
-            return (
-              message.role === "user" &&
+        prior.length % 2 !== 0 ||
+        !prior.every((message, i) =>
+          i % 2 === 0
+            ? message.role === "user" &&
               singleText(message.content) !== undefined
-            );
-          return (
-            message.role === "assistant" &&
-            message.stopReason === "stop" &&
-            message.provider === model.provider &&
-            message.model === model.id &&
-            message.content.some((part) => part.type === "text") &&
-            message.content.every(
-              (part) => part.type === "text" || part.type === "thinking",
-            )
-          );
-        }) ||
-        prior.length % 2 !== 0
+            : message.role === "assistant" &&
+              message.stopReason === "stop" &&
+              message.provider === model.provider &&
+              message.model === model.id &&
+              message.content.some((part) => part.type === "text") &&
+              message.content.every(
+                (part) => part.type === "text" || part.type === "thinking",
+              ),
+        )
       )
         return replayOnly();
-      const key = fingerprint([sessionId, identity, replay.instructions]);
-      const previous = idle;
-      // Serialize the prior messages only once, before onPayload can mutate them.
-      const priorJson = JSON.stringify(replay.transcript.slice(0, -1));
+      const key = hash([sessionId, identity, replay.instructions]);
+      const transcript = openTranscript(replay.transcript.slice(0, -1));
+      const previous = takeIdle();
       const matches =
-        previous?.key === key &&
-        previous.history ===
-          createHash("sha256").update(priorJson).digest("hex");
-      const openTranscript =
-        priorJson.slice(0, -1) +
-        (prior.length ? "," : "") +
-        JSON.stringify(replay.transcript.at(-1));
-      takeIdle();
+        previous?.key === key && previous.history === transcript.digest();
+      transcript.append(replay.transcript.slice(-1));
       active++;
       const epoch = generation;
       let available = previous?.owner;
@@ -167,18 +152,11 @@ export function createTextReuse(idleMs = DEFAULT_CONFIG.textAgentIdleMs) {
           try {
             await retire();
             if (!retained || !assistantContent || epoch !== generation) return;
-            const entry: Entry = {
-              key,
-              owner: retained,
-              history: createHash("sha256")
-                .update(openTranscript)
-                .update(
-                  `,${JSON.stringify({ role: "assistant", content: assistantContent })}]`,
-                )
-                .digest("hex"),
-            };
+            const history = transcript
+              .append([{ role: "assistant", content: assistantContent }])
+              .digest();
+            const entry: Entry = { key, owner: retained, history };
             ready = true;
-            // Commit in the provider's terminal-event turn, without an await on success.
             return (signal: AbortSignal): Promise<void> | undefined => {
               if (signal.aborted || epoch !== generation) {
                 return discard(entry.owner).finally(release);

@@ -1,5 +1,10 @@
 import type { ModelListItem, ModelSelection, ModelVariant } from "@cursor/sdk";
-import type { Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
+import type {
+  Model,
+  ModelsStoreEntry,
+  ModelThinkingLevel,
+} from "@earendil-works/pi-ai";
+import { z } from "zod";
 
 export const CURSOR_SDK_API = "cursor-sdk-api" as const;
 export const CURSOR_SDK_PROVIDER = "cursor-sdk" as const;
@@ -20,9 +25,15 @@ export interface Catalog {
   models: CursorSdkModel[];
   entries: Map<string, CatalogEntry>;
   skipped: string[];
+  autoListed: boolean;
 }
 
-const blankThinkingLevels = {
+export interface StoredCatalog extends ModelsStoreEntry {
+  cursorSdkSelections: Record<string, CatalogEntry>;
+  cursorSdkAutoOmitted?: boolean;
+}
+
+const blankThinkingLevels: Record<ModelThinkingLevel, null> = {
   off: null,
   minimal: null,
   low: null,
@@ -30,17 +41,11 @@ const blankThinkingLevels = {
   high: null,
   xhigh: null,
   max: null,
-} satisfies Record<ModelThinkingLevel, null>;
+};
 export const thinkingLevels: readonly ModelThinkingLevel[] = Object.keys(
   blankThinkingLevels,
 ) as ModelThinkingLevel[];
 const effortIds = ["effort", "reasoning_effort", "reasoning"];
-// SDK presence is independent of whether a bare auto route was accepted.
-const autoListed = new WeakSet<Catalog>();
-
-function blankThinkingMap(): Record<ModelThinkingLevel, string | null> {
-  return { ...blankThinkingLevels };
-}
 
 function thinkingLevel(
   axis: string | undefined,
@@ -82,34 +87,26 @@ function buildItem(
     )
       ? "thinking"
       : undefined);
-  const groups = new Map<string, ModelVariant[]>();
   for (const variant of item.variants ?? []) {
-    if (
-      new Set(variant.params.map((param) => param.id)).size !==
-      variant.params.length
-    ) {
+    const { params } = variant;
+    if (new Set(params.map((param) => param.id)).size !== params.length)
       throw new Error(`Duplicate parameter id for ${item.id}`);
-    }
-    if (axis) {
-      const value = valueOf(variant, axis);
-      if (thinkingLevel(axis, value) === undefined) {
-        throw new Error(
-          `Unsupported ${axis} parameter ${JSON.stringify(value)} for ${item.id}`,
-        );
-      }
-    }
-    const fixed = variant.params
-      .filter((param) => param.id !== axis)
-      .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-    const key = JSON.stringify([
-      variant.isMaxMode === true,
-      fixed.map(({ id, value }) => [id, value]),
-    ]);
-    const group = groups.get(key) ?? [];
-    group.push(variant);
-    groups.set(key, group);
+    const value = valueOf(variant, axis);
+    if (axis && thinkingLevel(axis, value) === undefined)
+      throw new Error(
+        `Unsupported ${axis} parameter ${JSON.stringify(value)} for ${item.id}`,
+      );
   }
-  if (groups.size === 0) groups.set("opaque", []);
+  const groups = Map.groupBy(item.variants ?? [], ({ isMaxMode, params }) =>
+    JSON.stringify([
+      isMaxMode === true,
+      params
+        .filter((param) => param.id !== axis)
+        .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+        .map(({ id, value }) => [id, value]),
+    ]),
+  );
+  if (!groups.size) groups.set("opaque", []);
   const models: Catalog["models"] = [];
   const entries = new Map<string, CatalogEntry>();
   for (const variants of groups.values()) {
@@ -126,7 +123,9 @@ function buildItem(
         : { id: item.id },
       byThinking: {},
     };
-    const thinkingLevelMap = blankThinkingMap();
+    const thinkingLevelMap: Record<ModelThinkingLevel, string | null> = {
+      ...blankThinkingLevels,
+    };
     for (const variant of variants) {
       const effort = valueOf(variant, axis);
       const level = thinkingLevel(axis, effort);
@@ -192,12 +191,16 @@ function buildItem(
   return { models, entries };
 }
 
+const emptyCatalog = (autoListed: boolean): Catalog => ({
+  models: [],
+  entries: new Map(),
+  skipped: [],
+  autoListed,
+});
+
 export function buildCatalog(items: ModelListItem[]): Catalog {
-  const catalog: Catalog = { models: [], entries: new Map(), skipped: [] };
   const sdkIds = new Set(items.map((item) => item.id));
-  if (sdkIds.has("auto")) autoListed.add(catalog);
-  // The listing does not say which copy of a repeated id is current. Keep one
-  // copy only when every copy matches. Otherwise omit that id entirely.
+  const catalog = emptyCatalog(sdkIds.has("auto"));
   const accepted = new Map<string, ModelListItem>();
   const rejected = new Set<string>();
   for (const item of items) {
@@ -232,7 +235,6 @@ export function buildCatalog(items: ModelListItem[]): Catalog {
       );
     }
   }
-  // Check all claims before publishing routes; the first claim is not safer.
   for (const [sdkId, { models, entries }] of candidates) {
     const collision = [...entries.keys()].find((id) => collisions.has(id));
     if (collision !== undefined) {
@@ -247,17 +249,14 @@ export function buildCatalog(items: ModelListItem[]): Catalog {
   return catalog;
 }
 
+export const fallbackCatalog = () =>
+  buildCatalog([{ id: "auto", displayName: "Cursor Auto (SDK fallback)" }]);
+
 export function ensureAuto(catalog: Catalog): Catalog {
-  if (autoListed.has(catalog) || catalog.entries.has("auto")) return catalog;
-  const fallback = buildCatalog([
-    { id: "auto", displayName: "Cursor Auto (SDK fallback)" },
-  ]);
-  const autoModel = fallback.models[0];
-  const autoEntry = fallback.entries.get("auto");
-  if (autoModel && autoEntry) {
-    catalog.models.push(autoModel);
-    catalog.entries.set("auto", autoEntry);
-  }
+  if (catalog.autoListed || catalog.entries.has("auto")) return catalog;
+  const { models, entries } = fallbackCatalog();
+  catalog.models.push(...models);
+  for (const [id, entry] of entries) catalog.entries.set(id, entry);
   return catalog;
 }
 
@@ -267,107 +266,70 @@ export function serializeSelections(
   return Object.fromEntries(catalog.entries);
 }
 
-function isSelection(value: unknown): value is ModelSelection {
-  if (!value || typeof value !== "object") return false;
-  const selection = value as ModelSelection;
-  if (typeof selection.id !== "string" || !selection.id) return false;
-  if (
-    selection.maxMode !== undefined &&
-    typeof selection.maxMode !== "boolean"
-  ) {
-    return false;
-  }
-  if (selection.params === undefined) return true;
-  return (
-    Array.isArray(selection.params) &&
-    selection.params.every(
-      (param) =>
-        !!param &&
-        typeof param === "object" &&
-        typeof param.id === "string" &&
-        typeof param.value === "string",
-    )
+function knownThinkingLevels<T extends z.ZodType>(value: T) {
+  const shape = thinkingLevels.map((level) => [level, value.optional()]);
+  return z.object(
+    Object.fromEntries(shape) as Record<ModelThinkingLevel, z.ZodOptional<T>>,
   );
 }
 
-function isCatalogEntry(value: unknown): value is CatalogEntry {
-  if (!value || typeof value !== "object") return false;
-  const entry = value as CatalogEntry;
-  if (!isSelection(entry.defaultSelection)) return false;
-  if (!entry.byThinking || typeof entry.byThinking !== "object") return false;
-  return Object.values(entry.byThinking).every((selection) =>
-    isSelection(selection),
-  );
-}
+const selectionSchema = z.object({
+  id: z.string().min(1),
+  params: z.array(z.object({ id: z.string(), value: z.string() })).optional(),
+  maxMode: z.boolean().optional(),
+});
 
-function isStoredPiModel(
-  value: unknown,
-): value is Omit<
-  Extract<Catalog["models"][number], { reasoning: boolean }>,
-  "api" | "provider" | "baseUrl"
-> {
-  if (!value || typeof value !== "object") return false;
-  const model = value as {
-    id?: unknown;
-    name?: unknown;
-    type?: unknown;
-    reasoning?: unknown;
-    input?: unknown;
-    contextWindow?: unknown;
-    maxTokens?: unknown;
-    cost?: unknown;
-  };
-  if (model.type !== undefined && model.type !== "chat") return false;
-  return (
-    typeof model.id === "string" &&
-    typeof model.name === "string" &&
-    typeof model.reasoning === "boolean" &&
-    Array.isArray(model.input) &&
-    typeof model.contextWindow === "number" &&
-    typeof model.maxTokens === "number" &&
-    !!model.cost &&
-    typeof model.cost === "object"
-  );
-}
+const catalogEntrySchema = z.object({
+  defaultSelection: selectionSchema,
+  byThinking: knownThinkingLevels(selectionSchema),
+});
+
+const legacyCompatibleModelSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  type: z.literal("chat").optional(),
+  reasoning: z.boolean(),
+  thinkingLevelMap: knownThinkingLevels(z.string().nullable()).optional(),
+  input: z.array(z.enum(["text", "image"])),
+  cost: z.object({
+    input: z.number(),
+    output: z.number(),
+    cacheRead: z.number(),
+    cacheWrite: z.number(),
+  }),
+  contextWindow: z.number(),
+  maxTokens: z.number(),
+});
+
+const storedCatalogEnvelopeSchema = z.object({
+  models: z.array(z.unknown()),
+  cursorSdkSelections: z.record(z.string(), z.unknown()),
+  cursorSdkAutoOmitted: z.unknown().optional(),
+});
 
 export function catalogFromStored(stored: unknown): Catalog | undefined {
-  if (!stored || typeof stored !== "object") return undefined;
-  const record = stored as {
-    models?: unknown;
-    cursorSdkSelections?: unknown;
-    cursorSdkAutoOmitted?: unknown;
-  };
-  if (
-    !Array.isArray(record.models) ||
-    !record.cursorSdkSelections ||
-    typeof record.cursorSdkSelections !== "object"
-  ) {
-    return undefined;
-  }
-  const selections = record.cursorSdkSelections as Record<string, unknown>;
-  const catalog: Catalog = { models: [], entries: new Map(), skipped: [] };
-  // Preserve a saved omission and don't treat a damaged auto row as absence.
-  if (
-    record.cursorSdkAutoOmitted === true ||
-    Object.hasOwn(selections, "auto")
-  ) {
-    autoListed.add(catalog);
-  }
-  for (const model of record.models) {
-    if (model && typeof model === "object" && model.id === "auto") {
-      autoListed.add(catalog);
-    }
-    if (!isStoredPiModel(model)) continue;
-    const entry = selections[model.id];
-    if (!isCatalogEntry(entry)) continue;
-    // The legacy ProviderConfig stored rows without native model metadata.
+  const record = storedCatalogEnvelopeSchema.safeParse(stored);
+  if (!record.success) return undefined;
+  const { models, cursorSdkSelections, cursorSdkAutoOmitted } = record.data;
+  const catalog = emptyCatalog(
+    cursorSdkAutoOmitted === true ||
+      Object.hasOwn(cursorSdkSelections, "auto") ||
+      models.some((row) => (row as { id?: unknown } | null)?.id === "auto"),
+  );
+  for (const row of models) {
+    const model = legacyCompatibleModelSchema.safeParse(row);
+    if (!model.success) continue;
+    const entry = catalogEntrySchema.safeParse(
+      cursorSdkSelections[model.data.id],
+    );
+    if (!entry.success) continue;
     catalog.models.push({
-      ...model,
+      ...model.data,
       api: CURSOR_SDK_API,
       provider: CURSOR_SDK_PROVIDER,
       baseUrl: CURSOR_SDK_BASE_URL,
     });
-    catalog.entries.set(model.id, entry);
+    catalog.entries.set(model.data.id, entry.data);
   }
   if (!catalog.models.length) return undefined;
   return ensureAuto(catalog);
@@ -380,20 +342,11 @@ export function resolveSelection(
 ): ModelSelection {
   const entry = catalog.entries.get(modelId);
   if (!entry) throw new Error(`Unknown model: ${modelId}`);
-  if (Object.keys(entry.byThinking).length > 0) {
-    // Pi omits reasoning when Thinking is off. Use that route when the model
-    // advertises one. Otherwise keep the SDK's default variant.
-    if (thinking === undefined || thinking === "off") {
-      const off = entry.byThinking.off;
-      if (off) return structuredClone(off);
-      return structuredClone(entry.defaultSelection);
-    }
-    const selection = entry.byThinking[thinking];
-    if (!selection) throw new Error(`Unsupported thinking level: ${thinking}`);
-    return structuredClone(selection);
-  }
-  if (thinking !== undefined && thinking !== "off") {
-    throw new Error(`Unsupported thinking level: ${thinking}`);
-  }
-  return structuredClone(entry.defaultSelection);
+  // Pi omits reasoning when Thinking is off.
+  const selection =
+    thinking === undefined || thinking === "off"
+      ? (entry.byThinking.off ?? entry.defaultSelection)
+      : entry.byThinking[thinking];
+  if (!selection) throw new Error(`Unsupported thinking level: ${thinking}`);
+  return structuredClone(selection);
 }

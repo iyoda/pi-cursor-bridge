@@ -3,8 +3,6 @@ import { writeFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 
 /**
- * Preserve the release filename. A different build of the same version lives
- * outside the release glob and repeated builds reuse the same candidate.
  * @param {string} archive
  * @param {string} directory
  */

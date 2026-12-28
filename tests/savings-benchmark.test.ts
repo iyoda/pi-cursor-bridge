@@ -1,345 +1,217 @@
-import { expect, it } from "vitest";
-import { isDeepStrictEqual } from "node:util";
-import type { ToolResultMessage } from "@earendil-works/pi-ai";
-import {
-  createAgentSession,
-  DefaultResourceLoader,
-  SessionManager,
-  SettingsManager,
-} from "@earendil-works/pi-coding-agent";
+import { expect, it, vi } from "vitest";
 import { runCompletion, type SendMetrics } from "../src/bridge.js";
-import type { BridgeRun } from "../src/run-contract.js";
 import type { ProviderDependencies } from "../src/provider.js";
+import { fakeSdk, never, range } from "./kit.js";
 import { withOfflinePiSession } from "./offline-session.js";
 
-const turns = [0, 1, 2, 3, 4, 5];
+const turns = 6;
 const errorTurn = 4;
-const resultText = (turn: number) =>
-  `先${turn}:` + '結果🙂"\\\n'.repeat(2400) + ":末";
+const isFollowUp = ({ n }: { n: number }) => n % 2 === 1;
 const callId = (turn: number) => `benchmark-call-${turn}`;
-const schemaText = "説明🙂: 合成データの項目と制約。".repeat(24);
-const tools = Array.from({ length: 8 }, (_, index) => ({
+const content = (turn: number) => [
+  {
+    type: "text" as const,
+    text: `先${turn}:` + '結果🙂"\\\n'.repeat(2400) + ":末",
+  },
+];
+const description = "説明🙂: 合成データの項目と制約。".repeat(24);
+const definitions = range(8).map((index) => ({
   name: `synthetic_${index}`,
-  label: `Synthetic ${index}`,
-  description: schemaText,
+  description,
   parameters: {
     type: "object",
     properties: {
-      turn: { type: "integer", description: schemaText },
-      filter: { type: "string", description: schemaText },
+      turn: { type: "integer", description },
+      filter: { type: "string", description },
     },
     required: ["turn"],
   },
-  async execute(_id: string, args: { turn: number }) {
+}));
+const customTools = definitions.map((definition) => ({
+  ...definition,
+  label: definition.name,
+  async execute(_id: string, { turn }: { turn: number }) {
     return {
-      content: content(args.turn),
+      content: content(turn),
       details: null,
-      isError: args.turn === errorTurn,
+      isError: turn === errorTurn,
     };
   },
 }));
-const toolDefinitions = tools.map(({ name, description, parameters }) => ({
-  name,
-  description,
-  parameters,
-}));
-const content = (turn: number) => [
-  { type: "text" as const, text: resultText(turn) },
-];
 
-const modes = {
-  baseline: {},
-  combined: {
-    trimToolResults: true,
-    toolResultLimit: 8192,
-    compactToolDefinitions: true,
-  },
-  stablePrefix: { stablePrefix: true },
-  oldResultsCap: { trimToolResults: true, toolResultLimit: 8192 },
-  compactSchema: { compactToolDefinitions: true },
-} satisfies Record<string, ProviderDependencies["savings"]>;
-type Mode = keyof typeof modes;
+type Message = {
+  role: string;
+  toolCallId?: string;
+  toolName?: string;
+  content: { text: string }[];
+  isError?: boolean;
+};
 type Replay = {
   instructions?: string;
-  transcript: {
-    role: string;
-    toolCallId?: string;
-    toolName?: string;
-    content: unknown;
-    isError?: boolean;
-  }[];
+  transcript: Message[];
   tools: { name: string }[];
 };
 const utf8 = (value: string) => Buffer.byteLength(value, "utf8");
 const jsonBytes = (value: unknown) => utf8(JSON.stringify(value) ?? "");
+const total = (values: number[]) => values.reduce((sum, n) => sum + n, 0);
+const reporting = process.env.P2_SAVINGS_REPORT === "1";
 
-async function measure(mode: Mode) {
+async function measure(
+  mode: string,
+  savings: NonNullable<ProviderDependencies["savings"]>,
+) {
   const metrics: SendMetrics[] = [];
-  const timings: object[] = [];
-  const observed: SendMetrics[] = [];
-  const preservation: boolean[] = [];
-  const toolDefinitionsMatch: boolean[] = [];
-  let previous: Buffer | undefined;
-  let commonPrefixBytes = 0;
-  const expectedReplayTools =
-    "compactToolDefinitions" in modes[mode]
-      ? tools.map(({ name }) => ({ name }))
-      : toolDefinitions;
-  const checkResults = (replay: Replay, turn: number, followUp: boolean) => {
-    const results = replay.transcript.filter(
-      ({ role }) => role === "toolResult",
-    );
-    return (
-      results.length === turn + Number(followUp) &&
-      results.every((result, index) => {
-        if (
-          result.toolCallId !== callId(index) ||
-          result.toolName !== tools[0]!.name ||
-          result.isError !== (index === errorTurn)
-        )
-          return false;
-        if (
-          !("trimToolResults" in modes[mode]) ||
-          index === turn ||
-          index === errorTurn
-        )
-          return isDeepStrictEqual(result.content, content(index));
-        const text = (result.content as { text: string }[])[0]?.text;
-        return (
-          typeof text === "string" &&
-          text.includes("historical tool output omitted") &&
-          text.startsWith(`先${index}:`) &&
-          text.endsWith(":末") &&
-          !text.includes("�") &&
-          utf8(text) <= 8192
-        );
-      })
-    );
-  };
-
+  const usages: object[] = [];
+  const sdk = fakeSdk({
+    async send(sent) {
+      if (isFollowUp(sent)) return sent.text("完了🙂");
+      const turn = sent.n / 2;
+      void sent.call("synthetic_0", { turn }, callId(turn));
+      await sent.start(callId(turn));
+    },
+    wait: async (sent) =>
+      isFollowUp(sent) ? { result: "完了🙂".repeat(500) } : never(),
+  });
   await withOfflinePiSession(
     "pi-cursor-p2-",
     {
-      savings: modes[mode],
+      savings,
       measurePayload: true,
       listModels: async () => [],
-      login: async () => {
-        throw new Error("Offline benchmark cannot log in");
-      },
+      login: vi.fn(),
       complete: (request) =>
         runCompletion(request, {
-          noteUsage(usage, attempt) {
-            timings.push({ event: "cursor-sdk-usage", ...usage, ...attempt });
-          },
-          noteSend: (event) => {
-            metrics.push(event);
-          },
-          async createAgent(options) {
-            const registered = options.local?.customTools ?? {};
-            return {
-              async send(prompt, opts) {
-                const turn = Math.floor(observed.length / 2);
-                const followUp = observed.length % 2 === 1;
-                const bytes = Buffer.from(prompt);
-                if (previous) {
-                  let shared = 0;
-                  const length = Math.min(previous.length, bytes.length);
-                  while (shared < length && previous[shared] === bytes[shared])
-                    shared++;
-                  commonPrefixBytes += shared;
-                }
-                previous = bytes;
-                const newline = prompt.indexOf("\n");
-                const json = prompt.slice(0, newline);
-                const replay = JSON.parse(json) as Replay;
-                const instructionsBytes = jsonBytes(replay.instructions);
-                const promptToolsBytes = jsonBytes(replay.tools);
-                const historyBytes = replay.transcript
-                  .filter(({ role }) => role !== "toolResult")
-                  .reduce((sum, msg) => sum + jsonBytes(msg), 0);
-                const toolResultsBytes = replay.transcript
-                  .filter(({ role }) => role === "toolResult")
-                  .reduce((sum, msg) => sum + jsonBytes(msg), 0);
-                observed.push({
-                  promptBytes: utf8(prompt),
-                  promptBreakdown: {
-                    instructionsBytes,
-                    historyBytes,
-                    toolResultsBytes,
-                    promptToolsBytes,
-                    harnessNotesBytes: utf8(prompt.slice(newline + 1)),
-                    framingBytes:
-                      utf8(json) +
-                      1 -
-                      instructionsBytes -
-                      historyBytes -
-                      toolResultsBytes -
-                      promptToolsBytes,
-                  },
-                  sdkCustomToolsJsonBytes: jsonBytes(registered),
-                  toolCount: Object.keys(registered).length,
-                });
-                preservation.push(checkResults(replay, turn, followUp));
-                toolDefinitionsMatch.push(
-                  isDeepStrictEqual(replay.tools, expectedReplayTools) &&
-                    toolDefinitions.every(
-                      ({ name, description, parameters }, index) => {
-                        const tool = registered[name];
-                        return (
-                          tool?.description === description &&
-                          isDeepStrictEqual(tool.inputSchema, parameters)
-                        );
-                      },
-                    ),
-                );
-
-                let status: BridgeRun["status"] = followUp
-                  ? "finished"
-                  : "running";
-                if (!followUp) {
-                  const id = callId(turn);
-                  const tool = registered.synthetic_0;
-                  if (!tool)
-                    throw new Error("Missing synthetic tool registration");
-                  void Promise.resolve(
-                    tool.execute({ turn }, { toolCallId: id }),
-                  ).catch(() => {});
-                  await opts?.onDelta?.({
-                    update: {
-                      type: "tool-call-started",
-                      callId: id,
-                      modelCallId: id,
-                      toolCall: { type: "shell", args: { command: "true" } },
-                    },
-                  });
-                } else
-                  await opts?.onDelta?.({
-                    update: { type: "text-delta", text: "完了🙂" },
-                  });
-                const run: BridgeRun = {
-                  get status() {
-                    return status;
-                  },
-                  async cancel() {
-                    status = "cancelled";
-                  },
-                  async wait() {
-                    if (!followUp) return new Promise<never>(() => {});
-                    return {
-                      id: callId(turn),
-                      status: "finished",
-                      result: "完了🙂".repeat(500),
-                    };
-                  },
-                  usage: undefined,
-                  async *stream() {},
-                };
-                return run;
-              },
-              async [Symbol.asyncDispose]() {},
-            };
-          },
+          createAgent: sdk.createAgent,
+          noteSend: (sent) => metrics.push(sent),
+          noteUsage: (usage, attempt) =>
+            usages.push({
+              event: "cursor-sdk-usage",
+              ...usage,
+              ...attempt,
+              mode,
+            }),
         }),
     },
-    async ({ directory, runtime }) => {
-      // The shared fixture supplies the isolated runtime; this session needs custom tools.
-      const settings = SettingsManager.inMemory({
-        compaction: { enabled: false },
-        retry: { enabled: false },
-      });
-      const resourceLoader = new DefaultResourceLoader({
-        cwd: directory,
-        agentDir: directory,
-        settingsManager: settings,
-        noExtensions: true,
-        noSkills: true,
-        noPromptTemplates: true,
-        noThemes: true,
-        noContextFiles: true,
-        systemPrompt: "合成ケース。",
-      });
-      await resourceLoader.reload();
-      const { session } = await createAgentSession({
-        cwd: directory,
-        agentDir: directory,
-        modelRuntime: runtime,
+    async ({ runtime, start }) => {
+      const { session } = await start({
         model: runtime.getModel("cursor-sdk", "auto")!,
         thinkingLevel: "off",
-        noTools: "builtin",
-        tools: tools.map(({ name }) => name),
-        customTools: tools,
-        settingsManager: settings,
-        resourceLoader,
-        sessionManager: SessionManager.inMemory(directory),
+        customTools,
+        systemPrompt: "合成ケース。",
       });
-      try {
-        for (const turn of turns) {
-          await session.prompt(`手順${turn}: ${"合成会話🙂".repeat(500)}`);
-          expect(session.messages.at(-1)).toMatchObject({
-            role: "assistant",
-            stopReason: "stop",
-          });
-        }
-        const retained = session.messages.filter(
-          (message): message is ToolResultMessage =>
-            message.role === "toolResult",
-        );
-        expect(retained).toHaveLength(turns.length);
-        expect(
-          retained.every(
-            (result, index) =>
-              result.toolCallId === callId(index) &&
-              result.isError === (index === errorTurn) &&
-              isDeepStrictEqual(result.content, content(index)),
-          ),
-        ).toBe(true);
-      } finally {
-        session.dispose();
+      for (const turn of range(turns)) {
+        await session.prompt(`手順${turn}: ${"合成会話🙂".repeat(500)}`);
+        expect(session.messages.at(-1)).toMatchObject({
+          role: "assistant",
+          stopReason: "stop",
+        });
       }
+      expect(
+        session.messages.filter(({ role }) => role === "toolResult"),
+      ).toEqual(
+        range(turns).map((turn) =>
+          expect.objectContaining({
+            toolCallId: callId(turn),
+            isError: turn === errorTurn,
+            content: content(turn),
+          }),
+        ),
+      );
     },
   );
-  expect(observed).toHaveLength(turns.length * 2);
-  expect(metrics).toHaveLength(observed.length);
-  expect(metrics).toEqual(observed);
-  expect(preservation, `${mode}: tool result preservation`).toEqual(
-    observed.map(() => true),
-  );
-  expect(toolDefinitionsMatch, `${mode}: replay and registered tools`).toEqual(
-    observed.map(() => true),
-  );
-  expect(metrics.every(({ toolCount }) => toolCount === tools.length)).toBe(
-    true,
-  );
-  const totals = {
-    attempts: metrics.length,
-    promptBytes: 0,
-    historyBytes: 0,
-    toolResultsBytes: 0,
-    promptToolsBytes: 0,
-    sdkCustomToolsJsonBytes: 0,
-  };
-  for (const event of metrics) {
-    totals.promptBytes += event.promptBytes;
-    totals.historyBytes += event.promptBreakdown!.historyBytes;
-    totals.toolResultsBytes += event.promptBreakdown!.toolResultsBytes;
-    totals.promptToolsBytes += event.promptBreakdown!.promptToolsBytes;
-    totals.sdkCustomToolsJsonBytes += event.sdkCustomToolsJsonBytes;
+
+  expect(metrics).toHaveLength(turns * 2);
+  expect(usages).toHaveLength(turns * 2);
+  let previous = Buffer.alloc(0);
+  let commonPrefixBytes = 0;
+  for (const { n, prompt, options } of sdk.turns) {
+    const newline = prompt.indexOf("\n");
+    const json = prompt.slice(0, newline);
+    const { instructions, transcript, tools } = JSON.parse(json) as Replay;
+    const registered = options.local!.customTools!;
+    const results = transcript.filter(({ role }) => role === "toolResult");
+    const history = transcript.filter(({ role }) => role !== "toolResult");
+    const parts = {
+      instructionsBytes: jsonBytes(instructions),
+      historyBytes: total(history.map(jsonBytes)),
+      toolResultsBytes: total(results.map(jsonBytes)),
+      promptToolsBytes: jsonBytes(tools),
+    };
+    const label = `${mode}: send ${n}`;
+    expect(metrics[n], label).toEqual({
+      promptBytes: utf8(prompt),
+      promptBreakdown: {
+        ...parts,
+        harnessNotesBytes: utf8(prompt.slice(newline + 1)),
+        framingBytes: utf8(json) + 1 - total(Object.values(parts)),
+      },
+      sdkCustomToolsJsonBytes: jsonBytes(registered),
+      toolCount: definitions.length,
+    });
+
+    expect(tools, label).toEqual(
+      savings.compactToolDefinitions
+        ? definitions.map(({ name }) => ({ name }))
+        : definitions,
+    );
+    for (const { name, description, parameters } of definitions)
+      expect(registered[name], label).toEqual(
+        expect.objectContaining({ description, inputSchema: parameters }),
+      );
+
+    const turn = Math.floor(n / 2);
+    expect(results, label).toHaveLength(turn + Number(isFollowUp({ n })));
+    for (const [index, result] of results.entries()) {
+      expect(result, label).toMatchObject({
+        toolCallId: callId(index),
+        toolName: "synthetic_0",
+        isError: index === errorTurn,
+      });
+      if (!savings.trimToolResults || [turn, errorTurn].includes(index)) {
+        expect(result.content, label).toEqual(content(index));
+        continue;
+      }
+      const { text } = result.content[0]!;
+      expect(text, label).toMatch(
+        new RegExp(`^先${index}:.*historical tool output omitted.*:末$`, "s"),
+      );
+      expect(text, label).not.toContain("�");
+      expect(utf8(text), label).toBeLessThanOrEqual(8192);
+    }
+
+    const bytes = Buffer.from(prompt);
+    let shared = 0;
+    while (shared < previous.length && previous[shared] === bytes[shared])
+      shared++;
+    commonPrefixBytes += shared;
+    previous = bytes;
   }
-  expect(timings).toHaveLength(metrics.length);
-  if (process.env.P2_SAVINGS_REPORT === "1")
-    for (const timing of timings)
-      console.info(JSON.stringify({ ...timing, mode }));
-  return { ...totals, commonPrefixBytes };
+
+  if (reporting)
+    for (const usage of usages) console.info(JSON.stringify(usage));
+  const sum = (size: (sent: SendMetrics) => number) => total(metrics.map(size));
+  return {
+    attempts: metrics.length,
+    promptBytes: sum((sent) => sent.promptBytes),
+    historyBytes: sum((sent) => sent.promptBreakdown!.historyBytes),
+    toolResultsBytes: sum((sent) => sent.promptBreakdown!.toolResultsBytes),
+    promptToolsBytes: sum((sent) => sent.promptBreakdown!.promptToolsBytes),
+    sdkCustomToolsJsonBytes: sum((sent) => sent.sdkCustomToolsJsonBytes),
+    commonPrefixBytes,
+  };
 }
 
 it("benchmarks independent replay savings at the offline SDK send boundary", async () => {
-  const baseline = await measure("baseline");
-  const stablePrefix = await measure("stablePrefix");
-  const oldResultsCap = await measure("oldResultsCap");
-  const compactSchema = await measure("compactSchema");
-  const combined = await measure("combined");
-  const saved = (variant: typeof baseline) =>
-    baseline.promptBytes - variant.promptBytes;
+  const cap = { trimToolResults: true, toolResultLimit: 8192 };
+  const names = { compactToolDefinitions: true };
+  const baseline = await measure("baseline", {});
+  const stablePrefix = await measure("stablePrefix", { stablePrefix: true });
+  const oldResultsCap = await measure("oldResultsCap", cap);
+  const compactSchema = await measure("compactSchema", names);
+  const combined = await measure("combined", { ...cap, ...names });
+  const saved = ({ promptBytes }: typeof baseline) =>
+    baseline.promptBytes - promptBytes;
+
   expect(stablePrefix.commonPrefixBytes).toBeGreaterThan(
     baseline.commonPrefixBytes,
   );
@@ -347,22 +219,21 @@ it("benchmarks independent replay savings at the offline SDK send boundary", asy
     ...baseline,
     commonPrefixBytes: stablePrefix.commonPrefixBytes,
   });
+  for (const [variant, part] of [
+    [oldResultsCap, "toolResultsBytes"],
+    [compactSchema, "promptToolsBytes"],
+  ] as const) {
+    expect(saved(variant)).toBeGreaterThan(0);
+    expect(variant).toEqual({
+      ...baseline,
+      promptBytes: variant.promptBytes,
+      [part]: baseline[part] - saved(variant),
+      commonPrefixBytes: variant.commonPrefixBytes,
+    });
+  }
   expect(saved(combined)).toBe(saved(oldResultsCap) + saved(compactSchema));
-  expect(saved(oldResultsCap)).toBeGreaterThan(0);
-  expect(saved(compactSchema)).toBeGreaterThan(0);
-  expect(oldResultsCap).toEqual({
-    ...baseline,
-    promptBytes: baseline.promptBytes - saved(oldResultsCap),
-    toolResultsBytes: baseline.toolResultsBytes - saved(oldResultsCap),
-    commonPrefixBytes: oldResultsCap.commonPrefixBytes,
-  });
-  expect(compactSchema).toEqual({
-    ...baseline,
-    promptBytes: baseline.promptBytes - saved(compactSchema),
-    promptToolsBytes: baseline.promptToolsBytes - saved(compactSchema),
-    commonPrefixBytes: compactSchema.commonPrefixBytes,
-  });
-  if (process.env.P2_SAVINGS_REPORT === "1") {
+
+  if (reporting) {
     const report = (variant: typeof baseline) => ({
       ...variant,
       savedPromptBytes: saved(variant),
