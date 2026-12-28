@@ -72,7 +72,15 @@ export function readConfig(
   const mode = get("PARK_TOOL") ?? d.parkTool;
   if (mode !== "multi" && mode !== "1" && mode !== "0")
     onInvalid?.("PARK_TOOL");
-  const thinking = get("SUMMARY_THINKING");
+  const thinking = get("SUMMARY_THINKING") ?? d.summaryThinking;
+  const summaryThinking =
+    thinking === "off" ||
+    thinking === "minimal" ||
+    thinking === "low" ||
+    thinking === "medium"
+      ? thinking
+      : d.summaryThinking;
+  if (thinking !== summaryThinking) onInvalid?.("SUMMARY_THINKING");
   // Never turn a malformed explicit safety limit into the wider new default.
   const explicitRun = get("MAX_CALLS") !== undefined;
   const maxCalls = explicitRun ? integer("MAX_CALLS", 32, 1, 64) : d.maxCalls;
@@ -96,13 +104,7 @@ export function readConfig(
     payloadMetrics: flag("PAYLOAD_METRICS", d.payloadMetrics),
     trace: flag("TRACE", d.trace),
     splitUsage: flag("SPLIT_USAGE", d.splitUsage),
-    summaryThinking:
-      thinking === "off" ||
-      thinking === "minimal" ||
-      thinking === "low" ||
-      thinking === "medium"
-        ? thinking
-        : d.summaryThinking,
+    summaryThinking,
     summaryTargetChars:
       get("SUMMARY_TARGET_CHARS") === "0"
         ? 0

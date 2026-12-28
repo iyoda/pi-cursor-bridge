@@ -151,6 +151,7 @@ it("reports only recognized invalid setting names and keeps conservative fallbac
   const config = readConfig(
     {
       PI_CURSOR_SDK_PARK_TOOL: "invalid",
+      PI_CURSOR_SDK_SUMMARY_THINKING: "high",
       PI_CURSOR_SDK_TRACE: "yes",
       PI_CURSOR_SDK_MAX_BATCH: "0",
       PI_CURSOR_SDK_MAX_CALLS: "1e2",
@@ -163,10 +164,12 @@ it("reports only recognized invalid setting names and keeps conservative fallbac
     "MAX_BATCH",
     "MAX_CALLS",
     "PARK_TOOL",
+    "SUMMARY_THINKING",
     "TRACE",
   ]);
   expect(config).toMatchObject({
     parkTool: "0",
+    summaryThinking: "inherit",
     trace: false,
     maxBatch: 8,
     maxCalls: 32,
@@ -183,4 +186,17 @@ it("reports only recognized invalid setting names and keeps conservative fallbac
     },
   );
   expect(valid.maxBatch).toBe(2);
+  for (const level of [
+    undefined,
+    "inherit",
+    "off",
+    "minimal",
+    "low",
+    "medium",
+  ]) {
+    const config = readConfig({ PI_CURSOR_SDK_SUMMARY_THINKING: level }, () => {
+      throw Error("Unexpected summary Thinking warning");
+    });
+    expect(config.summaryThinking).toBe(level ?? "inherit");
+  }
 });
