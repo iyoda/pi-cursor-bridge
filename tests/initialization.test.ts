@@ -1,253 +1,129 @@
-import { setImmediate as realSetImmediate } from "node:timers";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  runCompletion,
-  type CompletionDependencies,
-  type WorkspaceRemovalHooks,
-} from "../src/bridge.js";
-import type { BridgeAgent } from "../src/run-contract.js";
+import { setImmediate as nextTurn } from "node:timers/promises";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { defaultWorkspaceRemoval } from "../src/agent-owner.js";
+import { runCompletion } from "../src/bridge.js";
+import type { CompletionRequest } from "../src/run-contract.js";
 
-const fs = vi.hoisted(() => ({
-  mkdtemp: vi.fn(),
-  rm: vi.fn(),
-  stat: vi.fn(),
-}));
-vi.mock("node:fs/promises", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:fs/promises")>()),
-  mkdtemp: fs.mkdtemp,
-  rm: fs.rm,
-  stat: fs.stat,
+const fs = vi.hoisted(() => ({ mkdtemp: vi.fn(), rm: vi.fn(), stat: vi.fn() }));
+vi.mock("node:fs/promises", async (original) => ({
+  ...(await original<typeof import("node:fs/promises")>()),
+  ...fs,
 }));
 
-const missing = () => Object.assign(new Error("ENOENT"), { code: "ENOENT" });
-const removalOptions = {
-  recursive: true,
-  force: true,
-  maxRetries: 5,
-  retryDelay: 20,
-};
-
-function testRemoval(): WorkspaceRemovalHooks {
-  return {
-    schedule(callback, ms) {
-      return setTimeout(callback, ms);
+const workspace = "/virtual/private-workspace";
+const errno = (code: string) => Object.assign(Error(code), { code });
+const createAgent = vi.fn();
+const complete = (request: Partial<CompletionRequest>) =>
+  runCompletion(
+    {
+      apiKey: "test-key",
+      model: { id: "auto" },
+      prompt: "hello",
+      tools: [],
+      ...request,
     },
-    remove(path) {
-      return fs.rm(path, removalOptions);
+    {
+      createAgent,
+      workspaceRemoval: {
+        ...defaultWorkspaceRemoval,
+        schedule: (callback, ms) => setTimeout(callback, ms),
+      },
     },
-  };
+  );
+async function drain() {
+  for (let turn = 0; turn < 10; turn++) await nextTurn();
 }
-
-function deps(
-  createAgent: CompletionDependencies["createAgent"],
-): CompletionDependencies {
-  return { createAgent, workspaceRemoval: testRemoval() };
-}
-
-async function drainRemoval(): Promise<void> {
-  for (let turn = 0; turn < 10; turn += 1) {
-    await new Promise<void>((resolve) => {
-      realSetImmediate(resolve);
-    });
-  }
-}
-
-let previousDataDir: string | undefined;
 
 beforeEach(() => {
   vi.useFakeTimers();
-  previousDataDir = process.env.CURSOR_DATA_DIR;
-  process.env.CURSOR_DATA_DIR = "/virtual/cursor-data";
-  fs.mkdtemp.mockReset().mockResolvedValue("/virtual/private-workspace");
+  fs.mkdtemp.mockReset().mockResolvedValue(workspace);
   fs.rm.mockReset().mockResolvedValue(undefined);
-  fs.stat.mockReset().mockRejectedValue(missing());
+  fs.stat.mockReset().mockRejectedValue(errno("ENOENT"));
 });
 afterEach(async () => {
-  await drainRemoval();
-  await vi.advanceTimersByTimeAsync(1_000);
+  await drain();
+  await vi.advanceTimersByTimeAsync(1000);
   vi.useRealTimers();
-  if (previousDataDir === undefined) delete process.env.CURSOR_DATA_DIR;
-  else process.env.CURSOR_DATA_DIR = previousDataDir;
+  expect(createAgent).not.toHaveBeenCalled();
 });
 
-const request = {
-  apiKey: "test-key",
-  model: { id: "auto" },
-  prompt: "hello",
-  tools: [],
-};
-
-describe("completion initialization cleanup", () => {
-  it.each(["abort", "deadline"])(
-    "interrupts workspace acquisition on %s and removes a late workspace",
-    async (mode) => {
-      let release!: (path: string) => void;
-      fs.mkdtemp.mockImplementation(
-        () =>
-          new Promise<string>((resolve) => {
-            release = resolve;
-          }),
-      );
-      const controller = new AbortController();
-      const createAgent = vi.fn<() => Promise<BridgeAgent>>();
-      const pending = runCompletion(
-        { ...request, timeoutMs: 20, signal: controller.signal },
-        deps(createAgent),
-      );
-      const rejected = expect(pending).rejects.toThrow(/cancelled|timed out/);
-      if (mode === "abort") controller.abort(new Error("cancelled"));
-      else await vi.advanceTimersByTimeAsync(20);
-      await rejected;
-      expect(createAgent).not.toHaveBeenCalled();
-      expect(fs.rm).not.toHaveBeenCalled();
-      release("/virtual/late-workspace");
-      await drainRemoval();
-      expect(fs.rm).toHaveBeenNthCalledWith(
-        1,
-        "/virtual/late-workspace",
-        removalOptions,
-      );
-      await vi.advanceTimersByTimeAsync(1_000);
-      expect(fs.rm.mock.calls.map(([path]) => path)).toEqual(
-        Array(4).fill("/virtual/late-workspace"),
-      );
-    },
-  );
-
-  it("observes a workspace acquisition rejection after abort", async () => {
-    let reject!: (error: Error) => void;
-    fs.mkdtemp.mockImplementation(
-      () =>
-        new Promise((_resolve, fail) => {
-          reject = fail;
-        }),
-    );
+it.each(["cancelled", "timed out"])(
+  "removes a workspace that arrives late (request %s)",
+  async (reason) => {
+    const { promise, resolve } = Promise.withResolvers<string>();
+    fs.mkdtemp.mockReturnValue(promise);
     const controller = new AbortController();
-    const createAgent = vi.fn<() => Promise<BridgeAgent>>();
-    const pending = runCompletion(
-      { ...request, signal: controller.signal },
-      deps(createAgent),
-    );
-    const rejected = expect(pending).rejects.toThrow("cancelled");
-    controller.abort(new Error("cancelled"));
+    const { signal } = controller;
+    const rejected = expect(
+      complete({ timeoutMs: 20, signal }),
+    ).rejects.toThrow(reason);
+    if (reason === "cancelled") controller.abort(Error(reason));
+    else await vi.advanceTimersByTimeAsync(20);
     await rejected;
-    reject(new Error("late filesystem failure"));
-    await drainRemoval();
-    expect(createAgent).not.toHaveBeenCalled();
     expect(fs.rm).not.toHaveBeenCalled();
-    expect(vi.getTimerCount()).toBe(0);
-  });
-
-  it("clears the deadline when workspace acquisition fails", async () => {
-    fs.mkdtemp.mockRejectedValue(new Error("ENOSPC"));
-    const createAgent = vi.fn<() => Promise<BridgeAgent>>();
-    await expect(runCompletion(request, deps(createAgent))).rejects.toThrow(
-      "ENOSPC",
-    );
-    expect(createAgent).not.toHaveBeenCalled();
-    expect(fs.rm).not.toHaveBeenCalled();
-    expect(vi.getTimerCount()).toBe(0);
-  });
-
-  it("removes a recreated workspace on the later sweep clock", async () => {
-    const parameters: Record<string, unknown> = { type: "object" };
-    parameters.circular = parameters;
-    const createAgent = vi.fn<() => Promise<BridgeAgent>>();
-    await expect(
-      runCompletion(
-        {
-          ...request,
-          tools: [{ name: "read", description: "read", parameters }],
-        },
-        deps(createAgent),
-      ),
-    ).rejects.toThrow(/circular/i);
-    expect(createAgent).not.toHaveBeenCalled();
-    expect(fs.rm).toHaveBeenNthCalledWith(
-      1,
-      "/virtual/private-workspace",
-      removalOptions,
-    );
+    resolve(workspace);
+    await drain();
     expect(fs.rm).toHaveBeenCalledTimes(1);
-    expect(vi.getTimerCount()).toBe(3);
-    await vi.advanceTimersByTimeAsync(29);
-    expect(fs.rm).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(fs.rm).toHaveBeenCalledTimes(2);
-    await vi.advanceTimersByTimeAsync(170);
-    expect(fs.rm).toHaveBeenCalledTimes(3);
-    await vi.advanceTimersByTimeAsync(800);
-    expect(fs.rm).toHaveBeenCalledTimes(4);
-    expect(vi.getTimerCount()).toBe(0);
-  });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(fs.rm.mock.calls.map(([path]) => path)).toEqual(
+      Array(4).fill(workspace),
+    );
+  },
+);
 
-  it("retries workspace removal in real time while the SDK store still holds state", async () => {
-    const busy = Object.assign(
-      new Error(
-        "ENOTEMPTY: directory not empty, rmdir '/virtual/private-workspace/state'",
-      ),
-      { code: "ENOTEMPTY" },
-    );
-    fs.rm.mockRejectedValueOnce(busy);
-    const parameters: Record<string, unknown> = { type: "object" };
-    parameters.circular = parameters;
-    const createAgent = vi.fn<() => Promise<BridgeAgent>>();
-    const pending = runCompletion(
-      {
-        ...request,
-        tools: [{ name: "read", description: "read", parameters }],
-      },
-      deps(createAgent),
-    );
-    await expect(pending).rejects.toThrow(/circular/i);
-    expect(fs.rm).toHaveBeenNthCalledWith(
-      1,
-      "/virtual/private-workspace",
-      removalOptions,
-    );
-    expect(fs.rm).toHaveBeenNthCalledWith(
-      2,
-      "/virtual/private-workspace",
-      removalOptions,
-    );
-    expect(fs.rm).toHaveBeenCalledTimes(2);
-    expect(createAgent).not.toHaveBeenCalled();
-    expect(vi.getTimerCount()).toBe(3);
-  });
-
-  it("removes a workspace the SDK store recreates after rm returns", async () => {
-    let seen = 0;
-    fs.stat.mockImplementation(async (path: string) => {
-      if (path === "/virtual/private-workspace" && seen === 0) {
-        seen += 1;
-        return {};
-      }
-      throw missing();
-    });
-    const parameters: Record<string, unknown> = { type: "object" };
-    parameters.circular = parameters;
-    const createAgent = vi.fn<() => Promise<BridgeAgent>>();
-    await expect(
-      runCompletion(
-        {
-          ...request,
-          tools: [{ name: "read", description: "read", parameters }],
-        },
-        deps(createAgent),
-      ),
-    ).rejects.toThrow(/circular/i);
-    expect(fs.rm).toHaveBeenNthCalledWith(
-      1,
-      "/virtual/private-workspace",
-      removalOptions,
-    );
-    expect(fs.rm).toHaveBeenNthCalledWith(
-      2,
-      "/virtual/private-workspace",
-      removalOptions,
-    );
-    expect(fs.rm).toHaveBeenCalledTimes(2);
-    expect(createAgent).not.toHaveBeenCalled();
-    expect(vi.getTimerCount()).toBe(3);
-  });
+it("observes a workspace failure after an abort", async () => {
+  const { promise, reject } = Promise.withResolvers<string>();
+  fs.mkdtemp.mockReturnValue(promise);
+  const controller = new AbortController();
+  const rejected = expect(
+    complete({ signal: controller.signal }),
+  ).rejects.toThrow("cancelled");
+  controller.abort(Error("cancelled"));
+  await rejected;
+  reject(Error("late filesystem failure"));
+  await drain();
+  expect(fs.rm).not.toHaveBeenCalled();
+  expect(vi.getTimerCount()).toBe(0);
 });
+
+it("clears the deadline when it gets no workspace", async () => {
+  fs.mkdtemp.mockRejectedValue(errno("ENOSPC"));
+  await expect(complete({})).rejects.toThrow("ENOSPC");
+  expect(fs.rm).not.toHaveBeenCalled();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it.each<[label: string, removals: number, store?: () => void]>([
+  ["is idle", 1],
+  ["still writes", 2, () => fs.rm.mockRejectedValueOnce(errno("ENOTEMPTY"))],
+  ["recreates it", 2, () => fs.stat.mockResolvedValueOnce({})],
+])(
+  "removes the workspace and sweeps it later when the SDK store %s",
+  async (_, removals, store) => {
+    store?.();
+    const parameters: Record<string, unknown> = { type: "object" };
+    parameters.circular = parameters;
+    await expect(
+      complete({ tools: [{ name: "read", description: "read", parameters }] }),
+    ).rejects.toThrow(/circular/i);
+    expect(vi.getTimerCount()).toBe(3);
+    for (const [ms, sweeps] of [
+      [29, 0],
+      [1, 1],
+      [169, 1],
+      [1, 2],
+      [799, 2],
+      [1, 3],
+    ] as const) {
+      await vi.advanceTimersByTimeAsync(ms);
+      expect(fs.rm).toHaveBeenCalledTimes(removals + sweeps);
+    }
+    expect(vi.getTimerCount()).toBe(0);
+    expect(fs.rm.mock.calls).toEqual(
+      Array(removals + 3).fill([
+        workspace,
+        { recursive: true, force: true, maxRetries: 5, retryDelay: 20 },
+      ]),
+    );
+  },
+);

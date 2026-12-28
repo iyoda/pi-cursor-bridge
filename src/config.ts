@@ -1,135 +1,90 @@
-import { automaticThreshold, type RunCapacity } from "./run-capacity.js";
+import { automaticThreshold } from "./run-capacity.js";
 
-export interface BridgeConfig extends RunCapacity {
-  parkTool: "0" | "1" | "multi";
-  compactToolDefinitions: boolean;
-  trimToolResults: boolean;
-  reuseTextAgent: boolean;
-  stablePrefix: boolean;
-  runLimits: boolean;
-  payloadMetrics: boolean;
-  trace: boolean;
-  splitUsage: boolean;
-  summaryThinking: "inherit" | "off" | "minimal" | "low" | "medium";
-  summaryTargetChars: number;
-  textAgentIdleMs: number;
-  toolResultLimit: number;
-  maxRollovers: number;
-  preambleQuietMs: number;
-  mcpWaitMs: number;
-  cleanupTimeoutMs: number;
-}
-export const DEFAULT_CONFIG: Readonly<BridgeConfig> = Object.freeze({
-  parkTool: "multi",
-  compactToolDefinitions: true,
-  trimToolResults: true,
-  reuseTextAgent: true,
-  stablePrefix: false,
-  runLimits: false,
-  payloadMetrics: false,
-  trace: false,
-  splitUsage: true,
-  summaryThinking: "inherit",
-  summaryTargetChars: 6000,
-  textAgentIdleMs: 300_000,
-  toolResultLimit: 16_384,
-  maxBatch: null,
-  rolloverAt: 32,
-  maxCalls: 64,
-  maxRollovers: 3,
-  preambleQuietMs: 1_000,
-  mcpWaitMs: 6_000,
-  cleanupTimeoutMs: 5_000,
-});
+const integerIn = (min: number, max: number) => (raw: string) => {
+  const n = Number(raw);
+  return /^\d+$/.test(raw) && n >= min && n <= max ? n : undefined;
+};
 
 export function readConfig(
   env: NodeJS.ProcessEnv = process.env,
   onInvalid?: (name: string) => void,
-): Readonly<BridgeConfig> {
-  const get = (name: string) => env[`PI_CURSOR_SDK_${name}`];
-  const flag = (name: string, fallback: boolean) => {
-    const raw = get(name);
-    if (raw === undefined) return fallback;
-    if (raw !== "0" && raw !== "1") onInvalid?.(name);
-    return raw === "1";
-  };
-  const integer = (
+) {
+  function read<T>(
     name: string,
-    fallback: number,
-    min: number,
-    max: number,
-  ): number => {
-    const raw = get(name);
+    fallback: T,
+    parse: (raw: string) => T | undefined,
+    invalid = fallback,
+  ): T {
+    const raw = env[`PI_CURSOR_SDK_${name}`];
     if (raw === undefined) return fallback;
-    const n = Number(raw);
-    if (/^\d+$/.test(raw) && Number.isSafeInteger(n) && n >= min && n <= max)
-      return n;
-    onInvalid?.(name);
-    return fallback;
-  };
-  const d = DEFAULT_CONFIG;
-  const mode = get("PARK_TOOL") ?? d.parkTool;
-  if (mode !== "multi" && mode !== "1" && mode !== "0")
-    onInvalid?.("PARK_TOOL");
-  const thinking = get("SUMMARY_THINKING") ?? d.summaryThinking;
-  const summaryThinking =
-    thinking === "off" ||
-    thinking === "minimal" ||
-    thinking === "low" ||
-    thinking === "medium"
-      ? thinking
-      : d.summaryThinking;
-  if (thinking !== summaryThinking) onInvalid?.("SUMMARY_THINKING");
-  const explicitRun = get("MAX_CALLS") !== undefined;
-  const maxCalls = explicitRun ? integer("MAX_CALLS", 32, 1, 64) : d.maxCalls;
-  const maxBatch =
-    get("MAX_BATCH") === undefined
-      ? null
-      : Math.min(maxCalls, integer("MAX_BATCH", 8, 1, 64));
-  const threshold = explicitRun
-    ? automaticThreshold(maxCalls, maxBatch)
-    : d.rolloverAt;
+    const value = parse(raw);
+    if (value === undefined) onInvalid?.(name);
+    return value ?? invalid;
+  }
+  const flag = (name: string, fallback: boolean) =>
+    read(
+      name,
+      fallback,
+      (raw) => (raw === "1" ? true : raw === "0" ? false : undefined),
+      false,
+    );
+  const oneOf = <T extends string>(
+    name: string,
+    values: readonly [T, ...T[]],
+    invalid?: T,
+  ) => read(name, values[0], (raw) => values.find((v) => v === raw), invalid);
+
+  const parkTool = oneOf("PARK_TOOL", ["multi", "1", "0"], "0");
+  const summaryThinking = oneOf("SUMMARY_THINKING", [
+    "inherit",
+    "off",
+    "minimal",
+    "low",
+    "medium",
+  ]);
+  const maxCalls = read("MAX_CALLS", 64, integerIn(1, 64), 32);
+  const batch = read<number | null>("MAX_BATCH", null, integerIn(1, 64), 8);
+  const maxBatch = batch && Math.min(maxCalls, batch);
+  const threshold =
+    env.PI_CURSOR_SDK_MAX_CALLS === undefined
+      ? 32
+      : automaticThreshold(maxCalls, maxBatch);
   return Object.freeze({
-    parkTool: mode === "multi" || mode === "1" ? mode : "0",
-    compactToolDefinitions: flag(
-      "COMPACT_TOOL_DEFINITIONS",
-      d.compactToolDefinitions,
-    ),
-    trimToolResults: flag("TRIM_TOOL_RESULTS", d.trimToolResults),
-    reuseTextAgent: flag("REUSE_TEXT_AGENT", d.reuseTextAgent),
-    stablePrefix: flag("STABLE_PROMPT_PREFIX", d.stablePrefix),
-    runLimits: flag("RUN_LIMITS", d.runLimits),
-    payloadMetrics: flag("PAYLOAD_METRICS", d.payloadMetrics),
-    trace: flag("TRACE", d.trace),
-    splitUsage: flag("SPLIT_USAGE", d.splitUsage),
+    parkTool,
+    compactToolDefinitions: flag("COMPACT_TOOL_DEFINITIONS", true),
+    trimToolResults: flag("TRIM_TOOL_RESULTS", true),
+    reuseTextAgent: flag("REUSE_TEXT_AGENT", true),
+    stablePrefix: flag("STABLE_PROMPT_PREFIX", false),
+    runLimits: flag("RUN_LIMITS", false),
+    payloadMetrics: flag("PAYLOAD_METRICS", false),
+    trace: flag("TRACE", false),
+    splitUsage: flag("SPLIT_USAGE", true),
     summaryThinking,
-    summaryTargetChars:
-      get("SUMMARY_TARGET_CHARS") === "0"
-        ? 0
-        : integer("SUMMARY_TARGET_CHARS", d.summaryTargetChars, 1000, 32000),
-    textAgentIdleMs: integer(
-      "TEXT_AGENT_IDLE_MS",
-      d.textAgentIdleMs,
-      1000,
-      3600000,
+    summaryTargetChars: read("SUMMARY_TARGET_CHARS", 6000, (raw) =>
+      raw === "0" ? 0 : integerIn(1000, 32000)(raw),
     ),
-    toolResultLimit: integer(
+    textAgentIdleMs: read(
+      "TEXT_AGENT_IDLE_MS",
+      300_000,
+      integerIn(1000, 3_600_000),
+    ),
+    toolResultLimit: read(
       "TOOL_RESULT_LIMIT",
-      d.toolResultLimit,
-      1024,
-      262144,
+      16_384,
+      integerIn(1024, 262_144),
     ),
     maxBatch,
-    rolloverAt: Math.min(maxCalls, integer("ROLLOVER_AT", threshold, 1, 64)),
-    maxCalls,
-    maxRollovers: integer("MAX_ROLLOVERS", d.maxRollovers, 0, 16),
-    preambleQuietMs: integer("PREAMBLE_QUIET_MS", d.preambleQuietMs, 100, 5000),
-    mcpWaitMs: integer("MCP_WAIT_MS", d.mcpWaitMs, 250, 10_000),
-    cleanupTimeoutMs: integer(
-      "CLEANUP_TIMEOUT_MS",
-      d.cleanupTimeoutMs,
-      1000,
-      30000,
+    rolloverAt: Math.min(
+      maxCalls,
+      read("ROLLOVER_AT", threshold, integerIn(1, 64)),
     ),
+    maxCalls,
+    maxRollovers: read("MAX_ROLLOVERS", 3, integerIn(0, 16)),
+    preambleQuietMs: read("PREAMBLE_QUIET_MS", 1000, integerIn(100, 5000)),
+    mcpWaitMs: read("MCP_WAIT_MS", 6000, integerIn(250, 10_000)),
+    cleanupTimeoutMs: read("CLEANUP_TIMEOUT_MS", 5000, integerIn(1000, 30_000)),
   });
 }
+
+export type BridgeConfig = ReturnType<typeof readConfig>;
+export const DEFAULT_CONFIG = readConfig({});

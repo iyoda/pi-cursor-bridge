@@ -1,10 +1,32 @@
+import { createHash } from "node:crypto";
 import {
   getCurrentSystemPrompt,
   getCurrentTools,
   type TranscriptContext,
 } from "@earendil-works/pi-ai";
-
 import { DEFAULT_CONFIG } from "./config.js";
+
+export const hash = (value: unknown) =>
+  createHash("sha256").update(JSON.stringify(value)).digest("hex");
+
+export function openTranscript(entries: readonly unknown[]) {
+  const open = createHash("sha256").update("[");
+  let separator = "";
+  const transcript = {
+    append(more: readonly unknown[]) {
+      for (const entry of more) {
+        open.update(separator + JSON.stringify(entry));
+        separator = ",";
+      }
+      return transcript;
+    },
+    digest: () => open.copy().update("]").digest("hex"),
+  };
+  return transcript.append(entries);
+}
+
+export type Replay = ReturnType<typeof buildPrompt>;
+
 const OMISSION =
   "\n[... historical tool output omitted from this request ...]\n";
 

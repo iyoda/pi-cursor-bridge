@@ -1,7 +1,8 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { expect, it } from "vitest";
 import { z } from "zod";
-import { BatchState } from "../src/batch-state.js";
+import { createBatchState } from "../src/batch-state.js";
+import { trail } from "./kit.js";
 
 const read = (path: string) =>
   JSON.parse(readFileSync(new URL(path, import.meta.url), "utf8"));
@@ -55,152 +56,97 @@ const fixture = z.strictObject({
     .nullable(),
 });
 
-type Failure = NonNullable<z.infer<typeof fixture>["failure"]>;
-function dispatch(plan: number, width: number) {
-  const events = `step/list:${plan}/usage/end/step/${"mcp/".repeat(width)}list:${width}${"/call".repeat(width)}`;
-  return {
-    events,
-    announced: Math.max(plan, width),
-    handoff: width,
-    failure: null,
-  };
-}
-function delayed(events: string, width: number) {
-  return { events, announced: width, handoff: width, failure: null };
-}
-function withheld(events: string, announced: number, failure: Failure) {
-  return { events, announced, handoff: 0, failure };
-}
-const scenarios = {
-  "dispatch-grow.json": dispatch(2, 3),
-  "dispatch-1-to-3.json": dispatch(1, 3),
-  "dispatch-shrink.json": dispatch(3, 2),
-  "rollover-prefix.json": withheld(
+const scenarios: Record<
+  string,
+  [
+    events: string,
+    announced: number,
+    handoff: number,
+    failure: z.infer<typeof fixture>["failure"],
+  ]
+> = {
+  "dispatch-grow.json": [
+    "step/list:2/usage/end/step/mcp/mcp/mcp/list:3/call/call/call",
+    3,
+    3,
+    null,
+  ],
+  "dispatch-1-to-3.json": [
+    "step/list:1/usage/end/step/mcp/mcp/mcp/list:3/call/call/call",
+    3,
+    3,
+    null,
+  ],
+  "dispatch-shrink.json": [
+    "step/list:3/usage/end/step/mcp/mcp/list:2/call/call",
+    3,
+    2,
+    null,
+  ],
+  "rollover-prefix.json": [
     "step/mcp/mcp/mcp/list:4/call/call/call",
     4,
+    0,
     "missing-callbacks",
-  ),
-  "listed-prefix.json": withheld(
-    "step/mcp/list:2/call",
-    2,
-    "missing-callbacks",
-  ),
-  "delayed-callback.json": delayed(
+  ],
+  "listed-prefix.json": ["step/mcp/list:2/call", 2, 0, "missing-callbacks"],
+  "delayed-callback.json": [
     "step/mcp/mcp/list:3/call/extend/call/mcp/call",
     3,
-  ),
-  "delayed-marker.json": delayed("step/mcp/list:2/call/extend/call/mcp", 2),
-  "missing-callback.json": withheld(
+    3,
+    null,
+  ],
+  "delayed-marker.json": ["step/mcp/list:2/call/extend/call/mcp", 2, 2, null],
+  "missing-callback.json": [
     "step/mcp/mcp/call/extend",
     2,
+    0,
     "missing-callbacks",
-  ),
-  "missing-marker.json": withheld(
-    "step/mcp/list:2/call/call",
-    2,
-    "missing-marker",
-  ),
-  "conflicting-listing.json": withheld(
+  ],
+  "missing-marker.json": ["step/mcp/list:2/call/call", 2, 0, "missing-marker"],
+  "conflicting-listing.json": [
     "step/list:3/mcp/mcp/list:2/call/call",
     3,
+    0,
     "listing-conflict",
-  ),
+  ],
 };
 
 it("keeps each required SDK scenario distinct even without its expected states", () => {
-  const orders = Object.values(scenarios).map((scenario) => scenario.events);
+  const orders = Object.values(scenarios).map(([events]) => events);
   expect(new Set(orders).size).toBe(orders.length);
 });
 
-for (const version of versions) {
-  const dir = `${root}${version}/`;
-  for (const file of readdirSync(new URL(dir, import.meta.url)).filter((name) =>
-    name.endsWith(".json"),
-  )) {
-    it(`SDK ${version}: ${file}`, () => {
-      const record = fixture.parse(read(dir + file));
-      if (Object.hasOwn(scenarios, file)) {
-        const { announced, handoff, failure } = record;
-        const events = record.steps.map(([event]) => event).join("/");
-        expect({ events, announced, handoff, failure }).toEqual(
-          scenarios[file as keyof typeof scenarios],
-        );
-      }
-      const batch = new BatchState();
-      let stepId = 0,
-        starts = 0,
-        calls = 0;
-      for (const [index, [event, state]] of record.steps.entries()) {
-        switch (event) {
-          case "step":
-            batch.observe({ type: "step-started", stepId: ++stepId }, calls);
-            break;
-          case "end":
-            batch.observe(
-              { type: "step-completed", stepId, stepDurationMs: 0 },
-              calls,
-            );
-            break;
-          case "usage":
-            batch.observe(
-              {
-                type: "model-call-completed",
-                modelCallId: "generation",
-                usage: {
-                  inputTokens: 1,
-                  outputTokens: 1,
-                  cacheReadTokens: 0,
-                  cacheWriteTokens: 0,
-                },
-              },
-              calls,
-            );
-            break;
-          case "mcp": {
-            const n = starts++;
-            batch.observe(
-              {
-                type: "tool-call-started",
-                callId: `start-${n}`,
-                modelCallId: "dispatch",
-                toolCall: {
-                  type: "mcp",
-                  args: {
-                    providerIdentifier: "custom-user-tools",
-                    toolName: "pi_tool_0",
-                    args: { n },
-                  },
-                },
-              },
-              calls,
-            );
-            break;
-          }
-          case "call":
-            batch.capture(`callback-${calls}`, "pi_tool_0", { n: calls });
-            calls++;
-            break;
-          case "extend":
-            expect(record.source).toBe("synthetic");
-            expect(batch.extendMcpWait(calls)).toBe(true);
-            break;
-          default:
-            batch.observe(
-              {
-                type: "tool-requests-listed",
-                callCount: Number(event.slice(5)),
-              },
-              calls,
-            );
-        }
-        expect(batch.status(calls), `#${index + 1} ${event}`).toBe(state);
-      }
-      const error = batch.error(calls);
-      expect(batch.announced).toBe(record.announced);
-      expect(error ? 0 : calls).toBe(record.handoff);
-      if (record.failure)
-        expect(error?.detail.split(";")[0]).toBe(record.failure);
-      else expect(error).toBeUndefined();
-    });
+const recorded = versions.flatMap((version) =>
+  readdirSync(new URL(`${root}${version}/`, import.meta.url))
+    .filter((name) => name.endsWith(".json"))
+    .map((file) => [version, file] as const),
+);
+it.each(recorded)("SDK %s: %s", (version, file) => {
+  const { source, steps, announced, handoff, failure } = fixture.parse(
+    read(`${root}${version}/${file}`),
+  );
+  if (Object.hasOwn(scenarios, file)) {
+    const events = steps.map(([event]) => event).join("/");
+    expect([events, announced, handoff, failure]).toEqual(scenarios[file]);
   }
-}
+  const batch = createBatchState();
+  let calls = 0;
+  const events = steps
+    .map(([event]) => (event === "call" ? `call:cb${calls}=${calls++}` : event))
+    .join("/");
+  for (const [index, { update, call }] of [...trail(events)].entries()) {
+    const [event, state] = steps[index]!;
+    if (update) batch.observe(update);
+    else if (call) batch.capture(call.id, "observe", { n: call.n });
+    else {
+      expect(source).toBe("synthetic");
+      expect(batch.extendMcpWait()).toBe(true);
+    }
+    expect(batch.status(), `#${index + 1} ${event}`).toBe(state);
+  }
+  const error = batch.error();
+  expect(batch.announced).toBe(announced);
+  expect(error ? 0 : calls).toBe(handoff);
+  expect(error?.detail.split(";")[0] ?? null).toBe(failure);
+});

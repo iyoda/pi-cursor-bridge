@@ -2,20 +2,15 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { expect, it, onTestFinished } from "vitest";
 import { approve, claim } from "../scripts/live-budget.mjs";
 
 const script = "./scripts/live-budget.mjs";
-const roots: string[] = [];
 function root() {
   const dir = mkdtempSync(join(tmpdir(), "pi-live-budget-"));
-  roots.push(dir);
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
-afterEach(() => {
-  for (const dir of roots.splice(0))
-    rmSync(dir, { recursive: true, force: true });
-});
 const args = (
   remaining: number | string,
   cap: number | string,

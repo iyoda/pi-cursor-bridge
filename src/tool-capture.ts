@@ -1,9 +1,10 @@
-import { BatchState, type CallbackWait } from "./batch-state.js";
+import { createBatchState, type CallbackWait } from "./batch-state.js";
 import { exceedsCapacity, rolloverDue } from "./run-capacity.js";
 import { DEFAULT_CONFIG } from "./config.js";
 import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
 import type {
+  InteractionUpdate,
   SDKCustomTool,
   SDKCustomToolResult,
   TokenUsage,
@@ -21,188 +22,230 @@ export function createToolCapture(
   observer: ReturnType<typeof createAttemptObserver>,
   refresh: () => void,
 ) {
-  const { trace } = observer;
+  const { park } = request;
   const limits = request.captureLimits ?? DEFAULT_CONFIG;
   const { preambleQuietMs, mcpWaitMs = DEFAULT_CONFIG.mcpWaitMs } = limits;
-  let accepting = true;
-  let pendingLimit: ReturnType<typeof setImmediate> | undefined;
-  let sawOutput = false;
-  let hookFailed = false;
-  let wait: { start: number; result?: CallbackWait } | undefined;
-  let wakeBatch: ((end: CallbackWait["end"]) => void) | undefined;
-  const calls: CapturedCall[] = [];
   const capturedIds = new Map<string, CapturedCall>();
-  let evidence = new BatchState();
-  const batchStatus = () => evidence.status(calls.length);
-  const needsGrace = (state = batchStatus()) =>
-    state === "missing" || (state === "ready" && evidence.narrowed);
-  function wakeIfSettled(state = batchStatus()) {
-    if (!wakeBatch) return;
-    if (
-      evidence.extendedMcpWait
-        ? state !== "missing" || !evidence.hasPendingMcp(calls.length)
-        : !needsGrace(state)
-    )
-      wakeBatch(state === "missing" ? "ineligible" : state);
+  const modelCalls = new Map<string, Omit<TokenUsage, "totalTokens">>();
+  let accepting = true;
+  let textOnly = false;
+  let hookFailed = false;
+  let conflictingCall = false;
+  let repeatedModelCall = false;
+  let pendingDeltas = 0;
+  let pendingLimit: ReturnType<typeof setImmediate> | undefined;
+  let wakeBatch: ((end: CallbackWait["end"]) => void) | undefined;
+  let wakePreamble = () => {};
+  let restartQuiet = () => {};
+
+  const calls: CapturedCall[] = [];
+  let pending: PromiseWithResolvers<SDKCustomToolResult>[];
+  let handoff: PromiseWithResolvers<undefined>;
+  let evidence: ReturnType<typeof createBatchState>;
+  let wait: { start: number; result?: CallbackWait } | undefined;
+  let preamble: string;
+  let preambleOpen: boolean;
+  let sawOutput: boolean;
+  let collecting: boolean;
+  let parked: boolean;
+  function startBatch() {
+    calls.length = 0;
+    pending = [];
+    handoff = Promise.withResolvers();
+    evidence = createBatchState();
+    wait = undefined;
+    preamble = "";
+    preambleOpen = true;
+    sawOutput = collecting = parked = false;
   }
+  startBatch();
+
+  const open = () => accepting && !signal.aborted;
   const limitFor = (width: number) =>
     exceedsCapacity(limits, capturedIds.size - calls.length, width);
-  let conflictingCall = false;
-  let parked = false;
-  let textOnly = false;
-  const resolvers: ((value: SDKCustomToolResult) => void)[] = [];
-  const releases: (() => void)[] = [];
-  const deltaWaiters: (() => void)[] = [];
-  const toolWaiters: (() => void)[] = [];
-  let repeatedModelCall = false;
-  const modelCalls = new Map<string, Omit<TokenUsage, "totalTokens">>();
-  let preamble = "";
-  let pendingDeltas = 0;
-  let drainScheduled = false;
-  let preambleOpen = true;
-  let armQuiet: () => void = () => {};
-  let captured!: () => void;
-  function nextBatch() {
-    return new Promise<undefined>((resolve) => {
-      captured = () => resolve(undefined);
-    });
+  const needsGrace = (state = evidence.status()) =>
+    state === "missing" || (state === "ready" && evidence.narrowed);
+  function wakeIfSettled(state = evidence.status()) {
+    if (
+      evidence.extended
+        ? state !== "missing" || !evidence.hasPendingMcp()
+        : !needsGrace(state)
+    )
+      wakeBatch?.(state === "missing" ? "ineligible" : state);
   }
-  let handoff = nextBatch();
-  async function textBeforeTools(): Promise<void> {
+
+  async function textBeforeTools() {
     // execute() can run before the SDK flushes the text that precedes the
     // tool call.
     if (!preambleOpen && !pendingDeltas) return;
     let quiet = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const arm = () => {
+    restartQuiet = () => {
       clearTimeout(timer);
       timer = setTimeout(() => {
-        observer.mark("quiet");
+        observer.measured.quietTimeout = true;
         quiet = true;
         preambleOpen = false;
-        for (const waiter of toolWaiters.splice(0)) waiter();
-        for (const waiter of deltaWaiters.splice(0)) waiter();
+        wakePreamble();
       }, preambleQuietMs);
     };
-    armQuiet = arm;
-    arm();
-    try {
-      while (accepting && preambleOpen && !quiet) {
-        await new Promise<void>((resolve) => {
-          if (!preambleOpen || quiet) resolve();
-          else toolWaiters.push(resolve);
-        });
-      }
-      while (accepting && pendingDeltas > 0 && !quiet) {
-        await new Promise<void>((resolve) => {
-          deltaWaiters.push(resolve);
-          if (pendingDeltas === 0 || quiet) resolve();
-        });
-      }
-    } finally {
-      clearTimeout(timer);
-      armQuiet = () => {};
-      preambleOpen = false;
-    }
+    restartQuiet();
+    while (accepting && !quiet && (preambleOpen || pendingDeltas))
+      await new Promise<void>((resolve) => {
+        wakePreamble = resolve;
+      });
+    clearTimeout(timer);
+    restartQuiet = () => {};
+    preambleOpen = false;
   }
-
-  function closePreamble(): void {
+  function closePreamble() {
     if (!preambleOpen) return;
     preambleOpen = false;
-    armQuiet();
-    for (const waiter of toolWaiters.splice(0)) waiter();
+    restartQuiet();
+    wakePreamble();
   }
 
   function finishWait(end: CallbackWait["end"]) {
-    if (!wait) return;
-    if (!wait.result) {
+    if (wait && !wait.result) {
       wait.result = {
         end,
         elapsedMs: Math.round(performance.now() - wait.start),
       };
       observer.noteWait(wait.result);
     }
-    return wait.result;
+    return wait?.result;
   }
-
-  function waitForAnnounced(ms: number): Promise<void> {
-    if (wait) wait.result = undefined;
-    return new Promise((resolve) => {
-      const interrupt = () => done("interrupted");
-      function done(end: CallbackWait["end"]) {
-        clearTimeout(timer);
-        signal.removeEventListener("abort", interrupt);
-        wakeBatch = undefined;
-        finishWait(end);
+  async function waitForCallbacks() {
+    if (!wait) {
+      observer.measured.callbackWaits++;
+      wait = { start: performance.now() };
+    }
+    const current = wait;
+    const left = (ms: number) =>
+      Math.ceil(current.start + ms - performance.now());
+    async function pause(ms: number) {
+      current.result = undefined;
+      const { promise, resolve } = Promise.withResolvers<void>();
+      const end = (reason: CallbackWait["end"]) => {
+        finishWait(reason);
         resolve();
-      }
-      const timer = setTimeout(() => done("deadline"), ms);
-      wakeBatch = done;
+      };
+      const interrupt = () => end("interrupted");
+      const timer = setTimeout(end, ms, "deadline");
+      wakeBatch = end;
       signal.addEventListener("abort", interrupt, { once: true });
-    });
+      await promise;
+      clearTimeout(timer);
+      signal.removeEventListener("abort", interrupt);
+      wakeBatch = undefined;
+    }
+    const ordinary = left(Math.min(BATCH_GRACE_MS, preambleQuietMs));
+    if (ordinary > 0) await pause(ordinary);
+    const extended = left(mcpWaitMs);
+    if (
+      open() &&
+      park?.multi &&
+      mcpWaitMs > BATCH_GRACE_MS &&
+      extended > 0 &&
+      evidence.extendMcpWait()
+    )
+      await pause(extended);
   }
-  async function captureBatch(): Promise<void> {
+  async function collectBatch() {
     try {
       await textBeforeTools();
-      let idleTurns = 0;
+      let idle = 0;
       for (
-        let turn = 0;
-        idleTurns < QUEUED_CAPTURE_TURNS &&
-        turn < QUEUED_CAPTURE_LIMIT &&
-        accepting &&
-        !signal.aborted;
-        turn += 1
+        let turn = 1;
+        idle < QUEUED_CAPTURE_TURNS && turn <= QUEUED_CAPTURE_LIMIT && open();
+        turn++
       ) {
         const seen = calls.length;
-        await new Promise<void>((resolve) => {
-          setImmediate(resolve);
-        });
-        idleTurns = calls.length === seen ? idleTurns + 1 : 0;
+        await new Promise((resolve) => setImmediate(resolve));
+        idle = calls.length === seen ? idle + 1 : 0;
         if (
-          (idleTurns === QUEUED_CAPTURE_TURNS ||
-            turn + 1 === QUEUED_CAPTURE_LIMIT) &&
-          (request.park?.multi || evidence.hasListing) &&
-          accepting &&
-          !signal.aborted &&
+          (idle === QUEUED_CAPTURE_TURNS || turn === QUEUED_CAPTURE_LIMIT) &&
+          (park?.multi || evidence.hasListing) &&
+          open() &&
           needsGrace()
         ) {
-          if (!wait) {
-            observer.mark("callback-wait");
-            wait = { start: performance.now() };
-          }
-          const ordinary = Math.min(BATCH_GRACE_MS, preambleQuietMs);
-          const left = Math.ceil(wait.start + ordinary - performance.now());
-          if (left > 0) await waitForAnnounced(left);
-          const remaining = Math.ceil(
-            wait.start + mcpWaitMs - performance.now(),
-          );
-          if (
-            accepting &&
-            !signal.aborted &&
-            request.park?.multi &&
-            mcpWaitMs > BATCH_GRACE_MS &&
-            remaining > 0 &&
-            evidence.extendMcpWait(calls.length)
-          ) {
-            await waitForAnnounced(remaining);
-          }
-          if (calls.length !== seen) idleTurns = 0;
+          await waitForCallbacks();
+          if (calls.length !== seen) idle = 0;
         }
       }
     } finally {
-      observer.mark("captured");
-      captured();
+      observer.stop("toolWait");
+      handoff.resolve(undefined);
     }
+  }
+
+  function capture(
+    wireName: string,
+    name: string,
+    args: CapturedCall["arguments"],
+    toolCallId: string | undefined,
+  ) {
+    if (!open()) throw new Error("Cursor run is closed.");
+    if (textOnly) {
+      park?.invalidate(undefined, "summary");
+      throw new Error("Cursor run is text only.");
+    }
+    const limit = limitFor(Math.max(evidence.announced, calls.length + 1));
+    const late =
+      parked || (toolCallId !== undefined && capturedIds.has(toolCallId));
+    if (park && (late || limit || (!park.multi && capturedIds.size))) {
+      park.invalidate(park.multi && !late ? limit : undefined, "late-call");
+      throw new Error("Duplicate, late, or excess Cursor tool request.");
+    }
+    const id = toolCallId ?? `pi-sdk-${randomUUID()}`;
+    const call = { id, name, arguments: args };
+    const prior = capturedIds.get(id);
+    if (prior) conflictingCall ||= !isDeepStrictEqual(prior, call);
+    else {
+      capturedIds.set(id, call);
+      calls.push(call);
+      evidence.capture(toolCallId, wireName, args);
+      wakeIfSettled();
+      if (calls.length === 1) {
+        observer.start("toolWait");
+        observer.trace({ phase: "tool-captured" });
+      }
+    }
+    if (toolCallId !== undefined && evidence.hasMarker(toolCallId))
+      closePreamble();
+    if (!collecting) {
+      collecting = true;
+      void collectBatch().catch(() => {});
+    }
+  }
+
+  function observeBatch(update: InteractionUpdate) {
+    evidence.observe(update);
+    const marker = update.type === "tool-call-started";
+    const listing = update.type === "tool-requests-listed";
+    const limit =
+      park?.multi && (marker || listing)
+        ? limitFor(evidence.announced)
+        : undefined;
+    const state = evidence.status();
+    if (textOnly && (marker || listing || update.type === "partial-tool-call"))
+      park?.invalidate(undefined, "summary");
+    else if (limit && listing && !calls.length)
+      // The SDK can flush usage just after a listing.
+      pendingLimit ??= setImmediate(() => park?.invalidate(limit));
+    else if (limit || (parked && (marker || state !== "ready")))
+      park?.invalidate(limit, marker ? "late-marker" : "late-batch");
+    wakeIfSettled(state);
+    if (!collecting || !preambleOpen) return;
+    if (marker) closePreamble();
+    else restartQuiet();
   }
 
   return {
     calls,
     modelCalls,
-    get repeatedModelCall() {
-      return repeatedModelCall;
-    },
     get handoff() {
-      return handoff;
+      return handoff.promise;
     },
     get callCount() {
       return capturedIds.size;
@@ -210,81 +253,68 @@ export function createToolCapture(
     get conflictingCall() {
       return conflictingCall;
     },
+    get repeatedModelCall() {
+      return repeatedModelCall;
+    },
     get preamble() {
       return preamble;
     },
-    get sawTool() {
-      return evidence.announced > 0;
+    get progress() {
+      return {
+        output: sawOutput,
+        tool: evidence.announced > 0 || calls.length > 0,
+        hookFailed,
+        missingCallbacks: evidence.status() === "missing",
+      };
     },
-
-    get sawOutput() {
-      return sawOutput;
-    },
-    get hookFailed() {
-      return hookFailed;
-    },
-    get waitedForBatch() {
-      return !!wait;
-    },
-    get missingCallbacks() {
-      return batchStatus() === "missing";
-    },
-    checkBatch() {
-      return evidence.error(
-        calls.length,
-        !request.park,
-        finishWait("interrupted"),
+    checkBatch(at: "capture" | "terminal") {
+      const error = evidence.error(!park, finishWait("interrupted"));
+      return (
+        error && {
+          error,
+          batch: `${error.detail}; at=${at}, waited=${wait ? "yes" : "no"}`,
+        }
       );
     },
     restrictToText() {
       textOnly = true;
       if (parked || calls.length || evidence.announced)
-        request.park?.invalidate(undefined, "summary");
+        park?.invalidate(undefined, "summary");
     },
     get canPark() {
       return (
-        resolvers.length === calls.length &&
+        pending.length === calls.length &&
         pendingDeltas === 0 &&
         calls.length > 0 &&
-        batchStatus() === "ready"
+        evidence.status() === "ready"
       );
     },
     pause() {
       parked = true;
-      return request.park!.pause(
+      return park!.pause(
         calls,
         preamble,
         rolloverDue(limits, capturedIds.size),
       );
     },
     resume(values: SDKCustomToolResult[]) {
-      if (values.length !== resolvers.length)
+      if (values.length !== pending.length)
         throw new Error("Incomplete Cursor tool result batch.");
-      const batch = resolvers.splice(0);
-      releases.length = 0;
-      calls.length = 0;
-      handoff = nextBatch();
-      evidence = new BatchState();
-      wait = undefined;
-      preamble = "";
-      sawOutput = false;
-      parked = false;
-      preambleOpen = true;
-      drainScheduled = false;
-      batch.forEach((resolve, i) => resolve(values[i]!));
+      const batch = pending;
+      startBatch();
+      batch.forEach(({ resolve }, i) => resolve(values[i]!));
     },
     close() {
       accepting = false;
       clearImmediate(pendingLimit);
       wakeBatch?.("interrupted");
-      for (const waiter of toolWaiters.splice(0)) waiter();
-      for (const waiter of deltaWaiters.splice(0)) waiter();
+      wakePreamble();
     },
     release() {
-      for (const release of releases.splice(0)) release();
+      for (const { reject } of pending)
+        reject(new Error("Execution delegated to Pi; SDK run cancelled."));
     },
     tools(): Record<string, SDKCustomTool> {
-      if (!request.tools.length) return {};
       const wireNames = sdkToolNames(request.tools);
       return Object.fromEntries(
         request.tools.map((tool, index) => [
@@ -294,142 +324,53 @@ export function createToolCapture(
             inputSchema: JSON.parse(JSON.stringify(tool.parameters)),
             execute(
               args: CapturedCall["arguments"],
-              context: { toolCallId?: string },
+              { toolCallId }: { toolCallId?: string },
             ) {
-              if (!accepting || signal.aborted)
-                return Promise.reject(new Error("Cursor run is closed."));
-              if (textOnly) {
-                request.park?.invalidate(undefined, "summary");
-                return Promise.reject(new Error("Cursor run is text only."));
+              const result = Promise.withResolvers<SDKCustomToolResult>();
+              try {
+                capture(wireNames[index]!, tool.name, args, toolCallId);
+                pending.push(result);
+              } catch (error) {
+                result.reject(error);
               }
-              const toolCallId = context.toolCallId;
-              const duplicate =
-                toolCallId !== undefined && capturedIds.has(toolCallId);
-              const limit = limitFor(
-                Math.max(evidence.announced, calls.length + 1),
-              );
-              if (
-                request.park &&
-                (parked ||
-                  duplicate ||
-                  limit ||
-                  (!request.park.multi && capturedIds.size))
-              ) {
-                request.park.invalidate(
-                  request.park.multi && !parked && !duplicate
-                    ? limit
-                    : undefined,
-                  "late-call",
-                );
-                return Promise.reject(
-                  new Error("Duplicate, late, or excess Cursor tool request."),
-                );
-              }
-              const call = {
-                id: toolCallId ?? `pi-sdk-${randomUUID()}`,
-                name: tool.name,
-                arguments: args,
-              };
-              const prior = capturedIds.get(call.id);
-              if (prior) {
-                if (!isDeepStrictEqual(prior, call)) conflictingCall = true;
-              } else {
-                capturedIds.set(call.id, call);
-                calls.push(call);
-                evidence.capture(toolCallId, wireNames[index]!, args);
-                wakeIfSettled();
-                if (calls.length === 1) trace({ phase: "tool-captured" });
-              }
-              if (toolCallId !== undefined && evidence.hasMarker(toolCallId))
-                closePreamble();
-              if (!drainScheduled) {
-                drainScheduled = true;
-                void captureBatch().catch(() => captured());
-              }
-              return new Promise<SDKCustomToolResult>((resolve, reject) => {
-                if (request.park) resolvers.push(resolve);
-                releases.push(() =>
-                  reject(
-                    new Error("Execution delegated to Pi; SDK run cancelled."),
-                  ),
-                );
-              });
+              return result.promise;
             },
           },
         ]),
       );
     },
-    onDelta: (
+    async onDelta(
       event: Parameters<NonNullable<CompletionRequest["onDelta"]>>[0],
-    ) => {
-      pendingDeltas += 1;
-      const update = event.update;
-      // Usage can arrive after the tool marker closes text delivery.
-      if (
-        accepting &&
-        !signal.aborted &&
-        update.type === "model-call-completed"
-      ) {
-        if (modelCalls.has(update.modelCallId)) repeatedModelCall = true;
-        modelCalls.set(update.modelCallId, update.usage);
-      }
-      const include = preambleOpen;
-      if (accepting && !signal.aborted) {
-        evidence.observe(update, calls.length);
-        const marker = update.type === "tool-call-started";
-        const listing = update.type === "tool-requests-listed";
-        const limit =
-          request.park?.multi && (marker || listing)
-            ? limitFor(evidence.announced)
-            : undefined;
-        const state = batchStatus();
-        if (
-          textOnly &&
-          (marker || listing || update.type === "partial-tool-call")
-        ) {
-          request.park?.invalidate(undefined, "summary");
-        } else if (limit && listing && !calls.length) {
-          // The SDK can flush usage just after a listing.
-          pendingLimit ??= setImmediate(() => request.park?.invalidate(limit));
-        } else if (limit || (parked && (marker || state !== "ready"))) {
-          request.park?.invalidate(
-            limit,
-            marker ? "late-marker" : "late-batch",
-          );
+    ) {
+      const { update } = event;
+      const visible = preambleOpen;
+      pendingDeltas++;
+      if (open()) {
+        if (update.type === "model-call-completed") {
+          repeatedModelCall ||= modelCalls.has(update.modelCallId);
+          modelCalls.set(update.modelCallId, update.usage);
         }
-        wakeIfSettled(state);
-        if (drainScheduled && preambleOpen) {
-          if (marker) closePreamble();
-          else armQuiet();
-        }
+        observeBatch(update);
       }
-      const delivery = (async () => {
+      try {
+        if (!open() || !visible) return;
+        const text =
+          update.type === "text-delta" || update.type === "thinking-delta"
+            ? update.text
+            : "";
+        if (text) sawOutput = true;
+        if (text && update.type === "text-delta") observer.firstText();
+        refresh();
         try {
-          if (!accepting || signal.aborted || !include) return;
-          if (
-            (update.type === "text-delta" ||
-              update.type === "thinking-delta") &&
-            update.text.length
-          )
-            sawOutput = true;
-          if (update.type === "text-delta" && update.text.length)
-            observer.firstText();
-          refresh();
-          try {
-            await request.onDelta?.(event, signal);
-          } catch (error) {
-            hookFailed = true;
-            throw error;
-          }
-          if (update.type === "text-delta") preamble += update.text;
-        } finally {
-          pendingDeltas -= 1;
-          if (pendingDeltas === 0) {
-            for (const waiter of deltaWaiters.splice(0)) waiter();
-          }
+          await request.onDelta?.(event, signal);
+        } catch (error) {
+          hookFailed = true;
+          throw error;
         }
-      })();
-      return delivery;
+        if (update.type === "text-delta") preamble += text;
+      } finally {
+        if (!--pendingDeltas) wakePreamble();
+      }
     },
   };
 }

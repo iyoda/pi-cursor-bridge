@@ -18,6 +18,8 @@ npm run check
 `npm run check` runs type checking (including all maintainer scripts, the round-trip probe and its budget guard), formatting, tests, build, a CLI ownership test and a temporary offline tarball check. It requires `tar` on PATH. It does not write to `.pack/` or run an audit or installation.
 Tests replace the SDK boundary with fakes and do not use the network, billing, login, or real file tools. `npm run check:cli` repeats the ownership test after a build: a private Pi RPC process runs only a synthetic tool, with all Cursor SDK imports redirected to a fixture in a temporary copy of the bundle.
 
+Tests write SDK event sequences in the short notation that batch errors print, for example `step/list:2/usage/mcp/call`. `mcp`, `start` and `call` number themselves; `mcp:ID!PROVIDER@MODEL=N` sets each part, and `call:?` has no ID. When a test plays a sequence, `~MS` pauses, `&` waits for the results so far and `finish` returns without them. `trail()` and `Turn.play()` in `tests/kit.ts` implement it.
+
 After `npm run check`, use `npm run rehearse` for the baseline, multi, parallel, rollover and tool-change scenarios on the built extension. `npm run rehearse -- --all` runs the same 15 offline scenarios as Node 26 CI, including stress. Neither command accepts live mode or needs credentials. CI separately runs `npm audit` and the installation matrix; those can require registry access.
 
 The procedure for trying inference with a real account is the [live validation checklist](docs/live-validation.md).

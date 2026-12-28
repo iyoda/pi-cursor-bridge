@@ -4,8 +4,12 @@ import {
   type AssistantMessage,
 } from "@earendil-works/pi-ai";
 import { it, expect } from "vitest";
-import { formatFailure, markRetryableTransportFailure } from "../src/async.js";
-import { recoveryCategory, RecoveryFailure } from "../src/recovery-failure.js";
+import {
+  formatFailure,
+  markRetryableTransportFailure,
+  recoveryCategory,
+  RecoveryFailure,
+} from "../src/failures.js";
 
 const high =
   "High Load We're experiencing high demand right now. Please try again in a few moments.";

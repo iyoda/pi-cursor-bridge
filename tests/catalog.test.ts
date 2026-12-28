@@ -6,464 +6,240 @@ import {
   ensureAuto,
   resolveSelection,
   serializeSelections,
+  thinkingLevels,
+  type Catalog,
 } from "../src/catalog.js";
 
-function variant(
-  params: Record<string, string>,
-  options: Partial<ModelVariant> = {},
-): ModelVariant {
+function variant(text: string): ModelVariant {
+  const words = text.split(" ").filter(Boolean);
   return {
     displayName: "SDK variant",
-    params: Object.entries(params).map(([id, value]) => ({ id, value })),
-    ...options,
+    params: words
+      .filter((word) => word.includes("="))
+      .map((word) => {
+        const [id, value] = word.split("=") as [string, string];
+        return { id, value };
+      }),
+    ...(words.includes("max") && { isMaxMode: true }),
+    ...(words.includes("default") && { isDefault: true }),
   };
 }
-
-function model(fields: Partial<ModelListItem> = {}): ModelListItem {
-  return { id: "model", displayName: "Model", ...fields };
-}
+const model = (id = "model", ...variants: string[]): ModelListItem => ({
+  id,
+  displayName: "Model",
+  ...(variants.length && { variants: variants.map(variant) }),
+});
+const ids = (catalog?: Catalog) => catalog?.models.map(({ id }) => id);
 
 describe("SDK catalog", () => {
   it("groups fixed parameter sets independently of SDK parameter order", () => {
+    const high = "a=b,c a,b=c effort=high";
     const catalog = buildCatalog([
-      model({
-        variants: [
-          variant({ "a,b": "c", a: "b,c", effort: "low" }),
-          variant({ a: "b,c", "a,b": "c", effort: "high" }),
-        ],
-      }),
+      model("model", "a,b=c a=b,c effort=low", high),
     ]);
-    expect(catalog.models).toHaveLength(1);
-    expect(resolveSelection(catalog, "model", "high").params).toEqual([
-      { id: "a", value: "b,c" },
-      { id: "a,b", value: "c" },
-      { id: "effort", value: "high" },
-    ]);
+    expect(ids(catalog)).toEqual(["model"]);
+    expect(resolveSelection(catalog, "model", "high").params).toEqual(
+      variant(high).params,
+    );
   });
 
   it("labels fixed selections without advertising inferred limits for named contexts", () => {
     const catalog = buildCatalog([
-      model({
-        variants: [
-          variant(
-            {
-              context: "Custom",
-              effort: "high",
-              thinking: "true",
-              fast: "true",
-              region: "sdk-specific",
-            },
-            { isMaxMode: true },
-          ),
-        ],
-      }),
+      model(
+        "model",
+        "context=Custom effort=high thinking=true fast=true region=sdk-specific max",
+      ),
     ]);
+    const id = "model-custom-max-thinking-fast";
     expect(catalog.models[0]).toMatchObject({
-      id: "model-custom-max-thinking-fast",
+      id,
       name: "Model CUSTOM Max Thinking Fast",
       contextWindow: 64000,
     });
-    expect(
-      resolveSelection(catalog, "model-custom-max-thinking-fast", "high")
-        .params,
-    ).toContainEqual({ id: "region", value: "sdk-specific" });
+    expect(resolveSelection(catalog, id, "high").params).toContainEqual({
+      id: "region",
+      value: "sdk-specific",
+    });
   });
 
-  it.each<{ id: string; params: Record<string, string>; expected: string }>([
-    { id: "plain", params: { context: "200k" }, expected: "plain-max-mode" },
-    {
-      id: "gpt-codex-max",
-      params: { effort: "high", context: "300k" },
-      expected: "gpt-codex-max-max-mode",
-    },
-    {
-      id: "claude",
-      params: { thinking: "true", context: "200k" },
-      expected: "claude-max-mode",
-    },
+  it.each([
+    ["plain", "context=200k max", "plain-max-mode"],
+    ["gpt-codex-max", "effort=high context=300k max", "gpt-codex-max-max-mode"],
+    ["claude", "thinking=true context=200k max", "claude-max-mode"],
   ])(
-    "uses an unambiguous Max Mode suffix for $id",
-    ({ id, params, expected }) => {
-      const catalog = buildCatalog([
-        {
-          id,
-          displayName: id,
-          variants: [variant(params, { isMaxMode: true })],
-        },
-      ]);
-      expect(catalog.models[0]!.id).toBe(expected);
+    "uses an unambiguous Max Mode suffix for %s with %s",
+    (id, only, expected) => {
+      expect(ids(buildCatalog([model(id, only)]))).toEqual([expected]);
     },
   );
 
   it.each([
-    ["none", "off"],
-    ["extra-high", "xhigh"],
-  ])("omits ambiguous routes %s/%s for the same Pi level", (first, second) => {
-    const catalog = buildCatalog([
-      model({
-        variants: [variant({ effort: first! }), variant({ effort: second! })],
-      }),
-    ]);
-    expect(catalog.models).toEqual([]);
-    expect(catalog.skipped.join("\n")).toMatch(/ambiguous.*route/i);
+    ["two Thinking off routes", ["effort=none", "effort=off"], /ambiguous/i],
+    ["two xhigh routes", ["effort=extra-high", "effort=xhigh"], /ambiguous/i],
+    [
+      "unknown fixed values",
+      ["effort=low a=1", "effort=high a=2"],
+      /collision/,
+    ],
+    ["omitted default contexts", ["context=200k", "context=300k"], /collision/],
+    ["Max Mode hidden by 1m", ["context=1m", "context=1m max"], /collision/],
+    ["an unknown effort", ["effort=ultra"], /effort/],
+    ["an invalid Thinking boolean", ["thinking=auto"], /thinking/],
+    ["one variant without effort", ["effort=high", ""], /effort/],
+    ["two effort axes", ["effort=high reasoning=high"], /effort/],
+    ["a repeated parameter", ["context=1m context=200k"], /parameter/],
+  ])("omits only a model with %s", (_, variants, reason) => {
+    const catalog = buildCatalog([model("kept"), model("model", ...variants)]);
+    expect(ids(catalog)).toEqual(["kept"]);
+    expect(catalog.skipped).toEqual([expect.stringMatching(reason)]);
   });
 
-  it.each<{ label: string; items: ModelListItem[] }>([
-    {
-      label: "unknown fixed values",
-      items: [
-        model({
-          variants: [
-            variant({ effort: "low", region: "one" }),
-            variant({ effort: "high", region: "two" }),
-          ],
-        }),
-      ],
-    },
-    {
-      label: "omitted default contexts",
-      items: [
-        model({
-          variants: [
-            variant({ context: "200k" }),
-            variant({ context: "300k" }),
-          ],
-        }),
-      ],
-    },
-    {
-      label: "Max Mode hidden by 1m",
-      items: [
-        model({
-          variants: [
-            variant({ context: "1m" }),
-            variant({ context: "1m" }, { isMaxMode: true }),
-          ],
-        }),
-      ],
-    },
-    {
-      label: "synthetic shadows later SDK id",
-      items: [
-        model({ variants: [variant({ fast: "true" })] }),
-        { id: "model-fast", displayName: "Actual" },
-      ],
-    },
-    {
-      label: "synthetic shadows earlier SDK id",
-      items: [
-        { id: "model-fast", displayName: "Actual" },
-        model({ variants: [variant({ fast: "true" })] }),
-      ],
-    },
-  ])(
-    "omits the inconsistent model instead of dropping the catalog: $label",
-    ({ items }) => {
-      const kept = { id: "kept", displayName: "Kept" };
-      const catalog = buildCatalog([kept, ...items]);
-      expect(catalog.models.map((entry) => entry.id)).toContain("kept");
-      expect(catalog.skipped.join("\n")).toMatch(/collision/i);
-    },
-  );
-
-  it.each([false, true])(
-    "omits both SDK items claiming the same generated id (reversed: %s)",
-    (reversed) => {
-      const items = [
-        model({
-          variants: [variant({}), variant({ context: "1m", fast: "true" })],
-        }),
-        model({
-          id: "model-1m",
-          variants: [variant({}), variant({ fast: "true" })],
-        }),
-      ];
+  it.each([{}, { variants: [] }])(
+    "omits only a model with parameters but no variants: %j",
+    (item) => {
+      const parameters = [{ id: "effort", values: [{ value: "high" }] }];
       const catalog = buildCatalog([
-        model({ id: "kept" }),
-        ...(reversed ? items.reverse() : items),
+        model("kept"),
+        { ...model(), ...item, parameters },
       ]);
-      expect(() => resolveSelection(catalog, "model-1m-fast")).toThrow(
-        /unknown/i,
-      );
-      expect(catalog.models.map(({ id }) => id)).toEqual(["kept"]);
-      expect([...catalog.entries.keys()]).toEqual(["kept"]);
-      expect(catalog.skipped).toHaveLength(2);
-      expect(catalog.skipped.join("\n")).toMatch(/collision: model-1m-fast/i);
+      expect(ids(catalog)).toEqual(["kept"]);
+      expect(catalog.skipped).toEqual([
+        "Parameterized model model has no variants",
+      ]);
     },
   );
 
-  it("omits every copy when one SDK id has conflicting data", () => {
-    const first = model({ displayName: "One" });
-    const catalog = buildCatalog([
-      { id: "kept", displayName: "Kept" },
-      first,
-      model({ displayName: "Two" }),
-      first,
-    ]);
-    expect(catalog.models.map((entry) => entry.id)).toEqual(["kept"]);
-    expect(catalog.skipped).toEqual([
-      "Duplicate SDK model id with different data: model",
-    ]);
+  const fast = model("model", "fast=true");
+  const actual = model("model-fast");
+  const rivals = [
+    model("model", "", "context=1m fast=true"),
+    model("model-1m", "", "fast=true"),
+  ];
+  const shadowed = ["Model ID collision: model-fast (SDK model model)"];
+  const claimed = [
+    "Model ID collision: model-1m-fast (SDK model model)",
+    "Model ID collision: model-1m-fast (SDK model model-1m)",
+  ];
+  const conflict = ["Duplicate SDK model id with different data: model"];
+  it.each([
+    [
+      "a generated ID of a later item",
+      [fast, actual],
+      ["model-fast"],
+      shadowed,
+    ],
+    [
+      "a generated ID of an earlier item",
+      [actual, fast],
+      ["model-fast"],
+      shadowed,
+    ],
+    ["one ID generated by two items", rivals, [], claimed],
+    ["the same items reversed", rivals.toReversed(), [], claimed.toReversed()],
+    [
+      "one ID with different data",
+      [model(), { ...model(), displayName: "Two" }, model()],
+      [],
+      conflict,
+    ],
+    ["one ID with the same data", [model(), model()], ["model"], []],
+  ])("resolves SDK items that share %s", (_, items, kept, skipped) => {
+    const catalog = buildCatalog([model("kept"), ...items]);
+    expect(ids(catalog)).toEqual(["kept", ...kept]);
+    expect([...catalog.entries.keys()]).toEqual(["kept", ...kept]);
+    expect(catalog.skipped).toEqual(skipped);
   });
 
-  it("keeps one copy when a repeated SDK id is identical", () => {
-    const catalog = buildCatalog([
-      { id: "model", displayName: "Same" },
-      { id: "model", displayName: "Same" },
-    ]);
-    expect(catalog.models.map((entry) => entry.id)).toEqual(["model"]);
-    expect(catalog.skipped).toEqual([]);
-  });
-
-  it.each<{ label: string; item: ModelListItem }>([
-    {
-      label: "definitions without variants",
-      item: model({
-        parameters: [{ id: "effort", values: [{ value: "high" }] }],
-      }),
-    },
-    {
-      label: "empty variants with definitions",
-      item: model({
-        variants: [],
-        parameters: [{ id: "context", values: [{ value: "1m" }] }],
-      }),
-    },
-    {
-      label: "unknown effort",
-      item: model({ variants: [variant({ effort: "ultra" })] }),
-    },
-    {
-      label: "invalid thinking boolean",
-      item: model({ variants: [variant({ thinking: "auto" })] }),
-    },
-    {
-      label: "missing effort in one variant",
-      item: model({
-        variants: [variant({ effort: "high" }), variant({})],
-      }),
-    },
-    {
-      label: "multiple effort axes",
-      item: model({
-        variants: [variant({ effort: "high", reasoning: "high" })],
-      }),
-    },
-    {
-      label: "duplicate parameter id",
-      item: model({
-        variants: [
-          variant(
-            {},
-            {
-              params: [
-                { id: "context", value: "1m" },
-                { id: "context", value: "200k" },
-              ],
-            },
-          ),
-        ],
-      }),
-    },
+  const noLevels = Object.fromEntries(
+    thinkingLevels.map((level) => [level, null]),
+  );
+  const every = {
+    off: "none",
+    minimal: "minimal",
+    low: "low",
+    medium: "medium",
+    high: "high",
+    xhigh: "extra-high",
+    max: "max",
+  };
+  it.each<[axis: string, levels: Record<string, string>, initial: string]>([
+    ["thinking", { off: "false", high: "true" }, "off"],
+    ["reasoning", { low: "low", high: "high" }, "high"],
+    ["effort", every, "off"],
+    ["reasoning_effort", every, "off"],
+    ["reasoning", every, "off"],
   ])(
-    "omits unsafe parameterization without dropping other models: $label",
-    ({ item }) => {
-      const catalog = buildCatalog([{ id: "kept", displayName: "Kept" }, item]);
-      expect(catalog.models.map((entry) => entry.id)).toEqual(["kept"]);
-      expect(catalog.skipped.join("\n")).toMatch(
-        /variants|effort|thinking|parameter/i,
-      );
-    },
-  );
-
-  it("collapses thinking-only booleans to off/high while preserving other fixed params", () => {
-    const off = variant({ context: "200k", thinking: "false", fast: "false" });
-    const high = variant(
-      { context: "200k", thinking: "true", fast: "false" },
-      { isDefault: true },
-    );
-    const catalog = buildCatalog([
-      { id: "claude", displayName: "Claude", variants: [off, high] },
-    ]);
-    expect(catalog.models).toHaveLength(1);
-    expect(catalog.models[0]).toMatchObject({
-      id: "claude",
-      reasoning: true,
-      thinkingLevelMap: {
-        off: "false",
-        minimal: null,
-        low: null,
-        medium: null,
-        high: "true",
-        xhigh: null,
-        max: null,
-      },
-    });
-    expect(resolveSelection(catalog, "claude")).toEqual({
-      id: "claude",
-      params: off.params,
-      maxMode: false,
-    });
-    expect(resolveSelection(catalog, "claude", "high")).toEqual({
-      id: "claude",
-      params: high.params,
-      maxMode: false,
-    });
-    expect(() => resolveSelection(catalog, "claude", "medium")).toThrow(
-      /unsupported/i,
-    );
-  });
-
-  it.each(["effort", "reasoning_effort", "reasoning"])(
-    "maps exact %s values without approximating unsupported levels",
-    (axis) => {
-      const values = [
-        "none",
-        "minimal",
-        "low",
-        "medium",
-        "high",
-        "extra-high",
-        "max",
-      ];
-      const levels = [
-        "off",
-        "minimal",
-        "low",
-        "medium",
-        "high",
-        "xhigh",
-        "max",
-      ] as const;
+    "maps exact %s values %j without approximating other levels",
+    (axis, levels, initial) => {
+      const listed = (level: string) =>
+        `context=272k ${axis}=${levels[level]} fast=false${level === "high" ? " default" : ""}`;
       const catalog = buildCatalog([
-        model({
-          variants: values.map((value) => variant({ [axis]: value })),
-        }),
+        model("model", ...Object.keys(levels).map(listed)),
       ]);
-      expect(catalog.models).toHaveLength(1);
-      expect(catalog.models[0]).toMatchObject({
-        reasoning: true,
-        thinkingLevelMap: Object.fromEntries(
-          levels.map((level, index) => [level, values[index]]),
-        ),
+      expect(catalog.models).toMatchObject([
+        {
+          id: "model",
+          reasoning: true,
+          contextWindow: 272000,
+          thinkingLevelMap: { ...noLevels, ...levels },
+        },
+      ]);
+      const selection = (level: string) => ({
+        id: "model",
+        params: variant(listed(level)).params,
+        maxMode: false,
       });
-      for (const [index, level] of levels.entries()) {
-        expect(resolveSelection(catalog, "model", level).params).toEqual([
-          { id: axis, value: values[index] },
-        ]);
+      for (const level of [undefined, "off"] as const)
+        expect(resolveSelection(catalog, "model", level)).toEqual(
+          selection(initial),
+        );
+      for (const level of thinkingLevels.slice(1)) {
+        const resolve = () => resolveSelection(catalog, "model", level);
+        if (level in levels) expect(resolve()).toEqual(selection(level));
+        else expect(resolve).toThrow(/unsupported/i);
       }
-      expect(resolveSelection(catalog, "model").params).toEqual([
-        { id: axis, value: "none" },
-      ]);
     },
   );
+
+  it("returns selections that share no state with the SDK list or each other", () => {
+    const item = model("model", "context=272k effort=low");
+    const catalog = buildCatalog([item]);
+    const resolve = () => resolveSelection(catalog, "model", "low").params!;
+    resolve()[0]!.value = "mutated";
+    item.variants![0]!.params[0]!.value = "also mutated";
+    expect(resolve()[0]!.value).toBe("272k");
+  });
 
   it("keeps fixed axes and Max Mode in separate rows without synthesizing combinations", () => {
-    const variants = [
-      variant({
-        context: "272k",
-        reasoning: "low",
-        fast: "false",
-        thinking: "false",
-      }),
-      variant({
-        context: "272k",
-        reasoning: "high",
-        fast: "true",
-        thinking: "false",
-      }),
-      variant(
-        {
-          context: "272k",
-          reasoning: "high",
-          fast: "false",
-          thinking: "false",
-        },
-        { isMaxMode: true },
-      ),
-      variant(
-        { context: "1m", reasoning: "high", fast: "false", thinking: "false" },
-        { isMaxMode: true },
-      ),
-      variant(
-        { context: "272k", reasoning: "low", fast: "true", thinking: "true" },
-        { isMaxMode: true },
-      ),
-    ];
-    const catalog = buildCatalog([
-      { id: "gpt-5.5", displayName: "GPT-5.5", variants },
-    ]);
-    expect(catalog.models.map((model) => model.id)).toEqual([
-      "gpt-5.5",
-      "gpt-5.5-fast",
-      "gpt-5.5-max",
-      "gpt-5.5-1m",
-      "gpt-5.5-max-thinking-fast",
-    ]);
-    for (const [index, model] of catalog.models.entries()) {
-      const level = index === 0 || index === 4 ? "low" : "high";
-      expect(resolveSelection(catalog, model.id, level)).toEqual({
+    const rows = [
+      ["gpt-5.5", "low", "context=272k fast=false thinking=false"],
+      ["gpt-5.5-fast", "high", "context=272k fast=true thinking=false"],
+      ["gpt-5.5-max", "high", "context=272k fast=false thinking=false max"],
+      ["gpt-5.5-1m", "high", "context=1m fast=false thinking=false max"],
+      [
+        "gpt-5.5-max-thinking-fast",
+        "low",
+        "context=272k fast=true thinking=true max",
+      ],
+    ] as const;
+    const variants = rows.map(
+      ([, level, fixed]) => `reasoning=${level} ${fixed}`,
+    );
+    const catalog = buildCatalog([model("gpt-5.5", ...variants)]);
+    expect(ids(catalog)).toEqual(rows.map(([id]) => id));
+    for (const [index, [id, level, fixed]] of rows.entries()) {
+      expect(resolveSelection(catalog, id, level)).toEqual({
         id: "gpt-5.5",
-        params: variants[index]!.params,
-        maxMode: variants[index]!.isMaxMode === true,
+        params: variant(variants[index]!).params,
+        maxMode: fixed.endsWith("max"),
       });
       expect(() =>
-        resolveSelection(catalog, model.id, level === "low" ? "high" : "low"),
+        resolveSelection(catalog, id, level === "low" ? "high" : "low"),
       ).toThrow(/unsupported/i);
     }
     expect(catalog.models[3]).toMatchObject({ contextWindow: 1000000 });
     expect(() => resolveSelection(catalog, "gpt-5.5-1m-fast", "high")).toThrow(
       /unknown/i,
-    );
-  });
-
-  it("collapses only listed effort variants and resolves exact SDK selections", () => {
-    const low = variant({ context: "272k", reasoning: "low", fast: "false" });
-    const high = variant(
-      { context: "272k", reasoning: "high", fast: "false" },
-      { isDefault: true },
-    );
-    const catalog = buildCatalog([
-      { id: "gpt-5.5", displayName: "GPT-5.5", variants: [low, high] },
-    ]);
-    expect(catalog.models).toHaveLength(1);
-    expect(catalog.models[0]).toMatchObject({
-      id: "gpt-5.5",
-      reasoning: true,
-      contextWindow: 272000,
-      thinkingLevelMap: {
-        off: null,
-        minimal: null,
-        low: "low",
-        medium: null,
-        high: "high",
-        xhigh: null,
-        max: null,
-      },
-    });
-    expect(catalog.entries.get("gpt-5.5")?.defaultSelection).toEqual({
-      id: "gpt-5.5",
-      params: high.params,
-      maxMode: false,
-    });
-    expect(resolveSelection(catalog, "gpt-5.5", "low")).toEqual({
-      id: "gpt-5.5",
-      params: low.params,
-      maxMode: false,
-    });
-    expect(resolveSelection(catalog, "gpt-5.5")).toEqual({
-      id: "gpt-5.5",
-      params: high.params,
-      maxMode: false,
-    });
-    expect(() => resolveSelection(catalog, "gpt-5.5", "medium")).toThrow(
-      /unsupported/i,
-    );
-    const selection = resolveSelection(catalog, "gpt-5.5", "low");
-    selection.params![0]!.value = "mutated";
-    low.params[0]!.value = "also mutated";
-    expect(resolveSelection(catalog, "gpt-5.5", "low").params![0]!.value).toBe(
-      "272k",
     );
   });
 
@@ -483,161 +259,126 @@ describe("SDK catalog", () => {
         maxTokens: 8192,
       },
     ]);
-    expect(resolveSelection(catalog, "auto")).toEqual({ id: "auto" });
-    expect(resolveSelection(catalog, "auto", "off")).toEqual({ id: "auto" });
+    for (const level of [undefined, "off"] as const)
+      expect(resolveSelection(catalog, "auto", level)).toEqual({ id: "auto" });
     expect(() => resolveSelection(catalog, "auto", "high")).toThrow(
       /unsupported/i,
     );
     expect(() => resolveSelection(catalog, "missing")).toThrow(/unknown/i);
   });
 
-  it.each<{ label: string; items: ModelListItem[] }>([
-    {
-      label: "invalid variants",
-      items: [model({ id: "auto", variants: [variant({ effort: "ultra" })] })],
-    },
-    {
-      label: "conflicting SDK rows",
-      items: [
-        model({ id: "auto" }),
-        model({ id: "auto", displayName: "Other Auto" }),
-      ],
-    },
-    {
-      label: "only a suffixed SDK route",
-      items: [model({ id: "auto", variants: [variant({ fast: "true" })] })],
-    },
+  it.each([
+    ["with invalid variants", [model("auto", "effort=ultra")]],
+    [
+      "twice with different data",
+      [model("auto"), { ...model("auto"), displayName: "Other" }],
+    ],
+    ["only with a suffix", [model("auto", "fast=true")]],
   ])(
-    "does not synthesize a bare auto when the SDK listed $label",
-    ({ items }) => {
+    "does not synthesize a bare auto when the SDK listed it %s",
+    (_, items) => {
       const catalog = ensureAuto(buildCatalog([model(), ...items]));
-      expect(catalog.models.map(({ id }) => id)).not.toContain("auto");
+      expect(ids(catalog)).not.toContain("auto");
       expect(() => resolveSelection(catalog, "auto")).toThrow(/unknown/i);
     },
   );
 
   it("adds a single fallback when the SDK did not list auto", () => {
     const catalog = ensureAuto(ensureAuto(buildCatalog([model()])));
-    expect(catalog.models.map(({ id }) => id)).toEqual(["model", "auto"]);
+    expect(ids(catalog)).toEqual(["model", "auto"]);
     expect(resolveSelection(catalog, "auto")).toEqual({ id: "auto" });
   });
+});
+
+describe("saved catalog", () => {
+  const store = (catalog: Catalog) => ({
+    models: catalog.models,
+    cursorSdkSelections: serializeSelections(catalog),
+  });
+  const saved = store(buildCatalog([model(), model("damaged")]));
 
   it.each([
-    { label: "a saved omission", omitted: true },
-    { label: "a damaged auto row", damagedRow: true },
-    { label: "a damaged auto selection", damagedSelection: true },
-  ])(
-    "does not synthesize auto when restoring $label",
-    ({ omitted, damagedRow, damagedSelection }) => {
-      const catalog = buildCatalog([model()]);
-      const restored = catalogFromStored({
-        models: damagedRow
-          ? [...catalog.models, { id: "auto" }]
-          : catalog.models,
-        cursorSdkSelections: {
-          ...serializeSelections(catalog),
-          ...(damagedSelection ? { auto: null } : {}),
-        },
-        cursorSdkAutoOmitted: omitted,
-      });
-      expect(restored?.models.map(({ id }) => id)).toEqual(["model"]);
-      expect(() => resolveSelection(restored!, "auto")).toThrow(/unknown/i);
-    },
-  );
+    ["a saved omission", { cursorSdkAutoOmitted: true }],
+    ["a damaged auto row", { models: [...saved.models, { id: "auto" }] }],
+    [
+      "a damaged auto selection",
+      { cursorSdkSelections: { ...saved.cursorSdkSelections, auto: null } },
+    ],
+  ])("does not synthesize auto when restoring %s", (_, edit) => {
+    const catalog = catalogFromStored({ ...saved, ...edit });
+    expect(ids(catalog)).toEqual(["model", "damaged"]);
+    expect(() => resolveSelection(catalog!, "auto")).toThrow(/unknown/i);
+  });
 
-  it.each<{ label: string; row?: object; entry?: object }>([
-    { label: "an unknown input modality", row: { input: ["smell"] } },
-    { label: "a non-string input modality", row: { input: [1] } },
-    { label: "a cost without rates", row: { cost: {} } },
-    {
-      label: "a non-numeric cost rate",
-      row: { cost: { input: "0", output: 0, cacheRead: 0, cacheWrite: 0 } },
-    },
-    {
-      label: "a non-string thinking level value",
-      row: { thinkingLevelMap: { high: 1 } },
-    },
-    { label: "an array of thinking routes", entry: { byThinking: [] } },
-    {
-      label: "a damaged thinking route",
-      entry: { byThinking: { high: { id: "" } } },
-    },
-    {
-      label: "a damaged selection parameter",
-      entry: { defaultSelection: { id: "damaged", params: [{ id: "fast" }] } },
-    },
-  ])("omits only the saved model with $label", ({ row, entry }) => {
-    const catalog = buildCatalog([model(), model({ id: "damaged" })]);
-    const selections = serializeSelections(catalog);
-    const restored = catalogFromStored({
-      models: catalog.models.map((saved) =>
-        saved.id === "damaged" ? { ...saved, ...row } : saved,
-      ),
-      cursorSdkSelections: {
-        ...selections,
-        damaged: { ...selections.damaged, ...entry },
-      },
+  const badRate = { input: "0", output: 0, cacheRead: 0, cacheWrite: 0 };
+  const badParams = { id: "damaged", params: [{ id: "fast" }] };
+  it.each<[label: string, row: object, entry?: object]>([
+    ["an unknown input modality", { input: ["smell"] }],
+    ["a non-string input modality", { input: [1] }],
+    ["a cost without rates", { cost: {} }],
+    ["a non-numeric cost rate", { cost: badRate }],
+    ["a non-string thinking level value", { thinkingLevelMap: { high: 1 } }],
+    ["an array of thinking routes", {}, { byThinking: [] }],
+    ["a damaged thinking route", {}, { byThinking: { high: { id: "" } } }],
+    ["a damaged selection parameter", {}, { defaultSelection: badParams }],
+  ])("omits only the saved model with %s", (_, row, entry) => {
+    const { damaged, ...selections } = saved.cursorSdkSelections;
+    const catalog = catalogFromStored({
+      models: [saved.models[0], { ...saved.models[1], ...row }],
+      cursorSdkSelections: { ...selections, damaged: { ...damaged, ...entry } },
     });
-    expect(restored?.models.map(({ id }) => id)).toEqual(["model", "auto"]);
-    expect(() => resolveSelection(restored!, "damaged")).toThrow(/unknown/i);
+    expect(ids(catalog)).toEqual(["model", "auto"]);
+    expect(() => resolveSelection(catalog!, "damaged")).toThrow(/unknown/i);
   });
 
   it("restores a saved model that has an unrecognized thinking level", () => {
-    const catalog = buildCatalog([
-      model({ variants: [variant({ effort: "high" })] }),
-    ]);
-    const { model: saved } = serializeSelections(catalog);
+    const catalog = buildCatalog([model("model", "effort=high")]);
+    const row = catalog.models[0]!;
+    const entry = catalog.entries.get("model")!;
     const restored = catalogFromStored({
-      models: catalog.models.map((row) => ({
-        ...row,
-        thinkingLevelMap: { ...row.thinkingLevelMap, future: "future" },
-      })),
+      models: [
+        {
+          ...row,
+          thinkingLevelMap: { ...row.thinkingLevelMap, future: "future" },
+        },
+      ],
       cursorSdkSelections: {
         model: {
-          ...saved,
-          byThinking: { ...saved?.byThinking, future: { id: "model" } },
+          ...entry,
+          byThinking: { ...entry.byThinking, future: { id: "model" } },
         },
       },
     });
-    expect(restored?.models[0]?.thinkingLevelMap).toEqual(
-      catalog.models[0]?.thinkingLevelMap,
-    );
-    expect(restored?.entries.get("model")).toEqual(saved);
-    expect(resolveSelection(restored!, "model", "high").params).toEqual([
-      { id: "effort", value: "high" },
-    ]);
+    expect(restored?.models[0]).toEqual(row);
+    expect(restored?.entries.get("model")).toEqual(entry);
   });
 
   it.each(["native", "legacy"])(
     "restores %s model rows and their saved selections",
     (format) => {
       const catalog = buildCatalog([
-        {
-          id: "gpt-5.5",
-          displayName: "GPT-5.5",
-          variants: [
-            variant(
-              { context: "272k", reasoning: "high" },
-              { isDefault: true },
-            ),
-          ],
-        },
+        model("gpt-5.5", "context=272k reasoning=high default"),
       ]);
-      const models =
-        format === "legacy"
-          ? catalog.models.map(({ api, provider, baseUrl, ...row }) => row)
-          : catalog.models;
-      const stored = catalogFromStored({
-        models: [...models, { id: "damaged", name: "Damaged" }],
-        cursorSdkSelections: serializeSelections(catalog),
+      const { models, cursorSdkSelections } = store(catalog);
+      const legacy = models.map(({ api, provider, baseUrl, ...row }) => row);
+      const restored = catalogFromStored({
+        models: [
+          ...(format === "legacy" ? legacy : models),
+          { id: "damaged", name: "Damaged" },
+        ],
+        cursorSdkSelections,
       });
-      expect(stored?.models).toEqual(ensureAuto(catalog).models);
-      expect(resolveSelection(stored!, "gpt-5.5").params).toEqual([
-        { id: "context", value: "272k" },
-        { id: "reasoning", value: "high" },
-      ]);
-      expect(catalogFromStored({ models: [] })).toBeUndefined();
-      expect(catalogFromStored(null)).toBeUndefined();
+      expect(restored?.models).toEqual(ensureAuto(catalog).models);
+      expect(resolveSelection(restored!, "gpt-5.5").params).toEqual(
+        variant("context=272k reasoning=high").params,
+      );
+    },
+  );
+
+  it.each([null, { models: [] }])(
+    "ignores the unusable record %j",
+    (stored) => {
+      expect(catalogFromStored(stored)).toBeUndefined();
     },
   );
 });

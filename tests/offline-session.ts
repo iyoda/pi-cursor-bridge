@@ -13,10 +13,7 @@ import {
   SessionManager,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
-import {
-  createCursorSdkProvider,
-  type ProviderDependencies,
-} from "../src/provider.js";
+import type { ProviderDependencies } from "../src/provider.js";
 import { createCursorSdkRegistration } from "../src/registration.js";
 
 type CreateSessionInput = NonNullable<Parameters<typeof createAgentSession>[0]>;
@@ -45,7 +42,6 @@ export async function withOfflinePiSession(
       },
     ) => Promise<StartedSession>;
   }) => Promise<void>,
-  registration: "native" | "extension" = "native",
 ): Promise<void> {
   const directory = await mkdtemp(join(tmpdir(), prefix));
   let dispose: (() => void) | undefined;
@@ -61,9 +57,7 @@ export async function withOfflinePiSession(
       modelsStore: new InMemoryModelsStore(),
       refreshOnCreate: false,
     });
-    if (registration === "extension")
-      runtime.registerProvider("cursor-sdk", createCursorSdkRegistration(deps));
-    else runtime.registerNativeProvider(createCursorSdkProvider(deps));
+    runtime.registerProvider("cursor-sdk", createCursorSdkRegistration(deps));
     await run({
       directory,
       runtime,

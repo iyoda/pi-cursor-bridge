@@ -1,13 +1,13 @@
 import {
-  describeRecoveryFailure,
+  formatFailure,
   recoveryCategory,
   RecoveryFailure,
-} from "./recovery-failure.js";
+} from "./failures.js";
 import { sumModelCallUsage, verifiedLastCall } from "./usage.js";
 import { DEFAULT_CONFIG } from "./config.js";
 import { createToolCapture } from "./tool-capture.js";
 import {
-  bounded,
+  disposeAgent,
   retainAgent,
   defaultWorkspaceRemoval,
   removePrivateWorkspace,
@@ -20,7 +20,7 @@ import type {
   CapturedCall,
   CompletionRequest,
   CompletionResult,
-  ParkClient,
+  LossReason,
   RecoveryDiagnostic,
 } from "./run-contract.js";
 import { mkdtemp } from "node:fs/promises";
@@ -29,13 +29,13 @@ import { join } from "node:path";
 import { JsonlLocalAgentStore } from "@cursor/sdk";
 import {
   abortAfter,
+  bounded,
   COMPLETION_TIMEOUT_ERROR,
   DEFAULT_COMPLETION_TIMEOUT_MS,
-  formatFailure,
   untilAborted,
   validateTimeout,
 } from "./async.js";
-import type { AgentOptions, TokenUsage } from "@cursor/sdk";
+import type { AgentOptions, RunResult, TokenUsage } from "@cursor/sdk";
 
 import {
   createAttemptObserver,
@@ -71,23 +71,11 @@ function estimateCaptureUsage(
   };
 }
 
-function attachCleanupCause(
-  failure: unknown,
-  cleanupFailure: unknown,
-): unknown {
-  if (
-    cleanupFailure !== undefined &&
-    failure instanceof Error &&
-    failure.cause === undefined
-  )
-    failure.cause = cleanupFailure;
-  return failure;
-}
-
 export async function runCompletion(
   request: CompletionRequest,
   deps: CompletionDependencies,
 ): Promise<CompletionResult> {
+  const { park, recovery, textReuse, maxOutputTokens } = request;
   const removal = deps.workspaceRemoval ?? defaultWorkspaceRemoval;
   request.signal?.throwIfAborted();
   const timeoutMs = request.timeoutMs ?? DEFAULT_COMPLETION_TIMEOUT_MS;
@@ -100,28 +88,11 @@ export async function runCompletion(
     request.signal,
   );
   const { signal } = deadline;
-  let workspace: string | undefined;
-  let agent: BridgeAgent | undefined;
-  let run: BridgeRun | undefined;
-  let finished = false;
-
-  let reused = false;
-  let dispatched = false;
-  const observer = createAttemptObserver(
-    deps,
-    request.promptStartedAt,
-    request.promptMs,
-    request.recovery,
-    request.summary,
-  );
+  const timedOut = () =>
+    signal.reason instanceof Error &&
+    signal.reason.message === COMPLETION_TIMEOUT_ERROR;
+  const observer = createAttemptObserver(deps, request);
   const { trace } = observer;
-  let resumed = false;
-  let summary: "running" | "completed" | "error" | undefined;
-  let summariesDrained = true;
-  let observingSummaries = true;
-  let summaryObservation: Promise<boolean> | undefined;
-  let cleanupDeferred = false;
-  let disposal: Promise<void> | undefined;
   const capture = createToolCapture(
     request,
     signal,
@@ -129,61 +100,33 @@ export async function runCompletion(
     deadline.refresh,
   );
   const { calls, modelCalls } = capture;
+
+  let workspace: string | undefined;
+  let agent: BridgeAgent | undefined;
+  let run: BridgeRun | undefined;
+  let reused = false;
+  let dispatched = false;
+  let resumed = false;
+  let finished = false;
+  let raced: RunResult | undefined;
+
+  let summary: "running" | "completed" | "error" | undefined;
+  let observingSummaries = true;
+  let summaryObservation = Promise.resolve(false);
+
+  let cleanupDeferred = false;
+  let cancelFailed = false;
+  let disposal: Promise<void> | undefined;
+
   let completed: CompletionResult | undefined;
   let failure: unknown;
-  let diagnostic: RecoveryDiagnostic | undefined;
-  let ambiguous = false;
-  let batch: string | undefined;
-  function checkBatch(at: "capture" | "terminal") {
-    const issue = capture.checkBatch();
-    if (!issue) return;
-    completed = undefined;
-    ambiguous = true;
-    batch = `${issue.detail}; at=${at}, waited=${capture.waitedForBatch ? "yes" : "no"}`;
-    throw issue;
-  }
-  let parkOutcome: Parameters<ParkClient["failPending"]>[0] | undefined;
   let cleanupFailure: unknown;
-  let cancelFailed = false;
-  let raced:
-    { status?: string; error?: unknown; usage?: TokenUsage } | undefined;
+  let diagnostic: RecoveryDiagnostic | undefined;
+  let withheldBatch: { batch?: string } | undefined;
+  let parkOutcome: LossReason | undefined;
+
   try {
-    const previous = request.textReuse?.take();
-    if (previous) {
-      agent = previous.agent;
-      workspace = previous.workspace;
-      reused = true;
-    } else {
-      workspace = await acquire(
-        mkdtemp(join(tmpdir(), "pi-cursor-sdk-")),
-        (lateWorkspace) => removePrivateWorkspace(lateWorkspace, removal),
-      );
-    }
-    signal.throwIfAborted();
-    observer.mark("schema-start");
-    const customTools = capture.tools();
-    observer.mark("schema-end");
-    signal.throwIfAborted();
-    if (!agent) {
-      observer.mark("create");
-      const creation = deps.createAgent({
-        apiKey: request.apiKey,
-        model: request.model,
-        tools: request.tools.length ? ["mcp"] : [],
-        mcpServers: {},
-        agents: {},
-        local: {
-          cwd: workspace,
-          settingSources: [],
-          enableAgentRetries: false,
-          customTools,
-          store: new JsonlLocalAgentStore(join(workspace, "state")),
-        },
-      });
-      agent = await acquire(creation, (lateAgent) => cleanup(lateAgent));
-      observer.mark("created");
-    }
-    signal.throwIfAborted();
+    const customTools = await acquireAgent();
     observer.dispatch(reused, () => ({
       promptBytes: Buffer.byteLength(request.prompt),
       promptBreakdown: request.promptBreakdown ?? null,
@@ -191,35 +134,143 @@ export async function runCompletion(
       toolCount: request.tools.length,
     }));
     dispatched = true;
-    const sending = agent.send(request.prompt, {
-      ...(request.maxOutputTokens !== undefined && {
-        limits: { maxOutputTokens: request.maxOutputTokens },
+    const owner = agent!;
+    run = await acquire(
+      owner.send(request.prompt, {
+        ...(maxOutputTokens !== undefined && { limits: { maxOutputTokens } }),
+        onDelta: capture.onDelta,
       }),
-      onDelta: capture.onDelta,
-    });
-    const owner = agent;
-    const active = await acquire(sending, (lateRun) => cleanup(owner, lateRun));
-    run = active;
-    trace({ phase: "run-acquired" });
-    summaryObservation = observeSummaries(active);
-    const terminal = run.wait();
-    let result = await untilAborted(
-      Promise.race([terminal, capture.handoff]),
-      signal,
+      (lateRun) => cleanup(owner, lateRun),
     );
-    while (request.park && calls.length) {
+    trace({ phase: "run-acquired" });
+    summaryObservation = observeSummaries(run);
+    completed = await drive(run);
+  } catch (error) {
+    failure = error ?? new Error("Cursor request failed.");
+    if (park && calls.length)
+      park.failPending(
+        timedOut()
+          ? "idle"
+          : (parkOutcome ?? `wait-rejected/${recoveryCategory(error)}`),
+        sumModelCallUsage(modelCalls),
+      );
+    diagnostic = diagnose(error);
+  } finally {
+    deadline.clear();
+    capture.close();
+    const summariesDrained =
+      !completed || !textReuse || signal.aborted || (await drainSummaries());
+    observingSummaries = false;
+    try {
+      if (
+        textReuse &&
+        agent &&
+        workspace &&
+        !signal.aborted &&
+        completed?.stopReason !== "length" &&
+        !summary &&
+        summariesDrained &&
+        !capture.progress.tool &&
+        completed?.text?.trim()
+      ) {
+        textReuse.hold(retainAgent(agent, workspace, cleanupMs, removal));
+        trace({ phase: "agent-retained" });
+      } else if (!cleanupDeferred || agent) {
+        observer.start("cleanup");
+        await cleanup(agent, run, !cleanupDeferred);
+      }
+    } catch (error) {
+      cleanupFailure = error;
+      trace({ phase: "cleanup-failed" });
+    } finally {
+      observer.stop("cleanup");
+    }
+  }
+  if (failure !== undefined) throw reportFailure();
+  if (completed) {
+    const { usage, stopReason } = completed;
+    record(stopReason ?? "finished", "sdk-run", usage);
+    if (usage && !stopReason && !capture.repeatedModelCall) {
+      const last = verifiedLastCall(modelCalls, usage);
+      if (last) completed.lastCall = last;
+    }
+    return completed;
+  }
+  if (cancelFailed || run?.status !== "cancelled") {
+    recordFailure();
+    throw cleanupFailure ?? unconfirmedCancel();
+  }
+  if (capture.conflictingCall) {
+    recordFailure();
+    throw new Error(
+      "Cursor reused a tool call ID with conflicting calls; no tools were handed off.",
+    );
+  }
+  const text = capture.preamble;
+  const reported = sumModelCallUsage(modelCalls);
+  const usage = reported ?? estimateCaptureUsage(request.prompt, text, calls);
+  record("tool-capture", reported ? "sdk-model-calls" : "estimate", usage);
+  return { calls: [...calls], ...(text && { text }), usage };
+
+  async function acquireAgent() {
+    const previous = textReuse?.take();
+    if (previous) {
+      ({ agent, workspace } = previous);
+      reused = true;
+    } else
+      workspace = await acquire(
+        mkdtemp(join(tmpdir(), "pi-cursor-sdk-")),
+        (lateWorkspace) => removePrivateWorkspace(lateWorkspace, removal),
+      );
+    signal.throwIfAborted();
+    observer.start("schema");
+    const customTools = capture.tools();
+    observer.stop("schema");
+    if (!agent) {
+      observer.start("agentCreate");
+      agent = await acquire(
+        deps.createAgent({
+          apiKey: request.apiKey,
+          model: request.model,
+          tools: request.tools.length ? ["mcp"] : [],
+          mcpServers: {},
+          agents: {},
+          local: {
+            cwd: workspace,
+            settingSources: [],
+            enableAgentRetries: false,
+            customTools,
+            store: new JsonlLocalAgentStore(join(workspace!, "state")),
+          },
+        }),
+        (lateAgent) => cleanup(lateAgent),
+      );
+      observer.stop("agentCreate");
+    }
+    signal.throwIfAborted();
+    return customTools;
+  }
+
+  async function drive(
+    active: BridgeRun,
+  ): Promise<CompletionResult | undefined> {
+    const terminal = active.wait();
+    const advance = () =>
+      untilAborted(Promise.race([terminal, capture.handoff]), signal);
+    let result = await advance();
+    while (park && calls.length) {
       if (
         result ||
         active.status !== "running" ||
         summary ||
         !capture.canPark
       ) {
-        checkBatch(result ? "terminal" : "capture");
-        ambiguous = true;
+        checkBatch(result);
+        withheldBatch = {};
         throw new Error("Cannot park an ambiguous Cursor run.");
       }
       signal.throwIfAborted();
-      observer.mark("park");
+      observer.start("park");
       const continuation = capture.pause();
       parkOutcome = undefined;
       const next = await untilAborted(
@@ -240,134 +291,86 @@ export async function runCompletion(
       if (active.status !== "running" || summary)
         throw new Error("Cursor changed while awaiting a Pi tool result.");
       deadline.refresh();
-      observer.mark("resume");
+      observer.stop("park");
       resumed = true;
       capture.resume(next);
-      result = await untilAborted(
-        Promise.race([terminal, capture.handoff]),
-        signal,
-      );
+      result = await advance();
     }
-    if (result && typeof result === "object") raced = result;
+    raced = result;
     signal.throwIfAborted();
     if (
-      request.maxOutputTokens !== undefined &&
+      maxOutputTokens !== undefined &&
       result?.status === "error" &&
       result.error?.code === "run_limit_reached"
     ) {
       finished = true;
-      completed = {
+      return {
         calls: [],
         stopReason: "length",
         text: result.result,
         usage: result.usage,
       };
-    } else if (calls.length) {
+    }
+    if (calls.length) {
       await untilAborted(capture.handoff, signal);
       signal.throwIfAborted();
-    } else {
-      finished = true;
-      if (!result || result.status !== "finished") {
-        if ((request.recovery || resumed) && !request.signal?.aborted)
-          throw result?.error ?? new Error("Cursor run did not finish.");
-        throw new Error(
-          formatFailure(result?.error, "Cursor run did not finish."),
-        );
-      }
-      if (resumed) {
-        // wait() and stream() finish independently.
-        const drained = await bounded(summaryObservation, 100).catch(
-          () => false,
-        );
-        if (
-          !drained ||
-          (summary &&
-            (summary !== "completed" ||
-              !result.result?.trim() ||
-              active.status !== "finished"))
-        )
-          request.park!.invalidate(undefined, drained ? "summary" : "observer");
-        signal.throwIfAborted();
-      }
-      completed = { calls: [], text: result.result, usage: result.usage };
+      checkBatch(result);
+      return;
     }
-    if (completed?.stopReason !== "length")
-      checkBatch(result ? "terminal" : "capture");
-  } catch (error) {
-    failure = error ?? new Error("Cursor request failed.");
-    const idle =
-      signal.aborted &&
-      signal.reason instanceof Error &&
-      signal.reason.message === COMPLETION_TIMEOUT_ERROR;
-    if (request.park && calls.length)
-      request.park.failPending(
-        idle
-          ? "idle"
-          : (parkOutcome ?? `wait-rejected/${recoveryCategory(error)}`),
-        sumModelCallUsage(modelCalls),
-      );
-    const invalidation = request.park?.invalidation;
-    if (
-      dispatched &&
-      ((resumed && invalidation) ||
-        ((request.recovery || resumed) && !request.signal?.aborted))
-    ) {
-      diagnostic = describeRecoveryFailure(error, {
-        acquired: !!run,
-        output: capture.sawOutput,
-        tool: capture.sawTool || calls.length > 0,
-        idle,
-        hookFailed: capture.hookFailed,
-        ambiguous,
-        missingCallbacks: capture.missingCallbacks,
-      });
-      if (invalidation) diagnostic.category = invalidation;
-      if (batch) diagnostic.batch = batch;
-    }
-  } finally {
-    deadline.clear();
-    capture.close();
-    if (
-      completed &&
-      request.textReuse &&
-      summaryObservation &&
-      !signal.aborted
-    ) {
-      summariesDrained = await bounded(summaryObservation, 100).catch(
-        () => false,
+    finished = true;
+    if (result?.status !== "finished") {
+      if ((recovery || resumed) && !request.signal?.aborted)
+        throw result?.error ?? new Error("Cursor run did not finish.");
+      throw new Error(
+        formatFailure(result?.error, "Cursor run did not finish."),
       );
     }
-    observingSummaries = false;
-    try {
+    if (resumed) {
+      // wait() and stream() finish independently.
+      const drained = await drainSummaries();
       if (
-        request.textReuse &&
-        agent &&
-        workspace &&
-        !signal.aborted &&
-        completed?.stopReason !== "length" &&
-        !summary &&
-        summariesDrained &&
-        !capture.sawTool &&
-        completed?.text?.trim()
-      ) {
-        request.textReuse.hold(
-          retainAgent(agent, workspace, cleanupMs, removal),
-        );
-        trace({ phase: "agent-retained" });
-      } else if (!cleanupDeferred || agent) {
-        observer.mark("cleanup");
-        await cleanup(agent, run, !cleanupDeferred);
-      }
-    } catch (error) {
-      cleanupFailure = error;
-      trace({ phase: "cleanup-failed" });
-    } finally {
-      observer.mark("cleaned");
+        !drained ||
+        (summary &&
+          (summary !== "completed" ||
+            !result.result?.trim() ||
+            active.status !== "finished"))
+      )
+        park!.invalidate(undefined, drained ? "summary" : "observer");
+      signal.throwIfAborted();
     }
+    checkBatch(result);
+    return { calls: [], text: result.result, usage: result.usage };
   }
-  if (failure !== undefined) {
+
+  function checkBatch(result: RunResult | undefined) {
+    const issue = capture.checkBatch(result ? "terminal" : "capture");
+    if (!issue) return;
+    withheldBatch = { batch: issue.batch };
+    throw issue.error;
+  }
+
+  function diagnose(error: unknown): RecoveryDiagnostic | undefined {
+    const invalidation = park?.invalidation;
+    const guarded = (recovery || resumed) && !request.signal?.aborted;
+    if (!dispatched || !(guarded || (resumed && invalidation))) return;
+    const { output, tool, hookFailed, missingCallbacks } = capture.progress;
+    let stage: RecoveryDiagnostic["stage"] = run
+      ? "awaiting-output"
+      : "dispatch";
+    if (tool) stage = "tool-handoff";
+    else if (output) stage = "streaming";
+    let category = recoveryCategory(error);
+    if (invalidation) category = invalidation;
+    else if (timedOut()) category = "idle";
+    else if (hookFailed) category = "stream-hook";
+    else if (withheldBatch)
+      category = missingCallbacks ? "incomplete-batch" : "ambiguous-handoff";
+    return { stage, category, ...withheldBatch };
+  }
+
+  function reportFailure(): unknown {
     const retired =
-      request.park &&
+      park &&
       request.signal?.aborted &&
       failure === request.signal.reason &&
       !cleanupFailure &&
@@ -375,122 +378,82 @@ export async function runCompletion(
     const reported =
       resumed && raced?.status === "finished" ? raced.usage : undefined;
     const observed =
-      reported ?? (request.park ? sumModelCallUsage(modelCalls) : undefined);
-    if (observed) request.park!.recordUsage(observed);
-    recordFailure(observed, !!reported);
-    if (diagnostic) {
-      const cause =
+      reported ?? (park ? sumModelCallUsage(modelCalls) : undefined);
+    if (observed) park!.recordUsage(observed);
+    recordFailure(observed, reported ? "sdk-run" : "sdk-model-calls");
+    if (diagnostic)
+      return new RecoveryFailure(
+        recovery ?? "continuation",
+        diagnostic,
         cleanupFailure === undefined
           ? failure
-          : new AggregateError([failure, cleanupFailure]);
-      throw new RecoveryFailure(
-        request.recovery ?? "continuation",
-        diagnostic,
-        cause,
+          : new AggregateError([failure, cleanupFailure]),
       );
-    }
-    const cause = attachCleanupCause(failure, cleanupFailure);
-    if (reused && dispatched && !request.signal?.aborted) {
-      throw new Error(
+    if (
+      cleanupFailure !== undefined &&
+      failure instanceof Error &&
+      failure.cause === undefined
+    )
+      failure.cause = cleanupFailure;
+    if (reused && dispatched && !request.signal?.aborted)
+      return new Error(
         "Reused Cursor send did not complete; automatic replay was suppressed.",
-        { cause },
+        { cause: failure },
       );
-    }
-    const sendUnconfirmed = cleanupDeferred && agent && !run;
-    const idleExpired =
-      signal.reason instanceof Error &&
-      signal.reason.message === COMPLETION_TIMEOUT_ERROR;
     if (
       cancelFailed ||
       (!finished && run?.status === "running") ||
-      (sendUnconfirmed && idleExpired)
-    ) {
+      (cleanupDeferred && agent && !run && timedOut())
+    )
       // Pi can retry on the original error text even without a retry marker.
-      throw new Error("SDK run termination could not be confirmed.", { cause });
-    }
-    if (retired) request.park!.confirmCancellation();
-    throw cause;
+      return new Error("SDK run termination could not be confirmed.", {
+        cause: failure,
+      });
+    if (retired) park.confirmCancellation();
+    return failure;
   }
-  if (completed) {
-    observer.recordUsage(
-      completed.stopReason ?? "finished",
-      completed.usage ? "sdk-run" : "unreported",
-      capture.callCount,
-      modelCalls.size,
-      completed.usage,
-      modelCalls,
-    );
-    if (
-      completed.usage &&
-      !completed.stopReason &&
-      !capture.repeatedModelCall
-    ) {
-      const last = verifiedLastCall(modelCalls, completed.usage);
-      if (last) completed.lastCall = last;
-    }
-    return completed;
-  }
-  if (!cancelFailed && run?.status === "cancelled") {
-    if (capture.conflictingCall) {
-      recordFailure();
-      throw new Error(
-        "Cursor reused a tool call ID with conflicting calls; no tools were handed off.",
-      );
-    }
-    const reported = sumModelCallUsage(modelCalls);
-    const usage =
-      reported ?? estimateCaptureUsage(request.prompt, capture.preamble, calls);
-    observer.recordUsage(
-      "tool-capture",
-      reported ? "sdk-model-calls" : "estimate",
-      capture.callCount,
-      modelCalls.size,
-      usage,
-      modelCalls,
-    );
-    return {
-      calls: [...calls],
-      ...(capture.preamble ? { text: capture.preamble } : {}),
-      usage,
-    };
-  }
-  recordFailure();
-  if (cancelFailed) throw cleanupFailure ?? new Error("SDK cleanup failed");
-  if (cleanupFailure) throw cleanupFailure;
-  throw unconfirmedCancel(run, raced);
 
-  function recordFailure(observed?: TokenUsage, reported = false) {
-    const timedOut =
-      signal.reason instanceof Error &&
-      signal.reason.message === COMPLETION_TIMEOUT_ERROR;
-    observer.recordUsage(
-      timedOut
+  function record(
+    status: Parameters<typeof observer.recordUsage>[0]["status"],
+    source: Parameters<typeof observer.recordUsage>[0]["source"],
+    usage?: TokenUsage,
+  ) {
+    observer.recordUsage({
+      status,
+      source,
+      usage,
+      failure: diagnostic,
+      toolCalls: capture.callCount,
+      modelCalls,
+    });
+  }
+  function recordFailure(
+    observed?: TokenUsage,
+    source: "sdk-run" | "sdk-model-calls" = "sdk-model-calls",
+  ) {
+    record(
+      timedOut()
         ? "timeout"
-        : signal.aborted && !request.park?.limitExceeded && !diagnostic
+        : signal.aborted && !park?.limitExceeded && !diagnostic
           ? "aborted"
           : "error",
-      reported ? "sdk-run" : observed ? "sdk-model-calls" : "unreported",
-      capture.callCount,
-      modelCalls.size,
+      source,
       observed,
-      modelCalls,
-      diagnostic,
     );
   }
 
-  function unconfirmedCancel(
-    active: BridgeRun | undefined,
-    observed: { status?: string; error?: unknown } | undefined,
-  ): Error {
-    const message = `not confirmed cancelled (status: ${active?.status})`;
-    if (!observed?.status || observed.status === "cancelled")
-      return new Error(message);
-    const reason = observed.error
-      ? formatFailure(observed.error)
-      : `run reported ${observed.status}`;
+  function unconfirmedCancel() {
+    const message = `not confirmed cancelled (status: ${run?.status})`;
+    if (!raced || raced.status === "cancelled") return new Error(message);
+    const reason = raced.error
+      ? formatFailure(raced.error)
+      : `run reported ${raced.status}`;
     return new Error(message, { cause: new Error(reason) });
   }
 
+  function drainSummaries() {
+    return bounded(summaryObservation, 100).catch(() => false);
+  }
   async function observeSummaries(active: BridgeRun): Promise<boolean> {
     // onDelta does not receive summary updates.
     try {
@@ -499,22 +462,20 @@ export async function runCompletion(
         if (message.type !== "summary") continue;
         if (!summary) trace({ phase: "summary-observed" });
         summary = message.status ?? "error";
-        if (request.park) {
-          if (
-            !resumed ||
-            message.fallback ||
-            (summary !== "running" && summary !== "completed")
-          )
-            request.park.invalidate(undefined, "summary");
-          else capture.restrictToText();
-        }
+        if (
+          !resumed ||
+          message.fallback ||
+          (summary !== "running" && summary !== "completed")
+        )
+          park?.invalidate(undefined, "summary");
+        else capture.restrictToText();
         deadline.refresh();
       }
-      if (summary === "running") request.park?.invalidate(undefined, "summary");
+      if (summary === "running") park?.invalidate(undefined, "summary");
       return true;
     } catch {
-      if (!observingSummaries || signal.aborted) return false;
-      request.park?.invalidate(undefined, "observer");
+      if (observingSummaries && !signal.aborted)
+        park?.invalidate(undefined, "observer");
       return false;
     }
   }
@@ -541,50 +502,41 @@ export async function runCompletion(
     removeWorkspace = true,
   ): Promise<void> {
     const errors: unknown[] = [];
-    if (activeRun && !finished) {
-      trace({ phase: "cancel-requested" });
+    const attempt = async (step: () => Promise<unknown>) => {
       try {
+        await step();
+        return true;
+      } catch (error) {
+        errors.push(error);
+        return false;
+      }
+    };
+    if (activeRun && !finished) {
+      observer.start("cancel");
+      trace({ phase: "cancel-requested" });
+      cancelFailed = !(await attempt(() => {
         const cancellation = activeRun.cancel();
         capture.release();
-        await bounded(cancellation, cleanupMs);
-      } catch (error) {
-        trace({ phase: "cancel-result", outcome: "failed" });
-        cancelFailed = true;
-        errors.push(error);
-      }
-      observer.mark("cancel-end");
-      if (observer.tracing && !cancelFailed) {
-        let confirmed = false;
+        return bounded(cancellation, cleanupMs);
+      }));
+      observer.stop("cancel");
+      let outcome: "confirmed" | "unconfirmed" | "failed" = "unconfirmed";
+      if (cancelFailed) outcome = "failed";
+      else
         try {
-          confirmed = activeRun.status === "cancelled";
+          if (activeRun.status === "cancelled") outcome = "confirmed";
         } catch {}
-        trace({
-          phase: "cancel-result",
-          outcome: confirmed ? "confirmed" : "unconfirmed",
-        });
-      }
+      trace({ phase: "cancel-result", outcome });
     }
     capture.release();
     if (owner) {
-      try {
-        disposal ??= bounded(
-          Promise.resolve().then(() => owner[Symbol.asyncDispose]()),
-          cleanupMs,
-        );
-        await disposal;
-        trace({ phase: "agent-disposed" });
-      } catch (error) {
-        errors.push(error);
-      }
+      const dispose = () => (disposal ??= disposeAgent(owner, cleanupMs));
+      if (await attempt(dispose)) trace({ phase: "agent-disposed" });
     }
-    if (!cancelFailed && removeWorkspace && workspace) {
-      try {
-        await removePrivateWorkspace(workspace, removal);
-      } catch (error) {
-        errors.push(error);
-      }
-    }
-    if (errors.length) {
+    const path = workspace;
+    if (!cancelFailed && removeWorkspace && path)
+      await attempt(() => removePrivateWorkspace(path, removal));
+    if (errors.length)
       throw new AggregateError(
         errors,
         cancelFailed
@@ -592,6 +544,5 @@ export async function runCompletion(
           : "SDK cleanup failed.",
         cancelFailed ? { cause: { retainedWorkspace: workspace } } : undefined,
       );
-    }
   }
 }

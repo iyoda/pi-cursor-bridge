@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { normalizeContext } from "@earendil-works/pi-ai";
+import {
+  fauxAssistantMessage,
+  fauxText,
+  normalizeContext,
+} from "@earendil-works/pi-ai";
 import { buildPrompt } from "../src/prompt.js";
+import { tool } from "./kit.js";
 
 describe("Pi transcript replay", () => {
   it("replays system section and tool updates into the current state", () => {
@@ -12,9 +17,7 @@ describe("Pi transcript replay", () => {
             content: "Base instructions",
             timestamp: 1,
             sections: { policy: "Old policy" },
-            toolsAdded: [
-              { name: "old_tool", description: "old", parameters: {} },
-            ],
+            toolsAdded: [tool("old_tool")],
           },
           { role: "user", content: "First request", timestamp: 2 },
           {
@@ -23,9 +26,7 @@ describe("Pi transcript replay", () => {
             timestamp: 3,
             sections: { policy: "New policy" },
             toolsRemoved: [{ name: "old_tool" }],
-            toolsAdded: [
-              { name: "new_tool", description: "new", parameters: {} },
-            ],
+            toolsAdded: [tool("new_tool")],
           },
           { role: "user", content: "Latest request", timestamp: 4 },
         ],
@@ -35,12 +36,13 @@ describe("Pi transcript replay", () => {
     expect(prompt.instructions).toContain("Additional instructions");
     expect(prompt.instructions).toContain("New policy");
     expect(prompt.instructions).not.toContain("Old policy");
-    expect(prompt.tools.map((tool) => tool.name)).toEqual(["new_tool"]);
+    expect(prompt.tools.map(({ name }) => name)).toEqual(["new_tool"]);
     expect(prompt.transcript).toEqual([
       { role: "user", content: "First request" },
       { role: "user", content: "Latest request" },
     ]);
   });
+
   it("rejects images rather than dropping them or leaking base64 into JSON", () => {
     const context = normalizeContext({
       messages: [
@@ -55,56 +57,28 @@ describe("Pi transcript replay", () => {
   });
 
   it("omits signed thinking and failed assistant output", () => {
-    const assistant = {
-      role: "assistant" as const,
-      api: "test",
-      provider: "test",
-      model: "test",
-      usage: {
-        input: 0,
-        output: 0,
-        cacheRead: 0,
-        cacheWrite: 0,
-        totalTokens: 0,
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-      },
-      timestamp: 1,
-    };
     const context = normalizeContext({
       messages: [
-        {
-          ...assistant,
-          stopReason: "stop",
-          content: [
-            {
-              type: "thinking",
-              thinking: "private",
-              thinkingSignature: "secret-signature",
-            },
-            { type: "text", text: "hello" },
-          ],
-        },
-        {
-          ...assistant,
-          stopReason: "error",
-          content: [{ type: "text", text: "failed partial" }],
-        },
+        fauxAssistantMessage([
+          {
+            type: "thinking",
+            thinking: "private",
+            thinkingSignature: "secret-signature",
+          },
+          fauxText("hello"),
+        ]),
+        fauxAssistantMessage("failed partial", { stopReason: "error" }),
       ],
     });
     expect(buildPrompt(context).transcript).toEqual([
       { role: "assistant", content: [{ type: "text", text: "hello" }] },
     ]);
   });
+
   it("replays instructions, roles and tool results without provider metadata", () => {
     const context = normalizeContext({
       systemPrompt: "Use Japanese",
-      tools: [
-        {
-          name: "read",
-          description: "Read a file",
-          parameters: { type: "object" },
-        },
-      ],
+      tools: [tool("read")],
       messages: [
         { role: "user", content: "Inspect code", timestamp: 1 },
         {

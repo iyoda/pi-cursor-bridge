@@ -6,14 +6,16 @@ import {
 } from "@earendil-works/pi-ai";
 import {
   abortAfter,
-  formatFailure,
-  isTransientCursorTransportFailure,
-  markRetryableTransportFailure,
   MAX_TIMEOUT_MS,
   untilAborted,
   validateTimeout,
 } from "../src/async.js";
 import { runCompletion } from "../src/bridge.js";
+import {
+  formatFailure,
+  isTransientCursorTransportFailure,
+  markRetryableTransportFailure,
+} from "../src/failures.js";
 
 function piRetries(errorMessage: string): boolean {
   return isRetryableAssistantError({
@@ -137,6 +139,14 @@ describe("failure text", () => {
       value: "Error: Error: [resource_exhausted] Error",
       expected:
         "[resource_exhausted] Cursor reported resource exhaustion; cause unspecified.",
+    },
+    {
+      label: "a mixed-case code with a known heading",
+      value: {
+        message: "[RESOURCE_EXHAUSTED] High load",
+        code: "Resource_Exhausted",
+      },
+      expected: "[resource_exhausted] High load at the model provider.",
     },
     {
       label: "specific message",

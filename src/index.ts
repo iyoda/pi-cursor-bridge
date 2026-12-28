@@ -35,21 +35,15 @@ export default function cursorSdkExtension(pi: ExtensionAPI): void {
       );
     });
   }
-  const {
-    trace: tracing,
-    parkTool: parkMode,
-    payloadMetrics: measurePayload,
-    cleanupTimeoutMs,
-  } = config;
   // Process-wide SDK setting: set it only on opt-in, never reset a host value.
-  if (tracing) configureCursorSdk({ local: { diagnosticLogs: true } });
+  if (config.trace) configureCursorSdk({ local: { diagnosticLogs: true } });
   const textReuse = config.reuseTextAgent
     ? createTextReuse(config.textAgentIdleMs)
     : undefined;
   const parkLoop =
-    parkMode === "1" || parkMode === "multi"
-      ? createParkLoop(parkMode === "multi", config.maxRollovers)
-      : undefined;
+    config.parkTool === "0"
+      ? undefined
+      : createParkLoop(config.parkTool === "multi", config.maxRollovers);
   if (parkLoop) {
     pi.on("agent_end", parkLoop.clear);
     pi.on("session_before_compact", parkLoop.beforeCompact);
@@ -79,9 +73,12 @@ export default function cursorSdkExtension(pi: ExtensionAPI): void {
   pi.on("session_compact", compaction.clear);
   pi.on("session_compact_failed", compaction.clear);
   pi.on("session_shutdown", compaction.clear);
-  const noteTrace = tracing ? createTraceSink() : undefined;
-  const writeMetrics = (event: string, metrics: object) =>
-    writeSync(2, `${JSON.stringify({ event, ...metrics })}\n`);
+  const noteTrace = config.trace ? createTraceSink() : undefined;
+  const metricsSink = (event: string) =>
+    config.payloadMetrics
+      ? (metrics: object, attempt: object) =>
+          writeSync(2, `${JSON.stringify({ event, ...metrics, ...attempt })}\n`)
+      : undefined;
   type RefreshNotice = { omissions?: string };
   const notices = new AsyncLocalStorage<RefreshNotice>();
   let refreshEpoch = 0;
@@ -92,31 +89,24 @@ export default function cursorSdkExtension(pi: ExtensionAPI): void {
   pi.registerProvider(
     CURSOR_SDK_PROVIDER,
     createCursorSdkRegistration({
-      measurePayload,
+      measurePayload: config.payloadMetrics,
       compaction,
       stageUsage: config.splitUsage ? registerContextUsage(pi) : undefined,
       useRunLimits: config.runLimits,
       textReuse,
       parkLoop,
-      savings: {
-        trimToolResults: config.trimToolResults,
-        toolResultLimit: config.toolResultLimit,
-        compactToolDefinitions: config.compactToolDefinitions,
-        stablePrefix: config.stablePrefix,
-      },
+      savings: config,
       complete: (request) =>
         runCompletion(
-          { ...request, cleanupTimeoutMs, captureLimits: config },
+          {
+            ...request,
+            cleanupTimeoutMs: config.cleanupTimeoutMs,
+            captureLimits: config,
+          },
           {
             createAgent: (options) => Agent.create(options),
-            noteSend: measurePayload
-              ? (metrics, attempt) =>
-                  writeMetrics("cursor-sdk-send", { ...metrics, ...attempt })
-              : undefined,
-            noteUsage: measurePayload
-              ? (metrics, result) =>
-                  writeMetrics("cursor-sdk-usage", { ...metrics, ...result })
-              : undefined,
+            noteSend: metricsSink("cursor-sdk-send"),
+            noteUsage: metricsSink("cursor-sdk-usage"),
             noteTrace,
           },
         ),

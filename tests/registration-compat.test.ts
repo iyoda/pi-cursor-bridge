@@ -1,7 +1,7 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Agent, Cursor, type SDKAgent } from "@cursor/sdk";
+import { Cursor } from "@cursor/sdk";
 import {
   InMemoryCredentialStore,
   InMemoryModelsStore,
@@ -13,8 +13,17 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { afterEach, expect, it, vi } from "vitest";
 import extension from "../src/index.js";
+import { stubSdk } from "./kit.js";
 
 const id = "cursor-sdk";
+const stale = {
+  [id]: {
+    api: "cursor-sdk-api",
+    apiKey: "fixture-config-key",
+    baseUrl: "https://fixture.invalid",
+    models: [{ id: "stale-model", name: "Stale model" }],
+  },
+};
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -22,7 +31,7 @@ afterEach(() => {
 });
 
 async function withRuntime(
-  overlay: boolean,
+  providers: object,
   run: (
     runtime: ModelRuntime,
     credentials: InMemoryCredentialStore,
@@ -31,22 +40,11 @@ async function withRuntime(
   const directory = await mkdtemp(join(tmpdir(), "pi-cursor-registration-"));
   try {
     const modelsPath = join(directory, "models.json");
-    await writeFile(
-      modelsPath,
-      JSON.stringify({
-        providers: overlay
-          ? {
-              [id]: {
-                api: "cursor-sdk-api",
-                apiKey: "fixture-config-key",
-                baseUrl: "https://fixture.invalid",
-                models: [{ id: "stale-model", name: "Stale model" }],
-              },
-            }
-          : {},
-      }),
-    );
-    vi.stubEnv("CURSOR_DATA_DIR", directory);
+    await writeFile(modelsPath, JSON.stringify({ providers }));
+    vi.stubEnv("CURSOR_API_KEY", "fixture-env-key");
+    vi.spyOn(Cursor.models, "list").mockResolvedValue([
+      { id: "sdk-model", displayName: "SDK model" },
+    ]);
     const credentials = new InMemoryCredentialStore();
     const runtime = await ModelRuntime.create({
       credentials,
@@ -74,76 +72,55 @@ async function withRuntime(
   }
 }
 
-async function expectDispatchKey(runtime: ModelRuntime, expected: string) {
-  const create = vi.spyOn(Agent, "create").mockResolvedValue({
-    async send() {
-      return {
-        status: "finished",
-        async wait() {
-          return { status: "finished", result: "offline" };
-        },
-        stream: async function* () {},
-      };
+it.each<[string, object, string, Parameters<typeof withRuntime>[1]]>([
+  [
+    "manually entered",
+    {},
+    "fixture-manual-key",
+    async (runtime) => {
+      const prompt = vi.fn(async () => "fixture-manual-key");
+      await runtime.login(id, "api_key", { notify() {}, prompt });
+      expect(prompt).toHaveBeenCalledWith(
+        expect.objectContaining({ type: "secret" }),
+      );
     },
-    async [Symbol.asyncDispose]() {},
-  } as unknown as SDKAgent);
-  const model = runtime.getModel(id, "auto")!;
-  const result = await runtime.completeSimple(model, { messages: [] });
-  expect(result.stopReason).toBe("stop");
-  expect(create).toHaveBeenCalledExactlyOnceWith(
-    expect.objectContaining({ apiKey: expected }),
-  );
-}
-
-it("accepts and stores a manually entered Cursor SDK API key through Pi", async () => {
-  vi.stubEnv("CURSOR_API_KEY", "fixture-env-key");
-  const list = vi
-    .spyOn(Cursor.models, "list")
-    .mockResolvedValue([{ id: "sdk-model", displayName: "SDK model" }]);
-  await withRuntime(false, async (runtime) => {
-    const prompt = vi.fn(async () => "fixture-manual-key");
-    await runtime.login(id, "api_key", { notify() {}, prompt });
-    expect(prompt).toHaveBeenCalledWith(
-      expect.objectContaining({ type: "secret" }),
-    );
-    await runtime.refresh({ providers: [id], allowNetwork: true });
-    expect(list).toHaveBeenLastCalledWith({ apiKey: "fixture-manual-key" });
-    await expectDispatchKey(runtime, "fixture-manual-key");
-  });
-});
-
-it.each(["ambient", "stored"])(
-  "uses the %s key instead of the models.json key",
-  async (source) => {
-    vi.stubEnv("CURSOR_API_KEY", "fixture-env-key");
-    const list = vi
-      .spyOn(Cursor.models, "list")
-      .mockResolvedValue([{ id: "sdk-model", displayName: "SDK model" }]);
-    await withRuntime(true, async (runtime, credentials) => {
-      if (source === "stored")
-        await credentials.modify(id, async () => ({
-          type: "api_key",
-          key: "fixture-stored-key",
-        }));
-      const result = await runtime.refresh({
+  ],
+  ["ambient", stale, "fixture-env-key", async () => {}],
+  [
+    "stored",
+    stale,
+    "fixture-stored-key",
+    async (_runtime, credentials) => {
+      await credentials.modify(id, async () => ({
+        type: "api_key",
+        key: "fixture-stored-key",
+      }));
+    },
+  ],
+])(
+  "lists models and sends requests with the %s key",
+  async (_source, providers, apiKey, authenticate) => {
+    const sdk = stubSdk();
+    await withRuntime(providers, async (runtime, credentials) => {
+      await authenticate(runtime, credentials);
+      const { errors } = await runtime.refresh({
         providers: [id],
         allowNetwork: true,
       });
-      expect(result.errors.size).toBe(0);
-      const expected =
-        source === "stored" ? "fixture-stored-key" : "fixture-env-key";
-      expect(list).toHaveBeenLastCalledWith({ apiKey: expected });
-      await expectDispatchKey(runtime, expected);
+      expect([...errors]).toEqual([]);
+      expect(Cursor.models.list).toHaveBeenLastCalledWith({ apiKey });
+      const reply = await runtime.completeSimple(
+        runtime.getModel(id, "auto")!,
+        { messages: [] },
+      );
+      expect(reply.stopReason).toBe("stop");
+      expect(sdk.agents).toMatchObject([{ apiKey }]);
     });
   },
 );
 
 it("does not expose models.json rows absent from Cursor SDK routing", async () => {
-  vi.stubEnv("CURSOR_API_KEY", "fixture-env-key");
-  vi.spyOn(Cursor.models, "list").mockResolvedValue([
-    { id: "sdk-model", displayName: "SDK model" },
-  ]);
-  await withRuntime(true, async (runtime) => {
+  await withRuntime(stale, async (runtime) => {
     expect(runtime.getModel(id, "stale-model")).toBeUndefined();
     await runtime.refresh({ providers: [id], allowNetwork: true });
     expect((await runtime.getAvailable(id)).map(({ id }) => id)).toEqual([
