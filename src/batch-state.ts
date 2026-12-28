@@ -58,8 +58,9 @@ export function createBatchState() {
   let markerId: string | null | undefined;
   // A listing in the step after a plan: another plan if that step closes
   // without tools, otherwise the listing of the step itself.
-  let relisted:
-    { width: number; planId: string; completionId?: string | null } | undefined;
+  let relisted: number | undefined;
+  let planId: string | null | undefined;
+  let stepCompletionId: string | null | undefined;
   const replacedPlans = new Set<string>();
   let listingScope: "step" | "carried" | "plan" | "dispatch" = "step";
   let phase: "open" | "reported" | "closed" | "awaiting-marker" | "continued" =
@@ -72,7 +73,7 @@ export function createBatchState() {
   const sameId = (seen: string | null | undefined, id: string) =>
     seen === undefined || seen === id ? id : null;
   const announced = () =>
-    Math.max(plan ?? 0, listed ?? 0, relisted?.width ?? 0, started.size);
+    Math.max(plan ?? 0, listed ?? 0, relisted ?? 0, started.size);
   const allStarts = (test: (tool: ToolCall) => boolean) =>
     [...started.values()].every(test);
 
@@ -151,17 +152,17 @@ export function createBatchState() {
       !conflict &&
       !started.size &&
       !captured &&
-      completionId &&
+      planId &&
       Number.isSafeInteger(width) &&
       width > 0
     ) {
-      relisted = { width, planId: completionId };
+      relisted = width;
       listingScope = "step";
       if (width !== listed) changed ??= count(width);
       return;
     }
     if (relisted) {
-      if (relisted.width !== width) {
+      if (relisted !== width) {
         changed ??= count(width);
         conflict ??= "listing-conflict";
       }
@@ -218,6 +219,8 @@ export function createBatchState() {
       if (listed !== undefined)
         listingScope = started.size || captured ? "carried" : "plan";
       phase = "awaiting-marker";
+      planId = completionId;
+      stepCompletionId = undefined;
     }
     step = stepId;
   }
@@ -231,11 +234,18 @@ export function createBatchState() {
     }
     if (step !== undefined && step !== stepId) conflict ??= "step-boundary";
     step = stepId;
-    if (relisted?.completionId && !conflict && !started.size && !captured) {
-      replacedPlans.add(relisted.planId);
-      completionId = relisted.completionId;
-      plan = Math.max(plan ?? 0, listed!, relisted.width);
-      listed = relisted.width;
+    if (
+      relisted &&
+      planId &&
+      stepCompletionId &&
+      !conflict &&
+      !started.size &&
+      !captured
+    ) {
+      replacedPlans.add(planId);
+      completionId = stepCompletionId;
+      plan = Math.max(plan ?? 0, listed!, relisted);
+      listed = relisted;
       relisted = undefined;
       phase = "closed";
     }
@@ -243,7 +253,7 @@ export function createBatchState() {
   }
 
   function issue(): BatchIssue | undefined {
-    if (relisted && relisted.width !== listed) return "listing-conflict";
+    if (relisted && relisted !== listed) return "listing-conflict";
     if (conflict) return conflict;
     if (replacedPlans.size && captured && listingScope !== "dispatch")
       return "step-boundary";
@@ -349,11 +359,7 @@ export function createBatchState() {
         case "model-call-completed":
           note("usage");
           completionId = sameId(completionId, update.modelCallId);
-          if (relisted)
-            relisted.completionId = sameId(
-              relisted.completionId,
-              update.modelCallId,
-            );
+          stepCompletionId = sameId(stepCompletionId, update.modelCallId);
           if (phase === "open") phase = "reported";
           return;
         case "step-started":

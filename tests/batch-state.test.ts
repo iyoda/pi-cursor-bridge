@@ -227,6 +227,52 @@ it.each<[string, string, string?]>([
     "step-boundary 2/2/1 different no",
   ],
   [
+    "a repeated plan whose model call completes before its listing",
+    "step/list:2/usage:a/end/step/usage:b/list:2/end/step/mcp/mcp/list:2/call/call",
+  ],
+  [
+    "a repeated plan of the same model call, completed before its listing",
+    "step/list:2/usage:a/end/step/usage:a/list:2/end/step/mcp/mcp/mcp/list:3/call/call/call",
+  ],
+  [
+    "two repeated plans, each completed before its listing",
+    "step/list:2/usage:a/end/step/usage:b/list:3/end/step/usage:c/list:2/end/step/mcp/list:1/call",
+  ],
+  [
+    "a repeated plan completed before and after its listing",
+    "step/list:2/usage:a/end/step/usage:b/list:2/usage:b/end/step/mcp/mcp/list:2/call/call",
+  ],
+  [
+    "a repeated plan of two model calls around its listing",
+    "step/list:2/usage:a/end/step/usage:b/list:2/usage:c/end/step/mcp/mcp/list:2/call/call",
+    "step-boundary 2/2/2 mixed yes",
+  ],
+  [
+    "a repeated plan of the first model call and another one",
+    "step/list:2/usage:a/end/step/usage:a/list:2/usage:c/end/step/mcp/mcp/list:2/call/call",
+    "step-boundary 2/2/2 mixed yes",
+  ],
+  [
+    "a repeated plan without a model-call ID before its listing",
+    "step/list:2/usage:a/end/step/usage:/list:2/end/step/mcp/mcp/list:2/call/call",
+    "step-boundary 2/2/2 mixed yes",
+  ],
+  [
+    "a completed step without a listing after a plan",
+    "step/list:2/usage:a/end/step/usage:b/end/step/mcp/mcp/list:2/call/call",
+    "step-boundary 2/2/2 mixed yes",
+  ],
+  [
+    "a first plan of two model calls",
+    "step/list:2/usage:a/usage:x/end/step/usage:b/list:2/end/step/mcp/mcp/list:2/call/call",
+    "step-boundary 2/2/2 mixed yes",
+  ],
+  [
+    "a dispatch by a plan completed before its listing",
+    "step/list:2/usage:a/end/step/usage:b/list:2/end/step/mcp@b/mcp@b/list:2/call/call",
+    "step-boundary 2/2/2 same yes",
+  ],
+  [
     "a repeated plan and a missing call",
     "step/list:2/usage:a/end/step/list:2/usage:b/end/step/mcp/mcp/mcp/list:3/call/call",
     "missing-callbacks 3/3/2 different no",
