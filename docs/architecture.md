@@ -85,6 +85,51 @@ Since 0.2.1, a successful Pi threshold compaction can authorize one fresh Run, n
 
 ### State transitions
 
+The outer boxes show Pi and the inner boxes the Cursor SDK Run, for one session in `multi` mode:
+
+```mermaid
+---
+title: "Pi and the Cursor SDK Run"
+---
+stateDiagram-v2
+  state "Pi waits for input" as s0 {
+    s1: No Run
+  }
+  state "Pi waits for a reply" as s2 {
+    s3: Run writes text
+    s4: Run requests tools
+  }
+  state "Pi shows an error" as s5 {
+    s6: Run stopped
+  }
+  state "Pi executes tools" as s7 {
+    s8: Run waits for results
+    s9: Run waits, next request held
+    s10: Run lost
+    [*] --> s8
+  }
+  [*] --> s1
+  s1 --> s3: user sends
+  s3 --> s6: Run fails
+  s3 --> s1: answer finished
+  s3 --> s4: model requests a tool
+  s6 --> s3: user sends
+  s4 --> s6: Run fails or batch incomplete
+  s4 --> s7: hand off [batch complete]
+  s8 --> s3: replace the Run or return results
+  s8 --> s6: results or replacement rejected
+  s8 --> s9: model requests a tool
+  s8 --> s10: Run fails
+  s9 --> s3: replace the Run
+  s9 --> s6: results or replacement rejected
+  s9 --> s10: Run fails
+  s9 --> s4: return results
+  s10 --> s6: return results or steer during cleanup
+  s10 --> s3: steer after cleanup
+```
+
+The chart leaves out user aborts, which lead from every reply or tool state back to waiting for input. A Run is replaced after steering, a tool change, a rollover or a threshold compaction. Pi's automatic retries, the event order within a batch and SDK summaries are not shown.
+
 `prepare` selects one transition. It must not send, execute, or wake a callback. A ticket runs only after Pi’s payload hook accepts the request.
 
 | Transition   | Condition and effect                                                                                                                                                                                                                 |
@@ -94,7 +139,7 @@ Since 0.2.1, a successful Pi threshold compaction can authorize one fresh Run, n
 | `compaction` | `prepare` removes the one-use snapshot on the first request after successful threshold compaction, even on mismatch. Summary requests during compaction cannot consume it. A verified batch enters `newChain` with the saved budget. |
 | `newChain`   | New eligible user instruction or verified replacement. Recheck generation, signals and exclusive ownership before dispatch. No active tools means no parked callbacks.                                                               |
 
-**Loss during Pi execution:** Before cleanup starts, a failed Run with outstanding, unreserved results may leave one failure receipt: request, projected history and handoff hashes, batch width, fixed reason and observed usage. The next matching Pi tool-result request receives that usage on its error exactly once, even if disposal already finished. A mismatch or lifecycle clear discards the receipt. Unlike a compaction checkpoint it cannot start a Run, deliver results or authorize replay. `tests/park-loss.test.ts` exercises the actual Pi loop with synthetic batches of 6, 6, 6 and 1 and an interruption during the final tool.
+**Loss during Pi execution:** Before cleanup starts, a failed Run with outstanding, unreserved results may leave one failure receipt: request, projected history and handoff hashes, batch width, fixed reason and observed usage. The next matching Pi tool-result request receives that usage on its error exactly once, even if disposal already finished. Steering or a tool update that arrives before cleanup ends gets the same error instead of a replacement; once cleanup has ended, it starts a new Run, and the usage of the lost Run is not reported. A mismatch or lifecycle clear discards the receipt. Unlike a compaction checkpoint it cannot start a Run, deliver results or authorize replay. `tests/park-loss.test.ts` exercises the actual Pi loop with synthetic batches of 6, 6, 6 and 1 and an interruption during the final tool.
 
 A lost parked callback cannot be reconstructed from a tool result alone. Stop on uncertainty; a new user instruction may start another chain. [User recovery instructions](../README.md#if-continuation-is-interrupted).
 

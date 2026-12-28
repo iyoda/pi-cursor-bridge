@@ -1,3 +1,4 @@
+import { setImmediate as nextTurn } from "node:timers/promises";
 import type { SDKCustomToolResult } from "@cursor/sdk";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { describe, expect, it, vi } from "vitest";
@@ -226,6 +227,54 @@ describe("mismatched continuations", () => {
     });
     expect(pi.received).toEqual([]);
     expect(pi.sdk.log).toEqual(interrupted);
+  });
+
+  it.each([
+    ["nothing", "(parked/idle)", 101],
+    ["tools", "(parked/idle)", 101],
+    ["history", "(history)", 0],
+    ["result", "(batch)", 0],
+    ["credential", "(identity)", 0],
+  ])(
+    "reports the loss to a new instruction or tool during cleanup, with %s changed",
+    async (edit, reason, totalTokens) => {
+      const cleaning = gate();
+      const pi = await park({ dispose: cleaning.pass }, { timeoutMs: 100 });
+      await cleaning.reached;
+      const added =
+        edit === "tools"
+          ? {
+              role: "system" as const,
+              content: "",
+              timestamp: 0,
+              toolsAdded: [tool("extra")],
+            }
+          : user("adjust");
+      const steered = resume(pi, edit, undefined, added);
+      const repeated = resume(pi, "nothing", undefined, user("adjust"));
+      await nextTurn();
+      cleaning.open();
+      const reply = await steered;
+      expect(reply.stopReason).toBe("error");
+      expect(reply.errorMessage).toContain(reason);
+      expect(reply.usage.totalTokens).toBe(totalTokens);
+      expect(await repeated).toMatchObject({
+        stopReason: "error",
+        errorMessage: expect.stringContaining("(parked/idle)"),
+        usage: { totalTokens: 0 },
+      });
+      expect(pi.received).toEqual([]);
+      expect(pi.sdk.log).toEqual(interrupted);
+    },
+  );
+
+  it("starts a new Run for steering that arrives after a lost Run is cleaned up", async () => {
+    const pi = await park(undefined, { timeoutMs: 100 });
+    await vi.waitFor(() => expect(pi.usages).toHaveLength(1));
+    const reply = await resume(pi, "nothing", undefined, user("adjust"));
+    expect(reply.stopReason).toBe("stop");
+    expect(pi.received).toEqual([]);
+    expect(pi.sdk.log).toEqual([...interrupted, ...finished]);
   });
 });
 

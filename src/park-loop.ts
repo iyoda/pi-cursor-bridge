@@ -171,12 +171,14 @@ function matchBatch(
   return batch;
 }
 
-function rejectLostTurn(input: Input, key: string, lost: LostTurn): never {
-  if (lost.key !== key) throw interrupted("identity");
-  const width = lost.handoff.calls.length + 1;
+function rejectLostTurn(input: Input, lost: LostTurn, change?: Change): never {
+  if (lost.key !== (change?.key ?? requestKey(input)))
+    throw interrupted("identity");
+  const width = lost.handoff.calls.length + 1 + (change?.users ?? 0);
   if (hash(input.replay.transcript.slice(0, -width)) !== lost.history)
     throw interrupted("history");
-  if (!matchBatch(input, lost.handoff)) throw interrupted("batch");
+  if (!matchBatch(input, lost.handoff, change?.prefix))
+    throw interrupted("batch");
   if (lost.usage) input.onLostUsage?.(lost.usage);
   throw lost.error;
 }
@@ -310,9 +312,9 @@ function start({
       return rolloverDue;
     },
     reserveRestart(input: Input, nextKey: string, change: Change) {
+      if (loss) throw lossError(loss);
       if (
         claim ||
-        loss ||
         controller.signal.aborted ||
         !handoff ||
         !input.allowRestart ||
@@ -546,8 +548,9 @@ export function createParkLoop(
       const last = input.context.messages.at(-1)?.role;
       const receipt = lost;
       lost = undefined;
-      if (receipt && last === "toolResult")
-        rejectLostTurn(input, requestKey(input), receipt);
+      const change = active && splitTrailingSteerOrToolChange(input);
+      if (receipt && (change || last === "toolResult"))
+        rejectLostTurn(input, receipt, change);
       const snapshot = compacted;
       compacted = undefined;
       if (
@@ -559,7 +562,6 @@ export function createParkLoop(
       compacting = undefined;
       const key = requestKey(input);
       if (active) {
-        const change = splitTrailingSteerOrToolChange(input);
         if (change || (active.rolloverDue && active.rollovers < maxRollovers))
           return restart(input, active, key, change);
         return active.match(input, key);
