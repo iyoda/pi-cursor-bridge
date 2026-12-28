@@ -39,14 +39,18 @@ function count(n: number | undefined) {
   return n > MAX_WIDTH ? "over-64" : String(n);
 }
 
-export function createBatchState() {
+type Trail = { events: string[]; late?: string[] };
+
+export function createBatchState({ events, late }: Trail = { events: [] }) {
   const started = new Map<string, ToolCall>();
   const callbacks = new Map<
     string,
     { wireName: string; args: Record<string, unknown> }
   >();
-  const events: string[] = [];
   let captured = 0;
+  let handed = 0;
+  let needsStarts = false;
+  let followed = false;
   let changed: string | undefined;
   let listed: number | undefined;
   let plan: number | undefined;
@@ -67,9 +71,15 @@ export function createBatchState() {
     "open";
 
   const note = (event: string) => {
-    if (events.length >= MAX_EVENTS) return;
-    if (event !== "partial" || events.at(-1) !== event) events.push(event);
+    const list = late ?? events;
+    if (list.length >= MAX_EVENTS) return;
+    if (event !== "partial" || list.at(-1) !== event) list.push(event);
   };
+  const joined = (list: string[]) =>
+    (list.length < MAX_EVENTS
+      ? list
+      : [...list.slice(0, MAX_EVENTS - 1), "..."]
+    ).join("/");
   const sameId = (seen: string | null | undefined, id: string) =>
     seen === undefined || seen === id ? id : null;
   const announced = () =>
@@ -118,11 +128,17 @@ export function createBatchState() {
 
   function list(width: number) {
     note(`list:${count(width)}`);
+    // It can count the calls of either step.
+    if (followed) {
+      changed ??= count(width);
+      conflict ??= "listing-conflict";
+      return;
+    }
     if (
       listed === undefined &&
       step !== undefined &&
       phase === "open" &&
-      !captured &&
+      captured === handed &&
       started.size > 0 &&
       started.size < width &&
       width <= MAX_WIDTH
@@ -132,7 +148,7 @@ export function createBatchState() {
     if (
       phase === "continued" &&
       listingScope === "plan" &&
-      !captured &&
+      captured === handed &&
       completionId &&
       markerId &&
       completionId !== markerId &&
@@ -183,19 +199,16 @@ export function createBatchState() {
     } else listed = width;
   }
 
+  const isCustomMcp = (tool: ToolCall) =>
+    tool?.type === "mcp" &&
+    tool.args != null &&
+    [undefined, CUSTOM_TOOLS].includes(tool.args.providerIdentifier);
   // The local SDK may hold MCP execution for a checkpoint after emitting its
   // start.
   const isCustomMcpGroup = () =>
-    markerId !== null &&
-    started.size <= MAX_WIDTH &&
-    allStarts(
-      (tool) =>
-        tool?.type === "mcp" &&
-        tool.args != null &&
-        [undefined, CUSTOM_TOOLS].includes(tool.args.providerIdentifier),
-    );
+    markerId !== null && started.size <= MAX_WIDTH && allStarts(isCustomMcp);
   function hasPendingMcp() {
-    if (!captured || !isCustomMcpGroup()) return false;
+    if ((!captured && !late) || !isCustomMcpGroup()) return false;
     if (started.size > captured) return true;
     if (!listedAfterStarts || started.size >= (listed ?? 0)) return false;
     return (
@@ -262,7 +275,7 @@ export function createBatchState() {
     if (phase === "awaiting-marker") return "missing-marker";
     if (Math.max(listed ?? 0, started.size) > captured)
       return "missing-callbacks";
-    if (started.size) {
+    if (started.size || (needsStarts && captured)) {
       if (callbacks.size !== captured) return "unverified-tools";
       if (started.size < captured) return "missing-marker";
       if ((extended && !isCustomMcpGroup()) || !paired())
@@ -284,12 +297,22 @@ export function createBatchState() {
 
   const isMissing = (found: BatchIssue | undefined) =>
     found === "missing-callbacks" || found === "missing-marker";
+  // A plan can be narrower than its dispatch, whose listing follows the starts.
+  const awaitsDispatch = () =>
+    handed > 0 &&
+    captured === handed &&
+    phase === "continued" &&
+    listingScope === "plan";
   function status(): "ready" | "missing" | "conflict" {
     const found = issue();
+    if (found === "count-exceeded" && awaitsDispatch()) return "missing";
+    // Crossed pairs can still complete each other.
+    if (found === "unverified-tools" && late && captured > handed && !conflict)
+      return "missing";
     return !found ? "ready" : isMissing(found) ? "missing" : "conflict";
   }
 
-  function describe(found: BatchIssue, wait?: CallbackWait) {
+  function describe(found = issue(), wait?: CallbackWait) {
     const models =
       completionId === null || markerId === null
         ? "mixed"
@@ -303,15 +326,12 @@ export function createBatchState() {
       started.size === captured &&
       captured <= MAX_WIDTH &&
       paired();
-    const trail =
-      events.length < MAX_EVENTS
-        ? events
-        : [...events.slice(0, MAX_EVENTS - 1), "..."];
     return [
-      found,
+      ...(found ? [found] : []),
       `listed=${count(listed)}, started=${count(started.size)}, captured=${count(captured)}`,
       ...(changed ? [`changed=${changed}`] : []),
-      `events=${trail.join("/") || "none"}`,
+      `events=${joined(events) || "none"}`,
+      ...(late?.length ? [`late=${joined(late)}`] : []),
       `models=${models}, paired=${verified ? "yes" : "no"}`,
       ...(extended ? ["mcp-wait=yes"] : []),
       ...(wait
@@ -335,6 +355,46 @@ export function createBatchState() {
     get extended() {
       return extended;
     },
+    get handed() {
+      return handed;
+    },
+    get settled() {
+      return captured === handed && status() === "ready";
+    },
+    // No later event can resolve these.
+    get contradictory() {
+      return (
+        conflict !== undefined ||
+        (phase === "awaiting-marker" && !started.size) ||
+        status() === "conflict"
+      );
+    },
+    get missesCall() {
+      return isMissing(issue());
+    },
+    get detail() {
+      return describe();
+    },
+    handOff() {
+      handed = captured;
+      late = [];
+      extended = false;
+    },
+    // The SDK closes a step when its model call completes, even while a call is
+    // outstanding, and opens the next one on any later output.
+    nextStep(stepId: number) {
+      if (phase !== "closed" || !started.size || stepId !== step! + 1) return;
+      const found = issue();
+      if (!found) return createBatchState({ events, late });
+      if (found === "missing-callbacks" && started.size >= (listed ?? 0)) {
+        step = stepId;
+        followed = true;
+      }
+    },
+    // Without starts for the handed-off calls, a start can be one of theirs.
+    canHold: (tool: ToolCall) =>
+      isCustomMcp(tool) && (!handed || started.size > 0),
+    noteCall: () => note("call"),
     hasMarker: (id: string) => started.has(id),
     hasPendingMcp,
     extendMcpWait() {
@@ -345,8 +405,10 @@ export function createBatchState() {
       id: string | undefined,
       wireName: string,
       args: Record<string, unknown>,
+      needsStart = false,
     ) {
       note("call");
+      needsStarts ||= needsStart;
       captured++;
       if (id) callbacks.set(id, { wireName, args });
     },
