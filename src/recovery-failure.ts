@@ -1,9 +1,9 @@
 import {
   AuthenticationError,
   NetworkError,
-  RateLimitError,
   RunLimitReachedError,
 } from "@cursor/sdk";
+import { sdkFailure } from "./sdk-failure.js";
 import { isTransientCursorTransportFailure } from "./async.js";
 import type { RecoveryDiagnostic, RecoveryReason } from "./run-contract.js";
 
@@ -13,17 +13,7 @@ export function recoveryCategory(
   error: unknown,
 ): RecoveryDiagnostic["category"] {
   try {
-    const { code, status, message } = (error ?? {}) as {
-      code?: unknown;
-      status?: unknown;
-      message?: unknown;
-    };
-    if (
-      error instanceof RateLimitError ||
-      status === 429 ||
-      code === "resource_exhausted"
-    )
-      return "quota";
+    const { code, message: text, status, issue } = sdkFailure(error, 2048);
     if (
       error instanceof AuthenticationError ||
       status === 401 ||
@@ -40,13 +30,11 @@ export function recoveryCategory(
       code === "context_window_exceeded"
     )
       return "context";
-    const text = typeof message === "string" ? message.slice(0, 2048) : "";
+    if (issue) return issue;
     if (
       error instanceof NetworkError ||
-      isTransientCursorTransportFailure(
-        text,
-        typeof code === "string" ? code : undefined,
-      ) ||
+      code === "connection_stalled" ||
+      isTransientCursorTransportFailure(text, code?.toUpperCase()) ||
       /connection reset by peer|fetch failed/i.test(text)
     )
       return "transport";

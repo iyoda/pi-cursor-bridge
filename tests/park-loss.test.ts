@@ -13,6 +13,8 @@ it.each([
   "healthy",
   "ended",
   "ended/context",
+  "ended/high-load",
+  "wait-rejected/provider-connection",
   "summary",
   "late-marker",
   "late-call",
@@ -118,10 +120,23 @@ it.each([
             const waiting = Promise.all(batch.map(call));
             if (
               width === 1 &&
-              (mode.startsWith("ended") || mode === "wait-rejected")
+              (mode.startsWith("ended") || mode.startsWith("wait-rejected"))
             ) {
               void waiting.catch(() => {});
               await interruption;
+              if (mode === "ended/high-load")
+                return {
+                  id: "private",
+                  status: "error",
+                  error: {
+                    code: "RESOURCE_EXHAUSTED",
+                    message: "High Load PRIVATE 503",
+                  },
+                };
+              if (mode === "wait-rejected/provider-connection")
+                throw Error(
+                  "[Resource_Exhausted] Unable to reach the model provider PRIVATE 503",
+                );
               if (mode === "ended/context")
                 return {
                   id: "private",

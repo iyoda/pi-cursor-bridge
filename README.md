@@ -259,7 +259,7 @@ After results are returned, `Cursor tool continuation failed (continuation / str
 A replacement failure after dispatch includes **reason / stage / category**. For example, `rollover / streaming / transport` means a capacity switch produced text or thinking before a transport failure was detected. `rollover / tool-handoff / incomplete-batch` means expected callbacks or a required marker were still missing at handoff. When a replacement batch is withheld, a second parenthesis shows the same bounded evidence as a normal batch error. `at=capture` means capture completed first; `at=terminal` means the SDK Run returned first. `waited=yes` means this batch entered the extra callback wait, not necessarily that the wait expired. Neither a missing notification nor a callback count proves a tool ran. Neither failure is permission to repeat previous work. Check completed operations and send a new instruction describing what remains.
 
 - Stages: `dispatch` (no Run or output observed), `awaiting-output` (Run acquired), `streaming` (nonempty text or thinking observed), `tool-handoff` (tool activity observed). A failed dispatch may still have reached Cursor.
-- Categories: `access`, `quota`, `transport`, `run-budget`, `context`, `idle`, `stream-hook`, `incomplete-batch`, `ambiguous-handoff`, `summary`, `observer`, `late-call`, `late-marker`, `late-batch`, or `sdk` for an unclassified failure. These are local classifications, not raw service messages. An interruption or a configured tool limit can still produce its own error instead.
+- Categories: `access`, `high-load`, `provider-connection`, `quota`, `resource-exhausted`, `transport`, `run-budget`, `context`, `idle`, `stream-hook`, `incomplete-batch`, `ambiguous-handoff`, `summary`, `observer`, `late-call`, `late-marker`, `late-batch`, or `sdk` for an unclassified failure. These are local classifications, not raw service messages. An interruption or a configured tool limit can still produce its own error instead.
 
 **Automatic threshold compaction:** Pi can compact between executing tools and returning their results. After confirmed cancellation and successful compaction, the bridge can start one fresh Run using Pi's compacted history if the session, model, credential, instructions, tools and complete pending batch still match. It does not invoke Pi tools again or deliver results to the discarded Run. The new model request can still ask for another operation. This exception does not apply to manual compaction or overflow recovery.
 
@@ -311,7 +311,19 @@ The guarantees above cover only the `cursor-sdk-trace` JSON lines. SDK diagnosti
 
 ### Rate-limit errors
 
-When an SDK call rejects with `RateLimitError` (an HTTP 429 from Cursor's API, such as listing models), the Pi error line includes the details it carries, for example `(retry after 30 s; 0 of 100 requests left; window resets 2026-12-04T06:00:00.000Z)`. Only the values the server sent are shown, and they are omitted if they would change Pi's retry decision. Pi's backoff is unchanged; the delay is informational.
+`RESOURCE_EXHAUSTED` alone does not establish that you ran out of credits. The bridge compares SDK codes case-insensitively, including a leading bracketed code. Normal resource errors use fixed text. After tool delivery, look for a category such as `continuation / awaiting-output / high-load`:
+
+| Category              | Evidence                                                                          | What to do                                                                       |
+| --------------------- | --------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| `high-load`           | Provider reports high demand.                                                     | Wait for capacity to recover or use a model known to be unaffected.              |
+| `provider-connection` | Cursor reports difficulty reaching the model provider.                            | Check service status. This does not identify a fault in the local connection.    |
+| `quota`               | A request or usage limit, e.g. a specific limit code, HTTP 429 or a quota window. | Check any supplied reset time and account limits. This is not a balance reading. |
+| `resource-exhausted`  | Broad resource code without enough evidence to distinguish causes.                | Check service status and usage; do not assume either cause.                      |
+| `transport`           | SDK network error or a recognized transport signature.                            | Check connectivity.                                                              |
+
+These diagnoses never authorize automatic replay of an interrupted handoff. Check completed operations before continuing. Explicit throttling on ordinary sends can still be retried by Pi; a bare resource code no longer adds retry-triggering rate-limit wording.
+
+When an SDK call rejects with `RateLimitError`, the Pi error line includes the safe details it carries, for example `(retry after 30 s; 0 of 100 requests left; window resets 2026-12-04T06:00:00.000Z)`. Only the values the server sent are shown, and they are omitted if they would change Pi's retry decision. Pi's backoff is unchanged; the delay is informational.
 
 A rate limit hit while a run is in progress shows no details: the SDK reports run failures as a plain message and code (`RunError`), without the retry delay or quota window.
 

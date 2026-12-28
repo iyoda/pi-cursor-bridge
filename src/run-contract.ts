@@ -33,6 +33,9 @@ export interface RecoveryDiagnostic {
   category:
     | Invalidation
     | "access"
+    | "high-load"
+    | "provider-connection"
+    | "resource-exhausted"
     | "quota"
     | "transport"
     | "run-budget"

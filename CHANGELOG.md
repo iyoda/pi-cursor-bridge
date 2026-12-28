@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Compare SDK error codes case-insensitively in diagnostics. Distinguish high demand, provider connection failures and request or usage limits. A bare resource code no longer claims a quota hit or suggests an automatic retry.
 - Avoid serializing and hashing the same parked history prefix twice. Skip unused prompt-tool projections on delta turns, without caching mutable history or schemas.
 - Separate Pi summary, replacement, parked, text continuation and ordinary sends in offline reports. Include opt-in prompt bytes, total duration and per-batch callback wait samples without exposing payloads.
 - Isolate Pi branch summaries like compaction, including the optional Thinking reduction and text target. Keep normal tree navigation and subsequent conversation turns separate.
