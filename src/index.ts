@@ -2,6 +2,7 @@ import {
   registerContextEstimate,
   registerContextUsage,
 } from "./context-usage.js";
+import { createCompactionRoute } from "./compaction.js";
 import { readConfig } from "./config.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { writeSync } from "node:fs";
@@ -53,6 +54,11 @@ export default function cursorSdkExtension(pi: ExtensionAPI): void {
     pi.on("model_select", lifecycle.clear);
     pi.on("thinking_level_select", lifecycle.clear);
   }
+  const compaction = createCompactionRoute(config);
+  pi.on("session_before_compact", compaction.begin);
+  pi.on("session_compact", compaction.clear);
+  pi.on("session_compact_failed", compaction.clear);
+  pi.on("session_shutdown", compaction.clear);
   const noteTrace = tracing ? createTraceSink() : undefined;
   const writeMetrics = (event: string, metrics: object) =>
     writeSync(2, `${JSON.stringify({ event, ...metrics })}\n`);
@@ -69,6 +75,7 @@ export default function cursorSdkExtension(pi: ExtensionAPI): void {
     CURSOR_SDK_PROVIDER,
     createCursorSdkRegistration({
       measurePayload,
+      compaction,
       stageUsage: config.splitUsage ? registerContextUsage(pi) : undefined,
       useRunLimits: config.runLimits,
       textReuse,

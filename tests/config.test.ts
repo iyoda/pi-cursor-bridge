@@ -17,6 +17,8 @@ it("uses a frozen snapshot of only supported settings", () => {
     payloadMetrics: false,
     trace: false,
     splitUsage: true,
+    summaryThinking: "inherit",
+    summaryTargetChars: 6000,
     textAgentIdleMs: 300000,
     toolResultLimit: 16384,
     maxBatch: null,
@@ -64,6 +66,7 @@ it("honors individual opt-outs and explicit diagnostic flags", () => {
 it.each([
   ["TEXT_AGENT_IDLE_MS", "textAgentIdleMs", 1000, 3600000],
   ["TOOL_RESULT_LIMIT", "toolResultLimit", 1024, 262144],
+  ["SUMMARY_TARGET_CHARS", "summaryTargetChars", 1000, 32000],
   ["MAX_CALLS", "maxCalls", 1, 64],
   ["MAX_ROLLOVERS", "maxRollovers", 0, 16],
   ["MAX_BATCH", "maxBatch", 1, 64],

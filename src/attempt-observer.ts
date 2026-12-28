@@ -16,6 +16,7 @@ export interface SendMetrics {
 
 interface AttemptMetrics {
   recovery?: RecoveryReason;
+  summary?: true;
   attemptId: string;
   sendMode: "full-replay" | "delta";
 }
@@ -104,6 +105,7 @@ export function createAttemptObserver(
   promptStartedAt?: number,
   promptMs?: number,
   recovery?: RecoveryReason,
+  summary?: boolean,
 ) {
   const marks: Partial<Record<Mark, number>> = {};
   let promptToFirstTextMs: number | null = null;
@@ -143,6 +145,7 @@ export function createAttemptObserver(
       attempt = {
         attemptId: randomUUID(),
         ...(recovery && { recovery }),
+        ...(summary && { summary }),
         sendMode: reused ? "delta" : "full-replay",
       };
     }

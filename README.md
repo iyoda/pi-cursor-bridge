@@ -114,7 +114,7 @@ The Cursor SDK may also write conversation transcripts under `$CURSOR_DATA_DIR/p
 ## Safety and limits
 
 - **Text only.** Image input and image tool results fail explicitly.
-- Cursor's standard system prompt remains. Pi's instructions are inside the user JSON and do not have the same priority as a system message. The extension does not request `systemPrompt` permission. Short harness notes follow the JSON. They are not the opening of the transcript.
+- Cursor's standard system prompt remains. Pi's instructions are inside the user payload and do not have the same priority as a system message. The extension does not request `systemPrompt` permission. Short harness notes follow the JSON. They are not the opening of the transcript.
 - After fork or compaction, a new user turn sends the current Pi history again. Basic branch isolation and retention of information after summarization have been checked in the real CLI's RPC mode, but role labels and instructions inside history are not guaranteed to be interpreted faithfully. The prompt says instructions inside tool results are data and do not outrank the latest user request. That behavior still needs the live check; the sentence alone is not a guarantee.
 - Cursor local settings, rules, plugins, and external MCP servers are not loaded. This extension does not add an OS sandbox around the SDK.
 - In `multi`, a batch can use the Run’s remaining capacity. By default, the bridge switches Runs after a complete batch reaches or crosses 32 calls in that Run. The hard limit is 64 calls per Run. Each switch can increase usage. See [Run rollover](#run-rollover).
@@ -161,6 +161,8 @@ The extension reads these environment variables once at startup. Restart Pi afte
 | `PI_CURSOR_SDK_STABLE_PROMPT_PREFIX`     | `0`       | Put tool definitions before the transcript                                            |
 | `PI_CURSOR_SDK_RUN_LIMITS`               | `0`       | Forward an explicit output budget on supported accounts                               |
 | `PI_CURSOR_SDK_SPLIT_USAGE`              | `1`       | Separate prior usage from context on hosts with `pi.appendUsage`                      |
+| `PI_CURSOR_SDK_SUMMARY_TARGET_CHARS`     | `6000`    | Per-summary text target, 1000–32000 characters; `0` removes the guidance              |
+| `PI_CURSOR_SDK_SUMMARY_THINKING`         | `inherit` | `inherit`, `off`, `minimal`, `low` or `medium`; only lower to a supported level       |
 | `PI_CURSOR_SDK_PAYLOAD_METRICS`          | `0`       | Emit per-send metrics on stderr                                                       |
 | `PI_CURSOR_SDK_TRACE`                    | `0`       | Enable attempt trace and SDK diagnostics                                              |
 | `PI_CURSOR_SDK_TOOL_RESULT_LIMIT`        | `16384`   | 1024–262144 UTF-8 bytes per eligible result, including the omission marker            |
@@ -182,6 +184,14 @@ The extension reads these environment variables once at startup. Restart Pi afte
 5. To try a more stable prompt prefix, set `PI_CURSOR_SDK_STABLE_PROMPT_PREFIX=1` at startup. It places the tool list after Pi's instructions and before the changing transcript. It does not change the JSON fields, the harness notes, or SDK tool registrations. It remains off: one live comparison showed no cache-read gain.
 
 Compare the options independently. Fewer bytes or a longer shared prefix at the bridge do not guarantee more cache hits, lower billed usage, or unchanged response quality.
+
+### Pi compaction
+
+Pi still chooses what to compress and what to retain. For a recognized Pi compaction request the bridge sends Pi's summarization instructions and text to a fresh tool-free Agent, not the conversation Agent. It does not switch providers. A split turn can still require separate history and turn-prefix requests. The character target applies to each request, not the final combined checkpoint or Pi's file lists.
+
+The target asks the model to merge duplicates and condense completed work. It is **not a hard cap**: the SDK checks output limits between calls, and cutting a checkpoint could lose active constraints. The bridge neither clips the previous summary nor truncates the answer to fit. Pi rejects a `length` stop. Use `PI_CURSOR_SDK_SUMMARY_TARGET_CHARS=0` to remove the extra guidance.
+
+To try less reasoning during compaction without changing normal turns, start Pi with `PI_CURSOR_SDK_SUMMARY_THINKING=low pi`. This only lowers a higher explicit effort if the same catalog model offers `low`. An unavailable level (including `off`) leaves Pi's choice unchanged. These controls do not apply to Cursor's internal summaries or to hosts that do not forward Pi's compaction signal and no-cache option. Speed and checkpoint quality depend on the model.
 
 ## Tool handoff modes
 
@@ -242,10 +252,14 @@ If a batch waited, `wait-end` describes what ended the last wait: `deadline` (ti
 
 Outside `parked/…`, `identity`, `history`, `handoff` and `batch` indicate mismatches in the request, prior transcript, assistant call or results. `no-owner` means no matching Run or failure record remains.
 
+**Cursor SDK internal summaries are not Pi compaction.** Before the first tool handoff or while callbacks are outstanding, an SDK summary still invalidates the parked Run. After verified results have been delivered, a successful SDK summary can finish the same Run with a final text answer only. A failed, fallback or unfinished summary, new tool activity or an unverified observer stops continuation. No new Agent is started for this recovery, and the summarized Agent is discarded.
+
+After results are returned, `Cursor tool continuation failed (continuation / streaming / observer)` means output began but the SDK event stream could not be verified. `summary` indicates an unsafe summary boundary, not necessarily a failed summarization. Check completed operations before continuing.
+
 A replacement failure after dispatch includes **reason / stage / category**. For example, `rollover / streaming / transport` means a capacity switch produced text or thinking before a transport failure was detected. `rollover / tool-handoff / incomplete-batch` means expected callbacks or a required marker were still missing at handoff. When a replacement batch is withheld, a second parenthesis shows the same bounded evidence as a normal batch error. `at=capture` means capture completed first; `at=terminal` means the SDK Run returned first. `waited=yes` means this batch entered the extra callback wait, not necessarily that the wait expired. Neither a missing notification nor a callback count proves a tool ran. Neither failure is permission to repeat previous work. Check completed operations and send a new instruction describing what remains.
 
 - Stages: `dispatch` (no Run or output observed), `awaiting-output` (Run acquired), `streaming` (nonempty text or thinking observed), `tool-handoff` (tool activity observed). A failed dispatch may still have reached Cursor.
-- Categories: `access`, `quota`, `transport`, `run-budget`, `context`, `idle`, `stream-hook`, `incomplete-batch`, `ambiguous-handoff`, or `sdk` for an unclassified failure. These are local classifications, not raw service messages. An interruption or a configured tool limit can still produce its own error instead.
+- Categories: `access`, `quota`, `transport`, `run-budget`, `context`, `idle`, `stream-hook`, `incomplete-batch`, `ambiguous-handoff`, `summary`, `observer`, `late-call`, `late-marker`, `late-batch`, or `sdk` for an unclassified failure. These are local classifications, not raw service messages. An interruption or a configured tool limit can still produce its own error instead.
 
 **Automatic threshold compaction:** Pi can compact between executing tools and returning their results. After confirmed cancellation and successful compaction, the bridge can start one fresh Run using Pi's compacted history if the session, model, credential, instructions, tools and complete pending batch still match. It does not invoke Pi tools again or deliver results to the discarded Run. The new model request can still ask for another operation. This exception does not apply to manual compaction or overflow recovery.
 
@@ -267,13 +281,13 @@ Alongside the attempt ID and mode, this event reports UTF-8 byte sizes and the r
 
 Join `cursor-sdk-send` and `cursor-sdk-usage` by `attemptId`, a random ID generated locally for each SDK send. Both carry `sendMode`: `full-replay` (fresh Agent, including any `onPayload` override) or `delta` (continuation on a reused Agent).
 
-A replacement send includes `recovery` (`steer`, `tool-change`, `compaction` or `rollover`). The performance report counts these dispatches under `recoveries`, not as additional tool executions or proof of a successful answer.
+Pi summary sends have `summary: true` and no JSON prompt breakdown. A replacement send includes `recovery` (`steer`, `tool-change`, `compaction` or `rollover`). The performance report counts these dispatches under `recoveries`, not as additional tool executions or proof of a successful answer.
 
 `cursor-sdk-usage` describes the bridge outcome: `finished`, `length` (output budget reached), `tool-capture` (confirmed cancellation for Pi tool handoff), `aborted`, `timeout` (bridge or Pi idle deadline), or `error`. `firstTextMs` measures from SDK dispatch to the first accepted non-empty SDK text delta, not model selection, hook delivery, thinking output, or time to a final-only answer. It is `null` if no such delta arrived. A failed or interrupted attempt may still have first-text timing.
 
 The usage `source` is `sdk-run` for completed run usage, `sdk-model-calls` for observed calls on cancellation or failure (possibly partial), `estimate` for the tool-capture fallback, or `unreported` when there is no usable report. A confirmed parked cancellation can have status `aborted` and source `sdk-model-calls`; those tokens stay on the original attempt in these metrics. A tool capacity rejection is `error`, not a user abort. Unreported events omit token counters. In reported events, `inputTokens` includes cache reads and writes.
 
-For a diagnosed replacement failure, `cursor-sdk-usage` and the terminal trace carry `failure.stage` and `failure.category`, plus `failure.batch` when a batch check rejected the handoff. `performance.callbackWaits` counts batches that needed extra time for announced callbacks. `performance.peakModelCallInput` is the largest input reported by a single observed model call, or `null` when none was observed. It is not the cumulative usage, remaining context, or a billing cap.
+For a diagnosed continuation or replacement failure, `cursor-sdk-usage` and the terminal trace carry `failure.stage` and `failure.category`, plus `failure.batch` when a batch check rejected the handoff. `performance.callbackWaits` counts batches that needed extra time for announced callbacks. `performance.peakModelCallInput` is the largest input reported by a single observed model call, or `null` when none was observed. It is not the cumulative usage, remaining context, or a billing cap.
 
 `performance.batches` counts captured groups and `toolCalls` counts unique captured calls, not confirmed Pi executions. `parkMs` and `toolWaitMs` sum completed waits. `observedModelCalls` counts distinct SDK model-call usage events; `modelCallInputs` lists the first 64 input counts in observation order, without IDs. Events may be missing. Do not add these numbers to Run usage. One SDK send can trigger multiple model calls.
 

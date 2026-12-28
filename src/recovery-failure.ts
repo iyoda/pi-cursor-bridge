@@ -89,13 +89,17 @@ export function describeRecoveryFailure(
 
 export class RecoveryFailure extends Error {
   constructor(
-    reason: RecoveryReason,
+    reason: RecoveryReason | "continuation",
     detail: RecoveryDiagnostic,
     cause: unknown,
   ) {
     const batch = detail.batch ? ` (${detail.batch})` : "";
+    const label =
+      reason === "continuation"
+        ? "tool continuation failed"
+        : "recovery stopped";
     super(
-      `Cursor recovery stopped (${reason} / ${detail.stage} / ${detail.category})${batch}; automatic replay suppressed. Check completed tools before continuing.`,
+      `Cursor ${label} (${reason} / ${detail.stage} / ${detail.category})${batch}; automatic replay suppressed. Check completed tools before continuing.`,
       { cause },
     );
   }

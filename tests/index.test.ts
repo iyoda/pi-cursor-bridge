@@ -224,6 +224,82 @@ describe("cursor-sdk extension wiring", () => {
     },
   );
 
+  it("runs both compaction calls on disposable tool-free Agents, without retaining their state", async () => {
+    vi.stubEnv("PI_CURSOR_SDK_PAYLOAD_METRICS", "1");
+    vi.stubEnv("PI_CURSOR_SDK_SUMMARY_TARGET_CHARS", "4500");
+    vi.stubEnv("PI_CURSOR_SDK_REUSE_TEXT_AGENT", "1");
+    const on = vi.fn();
+    const registerProvider = vi.fn<ExtensionAPI["registerProvider"]>();
+    extension({
+      registerProvider,
+      on,
+      registerCommand: vi.fn(),
+    } as unknown as ExtensionAPI);
+    const config = registerProvider.mock.calls[0]![1] as ProviderConfig;
+    const signal = new AbortController().signal;
+    const fire = async (type: string) => {
+      for (const [event, handler] of on.mock.calls)
+        if (event === type)
+          await handler({ signal, reason: "manual" }, { hasUI: false });
+    };
+    const send = vi.fn(async (_prompt: string) => ({
+      status: "finished",
+      wait: async () => ({ status: "finished", result: "PRIVATE answer" }),
+      stream: async function* () {},
+    }));
+    const dispose = vi.fn();
+    const create = vi
+      .spyOn(Agent, "create")
+      .mockImplementation(
+        async () =>
+          ({ send, [Symbol.asyncDispose]: dispose }) as unknown as SDKAgent,
+      );
+    const context = normalizeContext({
+      systemPrompt: "PRIVATE system",
+      messages: [{ role: "user", content: "PRIVATE input", timestamp: 1 }],
+    });
+    const invoke = async (s: AbortSignal) => {
+      const result = await config.streamSimple!(model, context, {
+        signal: s,
+        apiKey: "PRIVATE key",
+        sessionId: "PRIVATE session",
+        cacheRetention: "none",
+      }).result();
+      expect(result.stopReason).toBe("stop");
+    };
+    await fire("session_before_compact");
+    await invoke(signal);
+    await invoke(signal);
+    expect(dispose).toHaveBeenCalledTimes(2);
+    expect(create).toHaveBeenCalledTimes(2);
+    for (const [options] of create.mock.calls)
+      expect(options).toMatchObject({
+        tools: [],
+        local: { settingSources: [], customTools: {} },
+      });
+    for (const [prompt] of send.mock.calls) {
+      expect(prompt).toContain("4500 characters");
+      expect(prompt).not.toContain("Harness notes");
+    }
+    const metrics = vi
+      .mocked(writeSync)
+      .mock.calls.map(([, line]) => JSON.parse(String(line)));
+    expect(metrics).toHaveLength(4);
+    for (const row of metrics)
+      expect(row).toMatchObject({ summary: true, sendMode: "full-replay" });
+    expect(JSON.stringify(metrics)).not.toContain("PRIVATE");
+    await invoke(new AbortController().signal);
+    await fire("session_compact");
+    await invoke(signal);
+    expect(
+      send.mock.calls
+        .slice(2)
+        .every(([prompt]) => prompt.includes("Harness notes")),
+    ).toBe(true);
+    await fire("session_shutdown");
+    expect(dispose).toHaveBeenCalledTimes(4);
+  });
+
   it.each([undefined, "1", "0"])(
     "reuses a matching text successor by default (flag %s)",
     async (flag) => {

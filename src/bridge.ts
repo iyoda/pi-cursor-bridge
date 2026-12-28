@@ -113,9 +113,11 @@ export async function runCompletion(
     request.promptStartedAt,
     request.promptMs,
     request.recovery,
+    request.summary,
   );
   const { trace } = observer;
-  let sawSummary = false;
+  let resumed = false;
+  let summary: "running" | "completed" | "error" | undefined;
   let observingSummaries = true;
   let summaryObservation: Promise<boolean> | undefined;
   let cleanupDeferred = false;
@@ -143,7 +145,8 @@ export async function runCompletion(
   let parkOutcome: Parameters<ParkClient["failPending"]>[0] | undefined;
   let cleanupFailure: unknown;
   let cancelFailed = false;
-  let raced: { status?: string; error?: unknown } | undefined;
+  let raced:
+    { status?: string; error?: unknown; usage?: TokenUsage } | undefined;
   try {
     const previous = request.textReuse?.take();
     if (previous) {
@@ -208,7 +211,7 @@ export async function runCompletion(
       if (
         result ||
         active.status !== "running" ||
-        sawSummary ||
+        summary ||
         !capture.canPark
       ) {
         checkBatch(result ? "terminal" : "capture");
@@ -236,10 +239,11 @@ export async function runCompletion(
         throw new Error("Cursor ended while awaiting a Pi tool result.");
       }
       parkOutcome = "run-changed";
-      if (active.status !== "running" || sawSummary)
+      if (active.status !== "running" || summary)
         throw new Error("Cursor changed while awaiting a Pi tool result.");
       deadline.refresh();
       observer.mark("resume");
+      resumed = true;
       capture.resume(next);
       result = await untilAborted(
         Promise.race([terminal, capture.handoff]),
@@ -268,11 +272,27 @@ export async function runCompletion(
       if (!result || result.status !== "finished") {
         // The replacement classifier needs the SDK code, not a formatted
         // message. Keep the SDK value private even for malformed diagnostics.
-        if (request.recovery && !request.signal?.aborted)
+        if ((request.recovery || resumed) && !request.signal?.aborted)
           throw result?.error ?? new Error("Cursor run did not finish.");
         throw new Error(
           formatFailure(result?.error, "Cursor run did not finish."),
         );
+      }
+      if (resumed) {
+        // wait() and stream() finish independently. Never accept an unfinished
+        // summary or leave a late tool/observer failure racing a final answer.
+        const drained = await bounded(summaryObservation, 100).catch(
+          () => false,
+        );
+        if (
+          !drained ||
+          (summary &&
+            (summary !== "completed" ||
+              !result.result?.trim() ||
+              active.status !== "finished"))
+        )
+          request.park!.invalidate(undefined, drained ? "summary" : "observer");
+        signal.throwIfAborted();
       }
       completed = { calls: [], text: result.result, usage: result.usage };
     }
@@ -295,7 +315,12 @@ export async function runCompletion(
           : (parkOutcome ?? `wait-rejected/${recoveryCategory(error)}`),
         sumModelCallUsage(modelCalls),
       );
-    if (request.recovery && dispatched && !request.signal?.aborted) {
+    const invalidation = request.park?.invalidation;
+    if (
+      dispatched &&
+      ((resumed && invalidation) ||
+        ((request.recovery || resumed) && !request.signal?.aborted))
+    ) {
       diagnostic = describeRecoveryFailure(error, {
         acquired: !!run,
         output: capture.sawOutput,
@@ -305,6 +330,7 @@ export async function runCompletion(
         ambiguous,
         missingCallbacks: capture.missingCallbacks,
       });
+      if (invalidation) diagnostic.category = invalidation;
       if (batch) diagnostic.batch = batch;
     }
   } finally {
@@ -320,7 +346,7 @@ export async function runCompletion(
       const observed = await bounded(summaryObservation, 100).catch(
         () => false,
       );
-      sawSummary ||= !observed;
+      if (!observed) summary = "error";
     }
     observingSummaries = false;
     try {
@@ -330,7 +356,7 @@ export async function runCompletion(
         workspace &&
         !signal.aborted &&
         completed?.stopReason !== "length" &&
-        !sawSummary &&
+        !summary &&
         !capture.sawTool &&
         completed?.text?.trim()
       ) {
@@ -360,17 +386,25 @@ export async function runCompletion(
       failure === request.signal.reason &&
       !cleanupFailure &&
       run?.status === "cancelled";
-    const observed = request.park ? sumModelCallUsage(modelCalls) : undefined;
+    // Final usage can arrive before a lagging summary observer rejects a reply.
+    const reported =
+      resumed && raced?.status === "finished" ? raced.usage : undefined;
+    const observed =
+      reported ?? (request.park ? sumModelCallUsage(modelCalls) : undefined);
     if (observed) request.park!.recordUsage(observed);
-    recordFailure(observed);
-    if (request.recovery && diagnostic) {
+    recordFailure(observed, !!reported);
+    if (diagnostic) {
       // The replacement send may already have reached Cursor. Do not let Pi
       // classify the underlying transport message as an invitation to repeat it.
       const cause =
         cleanupFailure === undefined
           ? failure
           : new AggregateError([failure, cleanupFailure]);
-      throw new RecoveryFailure(request.recovery, diagnostic, cause);
+      throw new RecoveryFailure(
+        request.recovery ?? "continuation",
+        diagnostic,
+        cause,
+      );
     }
     const cause = attachCleanupCause(failure, cleanupFailure);
     if (reused && dispatched && !request.signal?.aborted) {
@@ -446,17 +480,17 @@ export async function runCompletion(
   if (cleanupFailure) throw cleanupFailure;
   throw unconfirmedCancel(run, raced);
 
-  function recordFailure(observed?: TokenUsage) {
+  function recordFailure(observed?: TokenUsage, reported = false) {
     const timedOut =
       signal.reason instanceof Error &&
       signal.reason.message === COMPLETION_TIMEOUT_ERROR;
     observer.recordUsage(
       timedOut
         ? "timeout"
-        : signal.aborted && !request.park?.limitExceeded
+        : signal.aborted && !request.park?.limitExceeded && !diagnostic
           ? "aborted"
           : "error",
-      observed ? "sdk-model-calls" : "unreported",
+      reported ? "sdk-run" : observed ? "sdk-model-calls" : "unreported",
       capture.callCount,
       modelCalls.size,
       observed,
@@ -485,13 +519,23 @@ export async function runCompletion(
       for await (const message of active.stream()) {
         if (!observingSummaries || signal.aborted) return false;
         if (message.type !== "summary") continue;
-        if (!sawSummary) trace({ phase: "summary-observed" });
-        sawSummary = true;
-        request.park?.invalidate(undefined, "summary");
+        if (!summary) trace({ phase: "summary-observed" });
+        summary = message.status ?? "error";
+        if (request.park) {
+          if (
+            !resumed ||
+            message.fallback ||
+            (summary !== "running" && summary !== "completed")
+          )
+            request.park.invalidate(undefined, "summary");
+          else capture.restrictToText();
+        }
         deadline.refresh();
       }
+      if (summary === "running") request.park?.invalidate(undefined, "summary");
       return true;
     } catch {
+      if (!observingSummaries || signal.aborted) return false;
       // A broken observer cannot verify context continuity for a parked Run.
       request.park?.invalidate(undefined, "observer");
       return false;

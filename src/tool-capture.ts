@@ -56,6 +56,7 @@ export function createToolCapture(
     exceedsCapacity(limits, capturedIds.size - calls.length, width);
   let conflictingCall = false;
   let parked = false;
+  let textOnly = false;
   const resolvers: ((value: SDKCustomToolResult) => void)[] = [];
   const releases: (() => void)[] = [];
   const deltaWaiters: (() => void)[] = [];
@@ -263,6 +264,12 @@ export function createToolCapture(
         finishWait("interrupted"),
       );
     },
+    // An SDK summary can finish the current reply, never start a new batch.
+    restrictToText() {
+      textOnly = true;
+      if (parked || calls.length || evidence.announced)
+        request.park?.invalidate(undefined, "summary");
+    },
     get canPark() {
       return (
         resolvers.length === calls.length &&
@@ -291,6 +298,7 @@ export function createToolCapture(
       evidence = new BatchState();
       wait = undefined;
       preamble = "";
+      sawOutput = false;
       parked = false;
       preambleOpen = true;
       drainScheduled = false;
@@ -320,6 +328,10 @@ export function createToolCapture(
             ) {
               if (!accepting || signal.aborted)
                 return Promise.reject(new Error("Cursor run is closed."));
+              if (textOnly) {
+                request.park?.invalidate(undefined, "summary");
+                return Promise.reject(new Error("Cursor run is text only."));
+              }
               const toolCallId = context.toolCallId;
               const duplicate =
                 toolCallId !== undefined && capturedIds.has(toolCallId);
@@ -406,7 +418,12 @@ export function createToolCapture(
             ? limitFor(evidence.announced)
             : undefined;
         const state = batchStatus();
-        if (limit && listing && !calls.length) {
+        if (
+          textOnly &&
+          (marker || listing || update.type === "partial-tool-call")
+        ) {
+          request.park?.invalidate(undefined, "summary");
+        } else if (limit && listing && !calls.length) {
           // The SDK can flush usage just after a listing. Allow this burst,
           // but reject at the first marker/execute or next turn, whichever
           // comes first. No callback is required to enforce the hard cap.

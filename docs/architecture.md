@@ -19,6 +19,12 @@ The extension depends on the provider, not the reverse. Keep `pi-coding-agent` i
 - `src/usage.ts` reconciles SDK calls, converts token buckets, and calculates a proposed split without reading a Pi session. The provider accepts an optional `StageUsage` callback. Only `src/context-usage.ts` binds it to the extension API, commits the split, and shows the display-only history estimate. A standalone provider still emits full usage.
 - `src/index.ts` composes the extension. `src/registration.ts`, `src/context-usage.ts`, `src/loop-guard.ts` and `src/trace-sink.ts` stay on the host side. The package still exports only the extension, not a standalone provider.
 
+### Summaries
+
+`src/compaction.ts` recognizes Pi summary requests by the exact `session_before_compact` signal plus `cacheRetention: "none"`, not by searching a user's messages. The weak set belongs to one extension instance. Both halves of a split turn and Pi retries can share the signal. A recognized request requires the system/user text shape without tools. It skips loop notes, replay JSON, parked tickets, text leases and usage splitting. It still uses the provider's payload hook, SDK deadlines, normal accounting and disposal. Pi owns summary updates, file lists, retry policy and checkpoint persistence.
+
+Separately, the SDK can summarize a running conversation. While Pi owns outstanding results, the Run remains invalidatable, never resumable from that event. After verified callback delivery, a summary locks capture to text only. A start, listing or callback at that boundary blocks delivery. A resumed terminal answer waits at most 100 ms for the stream observer to drain; a summary also requires a non-fallback completion, a finished Run and nonempty final text. Cancellation, observer failure and ambiguous handoffs never grant replay permission. A reported finished Run is counted once even when a late observer failure prevents accepting its reply.
+
 ### Handoff modes
 
 The extension defaults to parking (`PI_CURSOR_SDK_PARK_TOOL=multi`). `1` limits parking to one call; `PI_CURSOR_SDK_PARK_TOOL=0` selects cancel and replay. Neither path permits SDK callbacks to execute Pi tools. Park requires a session ID, a user turn, active tools and no forwarded output limit. Ineligible new requests use ordinary replay. That fallback does not authorize replay of an invalidated parked handoff.
