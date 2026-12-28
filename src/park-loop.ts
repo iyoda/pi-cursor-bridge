@@ -15,9 +15,9 @@ import type {
   CapturedCall,
   CompletionRequest,
   CompletionResult,
-  LossReason,
   ParkClient,
   RecoveryReason,
+  RunEnding,
 } from "./run-contract.js";
 
 type Input = {
@@ -34,7 +34,7 @@ type Input = {
 type Complete = (request: CompletionRequest) => Promise<CompletionResult>;
 
 type Interruption =
-  | `parked/${LossReason}${"" | `; ${string}`}`
+  | `parked/${RunEnding["reason"]}${"" | `; ${string}`}`
   | "no-owner"
   | "session"
   | "identity"
@@ -71,6 +71,9 @@ type Checkpoint = {
   signal?: AbortSignal;
   usage?: TokenUsage;
 };
+
+const parkedLoss = ({ reason, detail }: RunEnding) =>
+  interrupted(`parked/${reason}${detail ? (`; ${detail}` as const) : ""}`);
 
 function hashReply(
   text: string,
@@ -212,11 +215,7 @@ function start({
   let claim: "restart" | "handoff" | undefined;
   let rolloverDue = false;
   let cancelled = false;
-  let limitError: Error | undefined;
-  let loss: LossReason | undefined;
-  let lossDetail: "" | `; ${string}` = "";
-  const lossError = (reason: LossReason) =>
-    interrupted(`parked/${reason}${lossDetail}`);
+  let ending: RunEnding | undefined;
   let observedUsage: TokenUsage | undefined;
   function takeUsage() {
     const value = observedUsage;
@@ -234,31 +233,30 @@ function start({
     multi,
     invalidate(limit, reason, detail) {
       if (controller.signal.aborted) return;
-      if (!limit) park.invalidation = reason;
-      if (detail && !loss) lossDetail = `; ${detail}`;
-      loss ??= limit ? "capacity" : reason;
+      let error = interrupted();
       if (limit) {
         const { setting, maximum } = limit;
         const scope = setting === "MAX_BATCH" ? "batch" : "Run";
-        limitError = new Error(
+        error = new Error(
           `Cursor tool limit exceeded (PI_CURSOR_SDK_${setting}=${maximum}, at least ${maximum + 1} requested in this ${scope}); batch withheld, automatic replay suppressed. Check completed tools before continuing.`,
         );
-      }
-      controller.abort(limitError ?? interrupted());
+        ending ??= { by: "limit", reason: "capacity", detail, error };
+      } else if (reason) ending ??= { by: "bridge", reason, detail };
+      controller.abort(error);
     },
     failPending(reason, usage) {
       if (
         !handoff ||
         target.signal?.aborted ||
-        (controller.signal.aborted && !loss)
+        (controller.signal.aborted && !ending)
       )
         return;
-      loss ??= reason;
+      ending ??= { by: "run", reason };
       if (!claim)
-        reportLoss({ key, history, handoff, error: lossError(loss), usage });
+        reportLoss({ key, history, handoff, error: parkedLoss(ending), usage });
     },
-    get limitExceeded() {
-      return !!limitError;
+    get ending() {
+      return ending;
     },
     recordUsage(usage) {
       observedUsage = usage;
@@ -312,7 +310,7 @@ function start({
       return rolloverDue;
     },
     reserveRestart(input: Input, nextKey: string, change: Change) {
-      if (loss) throw lossError(loss);
+      if (ending) throw parkedLoss(ending);
       if (
         claim ||
         controller.signal.aborted ||
@@ -331,7 +329,7 @@ function start({
       return {
         signal: target.signal,
         async cancel() {
-          if (loss) throw lossError(loss);
+          if (ending) throw parkedLoss(ending);
           if (controller.signal.aborted || !handoff) throw interrupted();
           await stop();
           return { confirmed: cancelled, usage: takeUsage() };
@@ -342,7 +340,7 @@ function start({
     async checkpoint(): Promise<Checkpoint | undefined> {
       const { signal } = target;
       const snapshot =
-        handoff && !claim && !loss && !controller.signal.aborted
+        handoff && !claim && !ending && !controller.signal.aborted
           ? { sessionId, key, handoff, signal, rollovers }
           : undefined;
       await stop();
@@ -351,7 +349,7 @@ function start({
         : undefined;
     },
     match(input: Input, nextKey: string) {
-      if (loss) throw lossError(loss);
+      if (ending) throw parkedLoss(ending);
       if (claim || controller.signal.aborted || !handoff)
         throw interrupted("inactive");
       if (key !== nextKey) throw interrupted("identity");
@@ -385,7 +383,7 @@ function start({
         recovery: undefined,
         stop,
         async run(next: CompletionRequest) {
-          if (loss) throw lossError(loss);
+          if (ending) throw parkedLoss(ending);
           if (
             controller.signal.aborted ||
             next.signal?.aborted ||
@@ -404,13 +402,14 @@ function start({
           try {
             return await reply;
           } catch (error) {
-            if (limitError) throw limitError;
+            const ended = park.ending;
+            if (ended?.by === "limit") throw ended.error;
             if (
               error instanceof RecoveryFailure ||
               error instanceof IncompleteBatchError
             )
               throw error;
-            if (loss) throw lossError(loss);
+            if (ended) throw parkedLoss(ended);
             const category = recoveryCategory(error);
             throw new RecoveryFailure(
               "continuation",

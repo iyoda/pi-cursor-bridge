@@ -44,15 +44,18 @@ export interface RecoveryDiagnostic {
     | "stream-hook";
 }
 
-export type LossReason =
-  | Invalidation
-  | "capacity"
+export type RunLoss =
   | "idle"
   | "ended"
   | "cancelled"
   | `ended/${RecoveryDiagnostic["category"]}`
-  | `wait-rejected/${RecoveryDiagnostic["category"]}`
-  | "run-changed";
+  | `wait-rejected/${RecoveryDiagnostic["category"]}`;
+
+export type RunEnding =
+  | { by: "bridge"; reason: Invalidation; detail?: string }
+  | { by: "limit"; reason: "capacity"; detail?: string; error: Error }
+  | { by: "run"; reason: RunLoss; detail?: undefined };
+
 export interface ParkClient {
   multi: boolean;
   pause(
@@ -60,14 +63,13 @@ export interface ParkClient {
     text: string,
     rolloverDue: boolean,
   ): Promise<SDKCustomToolResult[]>;
-  invalidation?: Invalidation;
+  readonly ending?: RunEnding;
   invalidate(
     limit?: CapacityLimit,
     reason?: Invalidation,
     detail?: string,
   ): void;
-  failPending(reason: LossReason, usage?: TokenUsage): void;
-  readonly limitExceeded: boolean;
+  failPending(reason: RunLoss, usage?: TokenUsage): void;
   recordUsage(usage: TokenUsage): void;
   confirmCancellation(): void;
 }

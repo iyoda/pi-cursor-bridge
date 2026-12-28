@@ -248,7 +248,6 @@ If a batch waited, `wait-end` describes what ended the last wait: `deadline` (ti
 | `ended` / `ended/<category>` | The SDK Run ended before results could be returned. An SDK error adds a category. |
 | `cancelled`                  | The SDK reported the Run as cancelled.                                            |
 | `wait-rejected/<category>`   | Waiting for the SDK Run failed.                                                   |
-| `run-changed`                | The Run was no longer safe to resume when results arrived.                        |
 
 In `multi`, a new tool request that arrives while Pi is executing normally waits. The bridge returns the current results first, then hands the request to Pi as the next batch. It stops instead if the request repeats an ID, cannot be matched or exceeds a limit. The `late-…` and `capacity` reasons then include the counts and events described above. `late` lists the events that arrived after the last handoff.
 

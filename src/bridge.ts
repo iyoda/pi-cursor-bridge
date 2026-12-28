@@ -20,7 +20,7 @@ import type {
   CapturedCall,
   CompletionRequest,
   CompletionResult,
-  LossReason,
+  RunLoss,
   RecoveryDiagnostic,
 } from "./run-contract.js";
 import { mkdtemp } from "node:fs/promises";
@@ -46,6 +46,12 @@ export type { SendMetrics } from "./attempt-observer.js";
 export interface CompletionDependencies extends AttemptHooks {
   createAgent(options: AgentOptions): Promise<BridgeAgent>;
   workspaceRemoval?: WorkspaceRemovalHooks;
+}
+
+class ParkedRunEnded extends Error {
+  constructor(readonly reason: RunLoss) {
+    super("Cursor ended while awaiting a Pi tool result.");
+  }
 }
 
 const ESTIMATED_CHARS_PER_TOKEN = 4;
@@ -123,7 +129,6 @@ export async function runCompletion(
   let cleanupFailure: unknown;
   let diagnostic: RecoveryDiagnostic | undefined;
   let withheldBatch: { batch?: string } | undefined;
-  let parkOutcome: LossReason | undefined;
 
   try {
     const customTools = await acquireAgent();
@@ -150,7 +155,9 @@ export async function runCompletion(
     park?.failPending(
       timedOut()
         ? "idle"
-        : (parkOutcome ?? `wait-rejected/${recoveryCategory(error)}`),
+        : error instanceof ParkedRunEnded
+          ? error.reason
+          : `wait-rejected/${recoveryCategory(error)}`,
       sumModelCallUsage(modelCalls),
     );
     diagnostic = diagnose(error);
@@ -271,22 +278,20 @@ export async function runCompletion(
       signal.throwIfAborted();
       observer.start("park");
       const continuation = capture.pause();
-      parkOutcome = undefined;
       const next = await untilAborted(
         Promise.race([continuation, terminal]),
         signal,
       );
       signal.throwIfAborted();
       if (!Array.isArray(next)) {
-        parkOutcome =
+        throw new ParkedRunEnded(
           next.status === "error"
             ? `ended/${recoveryCategory(next.error)}`
             : next.status === "cancelled"
               ? "cancelled"
-              : "ended";
-        throw new Error("Cursor ended while awaiting a Pi tool result.");
+              : "ended",
+        );
       }
-      parkOutcome = "run-changed";
       if (active.status !== "running" || summary)
         throw new Error("Cursor changed while awaiting a Pi tool result.");
       deadline.refresh();
@@ -349,7 +354,8 @@ export async function runCompletion(
   }
 
   function diagnose(error: unknown): RecoveryDiagnostic | undefined {
-    const invalidation = park?.invalidation;
+    const ending = park?.ending;
+    const invalidation = ending?.by === "bridge" ? ending.reason : undefined;
     const guarded = (recovery || resumed) && !request.signal?.aborted;
     if (!dispatched || !(guarded || (resumed && invalidation))) return;
     const { output, tool, hookFailed, missingCallbacks } = capture.progress;
@@ -433,7 +439,7 @@ export async function runCompletion(
     record(
       timedOut()
         ? "timeout"
-        : signal.aborted && !park?.limitExceeded && !diagnostic
+        : signal.aborted && park?.ending?.by !== "limit" && !diagnostic
           ? "aborted"
           : "error",
       source,
