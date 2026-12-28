@@ -1,5 +1,10 @@
 import type { ModelListItem, ModelSelection, ModelVariant } from "@cursor/sdk";
-import type { Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
+import type {
+  Model,
+  ModelsStoreEntry,
+  ModelThinkingLevel,
+} from "@earendil-works/pi-ai";
+import { z } from "zod";
 
 export const CURSOR_SDK_API = "cursor-sdk-api" as const;
 export const CURSOR_SDK_PROVIDER = "cursor-sdk" as const;
@@ -20,6 +25,12 @@ export interface Catalog {
   models: CursorSdkModel[];
   entries: Map<string, CatalogEntry>;
   skipped: string[];
+}
+
+/** The Pi store entry plus the SDK routes needed to restore it offline. */
+export interface StoredCatalog extends ModelsStoreEntry {
+  cursorSdkSelections: Record<string, CatalogEntry>;
+  cursorSdkAutoOmitted?: boolean;
 }
 
 const blankThinkingLevels = {
@@ -267,107 +278,87 @@ export function serializeSelections(
   return Object.fromEntries(catalog.entries);
 }
 
-function isSelection(value: unknown): value is ModelSelection {
-  if (!value || typeof value !== "object") return false;
-  const selection = value as ModelSelection;
-  if (typeof selection.id !== "string" || !selection.id) return false;
-  if (
-    selection.maxMode !== undefined &&
-    typeof selection.maxMode !== "boolean"
-  ) {
-    return false;
-  }
-  if (selection.params === undefined) return true;
-  return (
-    Array.isArray(selection.params) &&
-    selection.params.every(
-      (param) =>
-        !!param &&
-        typeof param === "object" &&
-        typeof param.id === "string" &&
-        typeof param.value === "string",
-    )
-  );
+function byThinkingLevel<T extends z.ZodType>(value: T) {
+  const level = value.optional();
+  // Unrecognized levels are dropped, so a newer version's rows still load.
+  return z.object({
+    off: level,
+    minimal: level,
+    low: level,
+    medium: level,
+    high: level,
+    xhigh: level,
+    max: level,
+  } satisfies Record<ModelThinkingLevel, typeof level>);
 }
 
-function isCatalogEntry(value: unknown): value is CatalogEntry {
-  if (!value || typeof value !== "object") return false;
-  const entry = value as CatalogEntry;
-  if (!isSelection(entry.defaultSelection)) return false;
-  if (!entry.byThinking || typeof entry.byThinking !== "object") return false;
-  return Object.values(entry.byThinking).every((selection) =>
-    isSelection(selection),
-  );
-}
+const selectionSchema = z.object({
+  id: z.string().min(1),
+  params: z.array(z.object({ id: z.string(), value: z.string() })).optional(),
+  maxMode: z.boolean().optional(),
+});
 
-function isStoredPiModel(
-  value: unknown,
-): value is Omit<
-  Extract<Catalog["models"][number], { reasoning: boolean }>,
-  "api" | "provider" | "baseUrl"
-> {
-  if (!value || typeof value !== "object") return false;
-  const model = value as {
-    id?: unknown;
-    name?: unknown;
-    type?: unknown;
-    reasoning?: unknown;
-    input?: unknown;
-    contextWindow?: unknown;
-    maxTokens?: unknown;
-    cost?: unknown;
-  };
-  if (model.type !== undefined && model.type !== "chat") return false;
-  return (
-    typeof model.id === "string" &&
-    typeof model.name === "string" &&
-    typeof model.reasoning === "boolean" &&
-    Array.isArray(model.input) &&
-    typeof model.contextWindow === "number" &&
-    typeof model.maxTokens === "number" &&
-    !!model.cost &&
-    typeof model.cost === "object"
-  );
-}
+const catalogEntrySchema = z.object({
+  defaultSelection: selectionSchema,
+  byThinking: byThinkingLevel(selectionSchema),
+});
+
+// The legacy ProviderConfig stored rows without native model metadata, so
+// api, provider and baseUrl are not required here.
+const storedModelSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  type: z.literal("chat").optional(),
+  reasoning: z.boolean(),
+  thinkingLevelMap: byThinkingLevel(z.string().nullable()).optional(),
+  input: z.array(z.enum(["text", "image"])),
+  cost: z.object({
+    input: z.number(),
+    output: z.number(),
+    cacheRead: z.number(),
+    cacheWrite: z.number(),
+  }),
+  contextWindow: z.number(),
+  maxTokens: z.number(),
+});
+
+// Rows and selections stay unknown so one damaged model does not discard the
+// rest of the catalog.
+const storedCatalogSchema = z.object({
+  models: z.array(z.unknown()),
+  cursorSdkSelections: z.record(z.string(), z.unknown()),
+  cursorSdkAutoOmitted: z.unknown().optional(),
+});
 
 export function catalogFromStored(stored: unknown): Catalog | undefined {
-  if (!stored || typeof stored !== "object") return undefined;
-  const record = stored as {
-    models?: unknown;
-    cursorSdkSelections?: unknown;
-    cursorSdkAutoOmitted?: unknown;
-  };
-  if (
-    !Array.isArray(record.models) ||
-    !record.cursorSdkSelections ||
-    typeof record.cursorSdkSelections !== "object"
-  ) {
-    return undefined;
-  }
-  const selections = record.cursorSdkSelections as Record<string, unknown>;
+  const record = storedCatalogSchema.safeParse(stored);
+  if (!record.success) return undefined;
+  const { models, cursorSdkSelections, cursorSdkAutoOmitted } = record.data;
   const catalog: Catalog = { models: [], entries: new Map(), skipped: [] };
   // Preserve a saved omission and don't treat a damaged auto row as absence.
   if (
-    record.cursorSdkAutoOmitted === true ||
-    Object.hasOwn(selections, "auto")
+    cursorSdkAutoOmitted === true ||
+    Object.hasOwn(cursorSdkSelections, "auto")
   ) {
     autoListed.add(catalog);
   }
-  for (const model of record.models) {
-    if (model && typeof model === "object" && model.id === "auto") {
+  for (const row of models) {
+    if (row && typeof row === "object" && "id" in row && row.id === "auto") {
       autoListed.add(catalog);
     }
-    if (!isStoredPiModel(model)) continue;
-    const entry = selections[model.id];
-    if (!isCatalogEntry(entry)) continue;
-    // The legacy ProviderConfig stored rows without native model metadata.
+    const model = storedModelSchema.safeParse(row);
+    if (!model.success) continue;
+    const entry = catalogEntrySchema.safeParse(
+      cursorSdkSelections[model.data.id],
+    );
+    if (!entry.success) continue;
     catalog.models.push({
-      ...model,
+      ...model.data,
       api: CURSOR_SDK_API,
       provider: CURSOR_SDK_PROVIDER,
       baseUrl: CURSOR_SDK_BASE_URL,
     });
-    catalog.entries.set(model.id, entry);
+    catalog.entries.set(model.data.id, entry.data);
   }
   if (!catalog.models.length) return undefined;
   return ensureAuto(catalog);

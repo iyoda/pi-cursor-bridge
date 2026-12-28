@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Check the costs, input types and Thinking maps of saved models before restoring them. A damaged row is omitted until the next catalog refresh; intact rows still load. Unrecognized Thinking levels are ignored.
+
 ## [0.2.9]
 
 - Compare SDK error codes case-insensitively in diagnostics. Distinguish high demand, provider connection failures and request or usage limits. A bare resource code no longer claims a quota hit or suggests an automatic retry.

@@ -2,9 +2,11 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import {
   copyFileSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -54,6 +56,13 @@ it("owns parked tools across CLI RPC denial, fork and session switch", async ({
     bridge = join(cwd, "bridge.js");
   copyFileSync("tests/fixtures/cli/fake.ts", fake);
   writeFileSync(bridge, fixture);
+  // zod is a direct dependency, so a real install resolves it next to the bundle.
+  mkdirSync(join(cwd, "node_modules"));
+  symlinkSync(
+    resolve("node_modules/zod"),
+    join(cwd, "node_modules/zod"),
+    "junction",
+  );
   const cli = resolve(
     "node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js",
   );

@@ -545,6 +545,69 @@ describe("SDK catalog", () => {
     },
   );
 
+  it.each<{ label: string; row?: object; entry?: object }>([
+    { label: "an unknown input modality", row: { input: ["smell"] } },
+    { label: "a non-string input modality", row: { input: [1] } },
+    { label: "a cost without rates", row: { cost: {} } },
+    {
+      label: "a non-numeric cost rate",
+      row: { cost: { input: "0", output: 0, cacheRead: 0, cacheWrite: 0 } },
+    },
+    {
+      label: "a non-string thinking level value",
+      row: { thinkingLevelMap: { high: 1 } },
+    },
+    { label: "an array of thinking routes", entry: { byThinking: [] } },
+    {
+      label: "a damaged thinking route",
+      entry: { byThinking: { high: { id: "" } } },
+    },
+    {
+      label: "a damaged selection parameter",
+      entry: { defaultSelection: { id: "damaged", params: [{ id: "fast" }] } },
+    },
+  ])("omits only the saved model with $label", ({ row, entry }) => {
+    const catalog = buildCatalog([model(), model({ id: "damaged" })]);
+    const selections = serializeSelections(catalog);
+    const restored = catalogFromStored({
+      models: catalog.models.map((saved) =>
+        saved.id === "damaged" ? { ...saved, ...row } : saved,
+      ),
+      cursorSdkSelections: {
+        ...selections,
+        damaged: { ...selections.damaged, ...entry },
+      },
+    });
+    expect(restored?.models.map(({ id }) => id)).toEqual(["model", "auto"]);
+    expect(() => resolveSelection(restored!, "damaged")).toThrow(/unknown/i);
+  });
+
+  it("restores a saved model that has an unrecognized thinking level", () => {
+    const catalog = buildCatalog([
+      model({ variants: [variant({ effort: "high" })] }),
+    ]);
+    const { model: saved } = serializeSelections(catalog);
+    const restored = catalogFromStored({
+      models: catalog.models.map((row) => ({
+        ...row,
+        thinkingLevelMap: { ...row.thinkingLevelMap, future: "future" },
+      })),
+      cursorSdkSelections: {
+        model: {
+          ...saved,
+          byThinking: { ...saved?.byThinking, future: { id: "model" } },
+        },
+      },
+    });
+    expect(restored?.models[0]?.thinkingLevelMap).toEqual(
+      catalog.models[0]?.thinkingLevelMap,
+    );
+    expect(restored?.entries.get("model")).toEqual(saved);
+    expect(resolveSelection(restored!, "model", "high").params).toEqual([
+      { id: "effort", value: "high" },
+    ]);
+  });
+
   it.each(["native", "legacy"])(
     "restores %s model rows and their saved selections",
     (format) => {

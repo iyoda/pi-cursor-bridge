@@ -12,7 +12,6 @@ import {
   type AssistantMessage,
   type AssistantMessageEventStream,
   type Model,
-  type ModelsStoreEntry,
   type OAuthAuth,
   type ApiKeyAuth,
   type ProviderAuth,
@@ -49,6 +48,7 @@ import {
   resolveSelection,
   serializeSelections,
   type Catalog,
+  type StoredCatalog,
 } from "./catalog.js";
 import type {
   CompletionRequest,
@@ -267,13 +267,14 @@ export function createCursorSdkProvider(
       const detail = catalogDiagnostic(error, apiKey, 1000);
       throw new CatalogRefreshError(`Invalid Cursor model catalog: ${detail}`);
     }
+    const persist: StoredCatalog = {
+      models: next.models,
+      checkedAt: Date.now(),
+      cursorSdkSelections: serializeSelections(next),
+      ...(!next.entries.has("auto") ? { cursorSdkAutoOmitted: true } : {}),
+    };
     const published = await context.publish({
-      persist: {
-        models: next.models,
-        checkedAt: Date.now(),
-        cursorSdkSelections: serializeSelections(next),
-        ...(!next.entries.has("auto") ? { cursorSdkAutoOmitted: true } : {}),
-      } as unknown as ModelsStoreEntry,
+      persist,
       update: () => {
         catalog = next;
       },
@@ -530,10 +531,10 @@ export function createCursorSdkProvider(
             !replacement ||
             typeof replacement !== "object" ||
             !("prompt" in replacement) ||
-            typeof (replacement as { prompt?: unknown }).prompt !== "string"
+            typeof replacement.prompt !== "string"
           )
             throw new Error("onPayload must return { prompt: string }.");
-          payload = { prompt: (replacement as { prompt: string }).prompt };
+          payload = { prompt: replacement.prompt };
         }
         const unchanged = payload.prompt === originalPrompt;
         if (ticket && !unchanged)
