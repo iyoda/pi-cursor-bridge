@@ -25,6 +25,7 @@ it.each([
   "listed-call-only",
   "listed-wrong",
   "listed-conflict",
+  "listed-ineligible",
   "listed-disabled",
   "listed-fast-missing",
   "listed-fast-mismatch",
@@ -125,6 +126,20 @@ it.each([
                   return second;
                 }
                 await delay(380);
+                if (mode === "listed-ineligible")
+                  return delta({
+                    type: "tool-call-started",
+                    callId: "foreign",
+                    modelCallId: "before",
+                    toolCall: {
+                      type: "mcp",
+                      args: {
+                        providerIdentifier: "other",
+                        toolName: "observe",
+                        args: { i: 1 },
+                      },
+                    },
+                  });
                 if (mode === "listed-conflict")
                   return delta({ type: "tool-requests-listed", callCount: 1 });
                 if (mode === "listed-reverse") {
@@ -265,7 +280,23 @@ it.each([
                 : [0, 1, 2];
         expect(executed).toEqual(expected);
         expect(returned).toEqual(executed);
-        expect(noteUsage.mock.calls[0]![1].performance.callbackWaits).toBe(1);
+        const metrics = noteUsage.mock.calls[0]![1].performance;
+        expect(metrics.callbackWaits).toBe(1);
+        if (ok) expect(metrics.lastCallbackWait.end).toBe("ready");
+        if (mode === "abort")
+          expect(metrics.lastCallbackWait.end).toBe("interrupted");
+        if (mode === "listed-ineligible") {
+          expect(metrics.lastCallbackWait.end).toBe("ineligible");
+          expect(last.errorMessage).toContain("wait-end=ineligible");
+        }
+        if (mode === "listed-conflict" || mode === "wrong") {
+          expect(metrics.lastCallbackWait.end).toBe("conflict");
+          expect(last.errorMessage).toContain("wait-end=conflict");
+        }
+        if (mode === "listed-disabled" || mode === "listed-missing") {
+          expect(metrics.lastCallbackWait.end).toBe("deadline");
+          expect(last.errorMessage).toContain("wait-end=deadline");
+        }
         if (listed && !ok) {
           if (mode === "listed-disabled" || mode.startsWith("listed-fast-"))
             expect(last.errorMessage).not.toContain("mcp-wait=yes");

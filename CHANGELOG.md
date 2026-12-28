@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Show why a tool callback wait ended and how long it lasted when a batch is withheld. Opt-in metrics include the last wait per send. No change to deadlines, execution or retry policy.
 - Warn in the Pi TUI at startup or reload when recognized Cursor SDK settings have invalid values. Only setting names are shown. Existing fallbacks are unchanged.
 - Keep `/cursor-sdk-refresh` omission counts and previews separate across overlapping commands and background discovery. Do not report success when Pi declines the catalog update or notify a stale UI after reload.
 - Register Pi tools with the SDK under their own names. Fall back to `pi_tool_N` only when a name is empty, duplicated, or unsafe as an MCP key, and reference those tools by JSON index in the harness notes.

@@ -1,3 +1,4 @@
+import type { CallbackWait } from "./batch-state.js";
 import type {
   PromptBreakdown,
   RecoveryDiagnostic,
@@ -43,6 +44,7 @@ interface PerformanceMetrics {
   modelCallInputs: number[];
   peakModelCallInput: number | null;
   callbackWaits: number;
+  lastCallbackWait?: CallbackWait;
   agentCreateMs: number | null;
   promptToFirstTextMs: number | null;
   toolWaitMs: number | null;
@@ -109,6 +111,7 @@ export function createAttemptObserver(
     toolWaitMs: number | null = null,
     callbackWaits = 0,
     batches = 0;
+  let lastCallbackWait: CallbackWait | undefined;
   function mark(key: Mark) {
     if (!deps.noteUsage) return;
     if (key === "callback-wait") {
@@ -224,6 +227,7 @@ export function createAttemptObserver(
           ? inputs.reduce((a, b) => Math.max(a, b))
           : null,
         callbackWaits,
+        ...(lastCallbackWait && { lastCallbackWait }),
         agentCreateMs: duration("create", "created"),
         promptToFirstTextMs,
         toolWaitMs,
@@ -264,6 +268,9 @@ export function createAttemptObserver(
   return {
     dispatch,
     mark,
+    noteWait(wait: CallbackWait) {
+      lastCallbackWait = wait;
+    },
     firstText,
     trace,
     recordUsage,

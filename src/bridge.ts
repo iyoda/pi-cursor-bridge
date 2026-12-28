@@ -132,10 +132,10 @@ export async function runCompletion(
   let diagnostic: RecoveryDiagnostic | undefined;
   let ambiguous = false;
   let batch: string | undefined;
-  function rejectBatch(
-    issue: NonNullable<typeof capture.batchError>,
-    at: "capture" | "terminal",
-  ): never {
+  function checkBatch(at: "capture" | "terminal") {
+    const issue = capture.checkBatch();
+    if (!issue) return;
+    completed = undefined;
     ambiguous = true;
     batch = `${issue.detail}; at=${at}, waited=${capture.waitedForBatch ? "yes" : "no"}`;
     throw issue;
@@ -211,8 +211,7 @@ export async function runCompletion(
         sawSummary ||
         !capture.canPark
       ) {
-        const issue = capture.batchError;
-        if (issue) rejectBatch(issue, result ? "terminal" : "capture");
+        checkBatch(result ? "terminal" : "capture");
         ambiguous = true;
         throw new Error("Cannot park an ambiguous Cursor run.");
       }
@@ -279,11 +278,8 @@ export async function runCompletion(
     }
     // A terminal response without callbacks (or the cancel-and-replay path)
     // must not bypass an outstanding or contradictory SDK declaration.
-    const issue = capture.batchError;
-    if (issue && completed?.stopReason !== "length") {
-      completed = undefined;
-      rejectBatch(issue, result ? "terminal" : "capture");
-    }
+    if (completed?.stopReason !== "length")
+      checkBatch(result ? "terminal" : "capture");
   } catch (error) {
     failure = error ?? new Error("Cursor request failed.");
     const idle =
