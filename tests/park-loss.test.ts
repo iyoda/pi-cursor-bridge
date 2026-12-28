@@ -36,8 +36,8 @@ it.each([
     async [Symbol.asyncDispose]() {
       released();
     },
-    async send(_, opts) {
-      sends++;
+    async send(prompt, opts) {
+      const fresh = ++sends > 1;
       let status: BridgeRun["status"] = "running";
       const mark = (index: number) =>
         opts?.onDelta?.({
@@ -64,6 +64,7 @@ it.each([
           status = "cancelled";
         },
         async *stream() {
+          if (fresh) return;
           await interruption;
           if (mode === "summary")
             yield {
@@ -77,6 +78,11 @@ it.each([
           if (mode === "late-call") await call(19);
         },
         async wait() {
+          if (fresh) {
+            expect(prompt).toContain("Summarize completed observations");
+            status = "finished";
+            return { id: "fresh", status, result: "fresh answer" };
+          }
           let index = 0;
           for (const width of [6, 6, 6, 1]) {
             await opts?.onDelta?.({
@@ -214,6 +220,16 @@ it.each([
         reasoning: 4,
       });
       expect(messages.reduce((n, m) => n + m.usage.totalTokens, 0)).toBe(416);
+      if (mode !== "healthy") {
+        await session.prompt("Summarize completed observations");
+        expect(session.messages.at(-1)).toMatchObject({
+          stopReason: "stop",
+          content: [{ type: "text", text: "fresh answer" }],
+        });
+        expect(sends).toBe(2);
+        expect(executed).toHaveLength(19);
+        expect(delivered).toEqual(executed.slice(0, 18));
+      }
     },
   );
 });

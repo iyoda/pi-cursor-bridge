@@ -187,11 +187,11 @@ Compare the options independently. Fewer bytes or a longer shared prefix at the 
 
 ### Pi compaction
 
-Pi still chooses what to compress and what to retain. For a recognized Pi compaction request the bridge sends Pi's summarization instructions and text to a fresh tool-free Agent, not the conversation Agent. It does not switch providers. A split turn can still require separate history and turn-prefix requests. The character target applies to each request, not the final combined checkpoint or Pi's file lists.
+Pi still chooses what to compress and what to retain. For a recognized Pi compaction or branch summary request the bridge sends Pi's summarization instructions and text to a fresh tool-free Agent, not the conversation Agent. It does not switch providers. A split turn can still require separate history and turn-prefix requests. The character target applies to each request, not the final combined checkpoint or Pi's file lists.
 
 The target asks the model to merge duplicates and condense completed work. It is **not a hard cap**: the SDK checks output limits between calls, and cutting a checkpoint could lose active constraints. The bridge neither clips the previous summary nor truncates the answer to fit. Pi rejects a `length` stop. Use `PI_CURSOR_SDK_SUMMARY_TARGET_CHARS=0` to remove the extra guidance.
 
-To try less reasoning during compaction without changing normal turns, start Pi with `PI_CURSOR_SDK_SUMMARY_THINKING=low pi`. This only lowers a higher explicit effort if the same catalog model offers `low`. An unavailable level (including `off`) leaves Pi's choice unchanged. These controls do not apply to Cursor's internal summaries or to hosts that do not forward Pi's compaction signal and no-cache option. Speed and checkpoint quality depend on the model.
+To try less reasoning during compaction or branch summarization without changing normal turns, start Pi with `PI_CURSOR_SDK_SUMMARY_THINKING=low pi`. This only lowers a higher explicit effort if the same catalog model offers `low`. An unavailable level (including `off`) leaves Pi's choice unchanged. These controls do not apply to Cursor's internal summaries or to hosts that do not forward Pi's corresponding lifecycle signal and no-cache option. Speed and checkpoint quality depend on the model.
 
 ## Tool handoff modes
 
@@ -281,7 +281,7 @@ Alongside the attempt ID and mode, this event reports UTF-8 byte sizes and the r
 
 Join `cursor-sdk-send` and `cursor-sdk-usage` by `attemptId`, a random ID generated locally for each SDK send. Both carry `sendMode`: `full-replay` (fresh Agent, including any `onPayload` override) or `delta` (continuation on a reused Agent).
 
-Pi summary sends have `summary: true` and no JSON prompt breakdown. A replacement send includes `recovery` (`steer`, `tool-change`, `compaction` or `rollover`). The performance report counts these dispatches under `recoveries`, not as additional tool executions or proof of a successful answer.
+Pi summary sends have `summary: true`, `summaryKind` (`compaction` or `branch`) and no JSON prompt breakdown. A replacement send includes `recovery` (`steer`, `tool-change`, `compaction` or `rollover`). The performance report counts these dispatches under `recoveries`, not as additional tool executions or proof of a successful answer.
 
 `cursor-sdk-usage` describes the bridge outcome: `finished`, `length` (output budget reached), `tool-capture` (confirmed cancellation for Pi tool handoff), `aborted`, `timeout` (bridge or Pi idle deadline), or `error`. `firstTextMs` measures from SDK dispatch to the first accepted non-empty SDK text delta, not model selection, hook delivery, thinking output, or time to a final-only answer. It is `null` if no such delta arrived. A failed or interrupted attempt may still have first-text timing.
 

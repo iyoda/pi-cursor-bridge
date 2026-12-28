@@ -143,13 +143,13 @@ it("requires a matching signal, does not raise Thinking or invent routes, and ne
   const route = createCompactionRoute(config);
   const signal = new AbortController().signal;
   const opts = { signal, cacheRetention: "none" as const };
-  expect(route.matches(opts)).toBe(false);
+  expect(route.kind(opts)).toBeUndefined();
   route.begin({ signal });
-  expect(route.matches(opts)).toBe(true);
-  expect(route.matches({ signal })).toBe(false);
-  expect(route.matches({ ...opts, signal: new AbortController().signal })).toBe(
-    false,
-  );
+  expect(route.kind(opts)).toBe("compaction");
+  expect(route.kind({ signal })).toBeUndefined();
+  expect(
+    route.kind({ ...opts, signal: new AbortController().signal }),
+  ).toBeUndefined();
   const entry = {
     defaultSelection: { id: "mock" },
     byThinking: { low: { id: "mock" } },
@@ -173,7 +173,7 @@ it("requires a matching signal, does not raise Thinking or invent routes, and ne
     ),
   ).toThrow(/without tools/);
   route.clear();
-  expect(route.matches(opts)).toBe(false);
+  expect(route.kind(opts)).toBeUndefined();
 });
 
 it.each(["off", "minimal", "low", "medium", "inherit", "invalid"])(
@@ -192,3 +192,111 @@ it.each(["off", "minimal", "low", "medium", "inherit", "invalid"])(
     expect(route.thinking(entry, "off")).toBe("off");
   },
 );
+
+it.each(["success", "replace", "no-summary", "cancel", "failure"])(
+  "isolates a real Pi tree navigation: %s",
+  async (mode) => {
+    const compaction = createCompactionRoute(
+      readConfig({ PI_CURSOR_SDK_SUMMARY_TARGET_CHARS: "4200" }),
+    );
+    const requests: CompletionRequest[] = [];
+    let abort: () => void;
+    await withOfflinePiSession(
+      "pi-tree-summary-",
+      {
+        compaction,
+        parkLoop: createParkLoop(true),
+        textReuse: createTextReuse(),
+        login: vi.fn(),
+        listModels: async () => [],
+        async complete(req) {
+          requests.push(req);
+          if (req.summary && mode === "failure")
+            throw new Error("synthetic failure");
+          if (req.summary && mode === "cancel") {
+            abort();
+            req.signal!.throwIfAborted();
+          }
+          return {
+            calls: [],
+            text: req.summary ? "branch checkpoint" : "ordinary answer",
+          };
+        },
+      },
+      async ({ runtime, start }) => {
+        const { session, manager } = await start({
+          model: runtime.getModel("cursor-sdk", "auto")!,
+          thinkingLevel: "off",
+          extension(pi) {
+            pi.on("session_before_tree", compaction.beginTree);
+            pi.on("session_tree", compaction.endTree);
+          },
+        });
+        abort = () => session.abortBranchSummary();
+        await session.prompt("seed");
+        const target = manager.getLeafId()!;
+        await session.prompt("branch task");
+        const nav = session.navigateTree(target, {
+          summarize: mode !== "no-summary",
+          customInstructions: "preserve branch focus",
+          replaceInstructions: mode === "replace",
+        });
+        if (mode === "failure") await expect(nav).rejects.toThrow();
+        else expect((await nav).cancelled).toBe(mode === "cancel");
+        const summaries = requests.filter((req) => req.summary);
+        expect(summaries).toHaveLength(mode === "no-summary" ? 0 : 1);
+        for (const req of summaries) {
+          expect(req.summary).toBe("branch");
+          expect(req.prompt).toContain("branch task");
+          expect(req.prompt).toContain("preserve branch focus");
+          expect(req.prompt).toContain("4200 characters");
+          expect(req.prompt).not.toContain("Harness notes");
+          expect(req.tools).toEqual([]);
+          expect(req.park).toBeUndefined();
+          expect(req.textReuse).toBeUndefined();
+        }
+        const saved = manager
+          .getBranch()
+          .filter((e) => e.type === "branch_summary");
+        expect(saved).toHaveLength(
+          mode === "success" || mode === "replace" ? 1 : 0,
+        );
+        await session.prompt("next task");
+        const next = requests.at(-1)!;
+        expect(next.summary).toBeUndefined();
+        expect(next.prompt).toContain("Harness notes");
+        expect(next.prompt.includes("branch checkpoint")).toBe(
+          saved.length === 1,
+        );
+        expect(session.messages.at(-1)).toMatchObject({ stopReason: "stop" });
+      },
+      "extension",
+    );
+  },
+);
+
+it("forgets incomplete tree navigations and ignores unrelated or uncached-only calls", () => {
+  const route = createCompactionRoute(readConfig({}));
+  const signal = new AbortController().signal;
+  const options = { signal, cacheRetention: "none" as const };
+  const preparation = { userWantsSummary: true, entriesToSummarize: [{}] };
+  route.beginTree({ signal, preparation });
+  expect(route.kind(options)).toBe("branch");
+  expect(route.kind({ signal })).toBeUndefined();
+  expect(
+    route.kind({ ...options, signal: new AbortController().signal }),
+  ).toBeUndefined();
+  route.beginTree({
+    signal,
+    preparation: { ...preparation, userWantsSummary: false },
+  });
+  expect(route.kind(options)).toBeUndefined();
+  route.beginTree({
+    signal,
+    preparation: { ...preparation, entriesToSummarize: [] },
+  });
+  expect(route.kind(options)).toBeUndefined();
+  route.beginTree({ signal, preparation });
+  route.clear();
+  expect(route.kind(options)).toBeUndefined();
+});

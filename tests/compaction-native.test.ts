@@ -1,4 +1,6 @@
 import { expect, it, vi } from "vitest";
+import { createCompactionRoute } from "../src/compaction.js";
+import { DEFAULT_CONFIG } from "../src/config.js";
 import type { CompletionRequest } from "../src/run-contract.js";
 import { withOfflinePiSession } from "./offline-session.js";
 
@@ -14,16 +16,25 @@ const usage = (inputTokens: number, outputTokens = 20) => ({
 it.each(["threshold", "overflow", "length"] as const)(
   "replays compacted context with native Pi: %s",
   async (reason) => {
+    const compaction = createCompactionRoute(DEFAULT_CONFIG);
     const steps: string[] = [];
     const partial = "Partial answer from the limited run.";
     let sawCheckpoint = false;
     const complete = vi.fn(
-      async ({ prompt, maxOutputTokens }: CompletionRequest) => {
+      async ({
+        prompt,
+        maxOutputTokens,
+        summary,
+        tools,
+        park,
+        textReuse,
+      }: CompletionRequest) => {
         expect(prompt).not.toContain(partial);
-        if (
-          prompt.includes("Create a structured context checkpoint summary") ||
-          prompt.includes("Create a concise checkpoint of the user's request")
-        ) {
+        if (summary === "compaction") {
+          expect(prompt).not.toContain("Harness notes");
+          expect(tools).toEqual([]);
+          expect(park).toBeUndefined();
+          expect(textReuse).toBeUndefined();
           steps.push("summary");
           expect(maxOutputTokens).toBeUndefined();
           return { calls: [], text: checkpoint, usage: usage(100) };
@@ -58,6 +69,7 @@ it.each(["threshold", "overflow", "length"] as const)(
       "pi-cursor-native-compact-",
       {
         complete,
+        compaction,
         useRunLimits: true,
         listModels: vi.fn(async () => []),
         login: vi.fn(),
@@ -66,6 +78,11 @@ it.each(["threshold", "overflow", "length"] as const)(
         const { session, manager } = await start({
           model: runtime.getModel("cursor-sdk", "auto")!,
           thinkingLevel: "off",
+          extension(pi) {
+            pi.on("session_before_compact", compaction.begin);
+            pi.on("session_compact", compaction.clear);
+            pi.on("session_compact_failed", compaction.clear);
+          },
           compaction: {
             enabled: true,
             reserveTokens: 10_000,

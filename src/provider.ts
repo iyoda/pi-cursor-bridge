@@ -301,9 +301,8 @@ export function createCursorSdkProvider(
       timestamp: Date.now(),
       usage: emptyUsage(),
     };
-    const summary = deps.compaction?.matches(options)
-      ? deps.compaction
-      : undefined;
+    const summaryKind = deps.compaction?.kind(options);
+    const summary = summaryKind && deps.compaction;
     let ticket: ReturnType<ParkLoop["prepare"]>;
     let lease: ReturnType<TextReuse["begin"]> | undefined;
     let openIndex: number | undefined;
@@ -553,7 +552,7 @@ export function createCursorSdkProvider(
           maxOutputTokens,
           model: selection,
           prompt: payload.prompt,
-          ...(summary && { summary: true }),
+          ...(summaryKind && { summary: summaryKind }),
           recovery: ticket?.recovery,
           promptBreakdown,
           promptMs,
