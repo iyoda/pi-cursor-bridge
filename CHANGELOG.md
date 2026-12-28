@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Avoid serializing and hashing the same parked history prefix twice. Skip unused prompt-tool projections on delta turns, without caching mutable history or schemas.
 - Separate Pi summary, replacement, parked, text continuation and ordinary sends in offline reports. Include opt-in prompt bytes, total duration and per-batch callback wait samples without exposing payloads.
 - Isolate Pi branch summaries like compaction, including the optional Thinking reduction and text target. Keep normal tree navigation and subsequent conversation turns separate.
 - Classify failures after tool-result delivery. Allow a successful internal SDK summary to finish the same resumed Run with text only. Never pass another batch across that summary or replay the operations.

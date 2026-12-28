@@ -82,7 +82,7 @@ export function createTextReuse(idleMs = DEFAULT_CONFIG.textAgentIdleMs) {
       model: { provider: string; id: string };
       identity: unknown;
     }) {
-      if (active) return replayOnly();
+      if (active || input.replay.tools.length) return replayOnly();
       const { sessionId, replay, context, model, identity } = input;
       const latest = context.messages.at(-1);
       const prior = context.messages
@@ -94,7 +94,6 @@ export function createTextReuse(idleMs = DEFAULT_CONFIG.textAgentIdleMs) {
         !sessionId ||
         !text?.trim() ||
         text.trimStart().startsWith("/") ||
-        replay.tools.length ||
         !prior.every((message, i) => {
           if (i % 2 === 0)
             return (

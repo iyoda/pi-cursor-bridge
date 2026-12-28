@@ -184,6 +184,7 @@ it("routes out-of-order parallel results and a subsequent call without another S
     observedModelCalls: 2,
     modelCallInputs: [100, 101],
     batches: 2,
+    parks: 2,
     toolCalls: 3,
     parkMs: expect.any(Number),
   });
@@ -612,3 +613,36 @@ it("charges retired and failed Run usage to the owning replies exactly once", as
   ]);
   expect(h.send).toHaveBeenCalledTimes(2);
 });
+
+it.each(["unchanged", "earlier user", "earlier result", "earlier arguments"])(
+  "rechecks the entire Pi prefix after reversed Unicode results: %s",
+  async (change) => {
+    const h = fixture([[0, 1], [2], [3]]);
+    const original = {
+      ...user,
+      content: '日本語🙂\n"\\] , [\ud800'.repeat(1024),
+    };
+    h.messages[0] = original;
+    const first = await h.step();
+    const prior = result(1);
+    prior.content[0]!.text = '🤔\n] , ["\\\udfff';
+    h.messages.push(prior, result(0));
+    expect((await h.step()).stopReason).toBe("toolUse");
+    h.messages.push(result(2));
+    expect((await h.step()).stopReason).toBe("toolUse");
+    h.messages.push(result(3));
+    if (change === "earlier user") original.content += "!";
+    if (change === "earlier result") prior.content[0]!.text += "!";
+    if (change === "earlier arguments") {
+      const call = first.content.find((p) => p.type === "toolCall")!;
+      call.arguments.n = 9;
+    }
+    const reply = await h.step();
+    expect(reply.stopReason).toBe(change === "unchanged" ? "stop" : "error");
+    if (change !== "unchanged")
+      expect(reply.errorMessage).toContain("(history)");
+    expect(h.receive).toHaveBeenCalledTimes(change === "unchanged" ? 4 : 3);
+    expect(h.send).toHaveBeenCalledOnce();
+    expect(h.dispose).toHaveBeenCalledOnce();
+  },
+);
