@@ -150,7 +150,7 @@ PI_CURSOR_SDK_REUSE_TEXT_AGENT=0 pi
 
 ## Configuration and defaults
 
-The extension reads these environment variables once at startup. Restart Pi after changing them. No flags are required. For switches, `1` enables and `0` disables; other explicit strings disable the switch. For numeric settings use decimal digits without units. Invalid numbers normally use the default. For safety, malformed or out-of-range explicit `MAX_BATCH` and `MAX_CALLS` values use **8** and **32** respectively, not the wider unset defaults. An invalid `ROLLOVER_AT` uses the automatic threshold below. `ROLLOVER_AT` and `MAX_BATCH` cannot exceed the effective `MAX_CALLS`.
+The extension reads these environment variables once at startup. Restart Pi after changing them. No flags are required. At startup or reload the TUI warns about invalid values for recognized settings by name only. It does not print the values or change the fallback behavior. For switches, `1` enables and `0` disables; other explicit strings disable the switch. For numeric settings use decimal digits without units. Invalid numbers normally use the default. For safety, malformed or out-of-range explicit `MAX_BATCH` and `MAX_CALLS` values use **8** and **32** respectively, not the wider unset defaults. An invalid `ROLLOVER_AT` uses the automatic threshold below. `ROLLOVER_AT` and `MAX_BATCH` cannot exceed the effective `MAX_CALLS`.
 
 | Environment variable                     | Default   | Meaning or range                                                                      |
 | ---------------------------------------- | --------- | ------------------------------------------------------------------------------------- |
@@ -299,12 +299,12 @@ A rate limit hit while a run is in progress shows no details: the SDK reports ru
 
 ## Development
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, the check commands, and `npm run pack:check`.
+Run `npm run check` to build and validate a temporary tarball offline. Follow with `npm run rehearse` to exercise the built extension with Pi. See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, the full offline suite and `npm run pack:check` to retain the archive.
 Tests replace the SDK boundary with fakes and do not perform billing, login, or real file-tool execution.
 For offline performance testing, see the [payload benchmark](docs/p2-offline-savings.md) and [performance roadmap (Japanese)](docs/performance-roadmap.md). Before using a real account, follow the [live validation checklist](docs/live-validation.md).
 `examples/smoke-tools.ts` is for explicit loading only. Normal extension loading and CI do not load it.
 
-GitHub Actions checks Node.js 22.19.0, 24, and 26. It runs the tests, audits runtime dependencies, checks the tarball, and verifies that Pi can install, discover, and remove the packed extension without inference.
+GitHub Actions checks Node.js 22.19.0, 24, and 26. Each job runs the test suite, exercises tool ownership through Pi CLI RPC with a fake SDK, checks the tarball, audits dependencies, and verifies that Pi can install, discover, and remove the packed extension without inference. Node 26 also runs all 15 offline rehearsals, including stress (`npm run rehearse -- --all`).
 `prepack` runs the full check and build during `npm pack` and `npm publish`. `--ignore-scripts` skips that, so do not use it for distribution.
 
 ## License

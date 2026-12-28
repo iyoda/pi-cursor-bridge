@@ -19,7 +19,7 @@ const mode = process.argv[2];
 const live = mode === "--live";
 const variant =
   process.argv[3] === "--worker"
-    ? process.argv[4]
+    ? (process.argv[4] ?? "")
     : (process.argv[3] ?? "baseline");
 const rollover = variant === "rollover";
 const parallelBatch = variant === "parallel";
@@ -54,7 +54,7 @@ const statuses = recovery
     ? Array(rounds).fill("finished")
     : [...Array(steps).fill("tool-capture"), "finished"];
 if (
-  !["--live", "--rehearse"].includes(mode) ||
+  (mode !== "--live" && mode !== "--rehearse") ||
   (live && !process.env.CURSOR_API_KEY)
 ) {
   console.error(
@@ -232,6 +232,11 @@ if (process.argv[3] !== "--worker") {
       const reported = usage.every((e) =>
         ["sdk-run", "sdk-model-calls"].includes(e.source),
       );
+      /**
+       * @template T
+       * @param {T[]} rows
+       * @param {(row: T) => unknown} fn
+       */
       const sum = (rows, fn) => rows.reduce((n, e) => n + Number(fn(e)), 0);
       console.log(
         JSON.stringify({
@@ -304,10 +309,12 @@ if (process.argv[3] !== "--worker") {
 }
 
 async function probe() {
+  /** @param {string} pkg */
   const version = (pkg) =>
     JSON.parse(
       readFileSync(
         new URL(`../node_modules/${pkg}/package.json`, import.meta.url),
+        "utf8",
       ),
     ).version;
   const manifest = JSON.parse(
@@ -329,16 +336,20 @@ async function probe() {
     SettingsManager,
   } = await import("@earendil-works/pi-coding-agent");
   const { Type } = await import("typebox");
-  const { default: extension } =
-    await import("../dist/cursor-sdk-bridge/index.js");
+  // Type-check before dist exists, but always probe the built extension.
+  const bundle = new URL("../dist/cursor-sdk-bridge/index.js", import.meta.url);
+  /** @type {typeof import("../src/index.js")} */
+  const { default: extension } = await import(bundle.href);
   const tool = "smoke_echo";
-  let marker,
-    challenge,
-    completed,
+  /** @type {Set<number>} */
+  const completed = new Set();
+  let marker = "",
+    challenge = "",
     turn = 0,
     sends = 0,
     executions = 0,
     requests = 0;
+  /** @type {string[]} */
   const agents = [];
   // The live worker records only agents it creates, never other account activity.
   if (live && (paired || compareDefaults || capacityProbe)) {
@@ -351,19 +362,30 @@ async function probe() {
     };
   }
   const chain = Array.from({ length: steps }, () => `NEXT_${randomUUID()}`);
+  /** @param {number} index */
+  function chainToken(index) {
+    const token = chain[index];
+    assert.ok(token);
+    return token;
+  }
+  /**
+   * @param {number} step
+   * @param {number} lane
+   */
   const value = (step, lane) =>
     parallelBatch && lane === 0
       ? challenge
       : endurance && step < steps - 1
-        ? chain[step]
+        ? chainToken(step)
         : stress
           ? `export const v${turn}_${step}_${lane} = ${step};\n` +
             "// synthetic fixture\n".repeat(24)
           : step === steps - 1
             ? marker
             : challenge;
+  /** @param {number} step */
   const tokenFor = (step) =>
-    !step ? "start" : endurance ? chain[step - 1] : challenge;
+    !step ? "start" : endurance ? chainToken(step - 1) : challenge;
   function task() {
     if (parallelBatch)
       return "Call smoke_echo twice in the SAME parallel batch with step 0, lanes 0 and 1. Return only the lane 0 and lane 1 results joined by | in that order.";
@@ -388,22 +410,29 @@ async function probe() {
         : marker;
   if (!live) {
     const { mock } = await import("node:test");
-    mock.method(Agent, "create", async (options) => ({
+    /** @type {import("../src/bridge.js").CompletionDependencies["createAgent"]} */
+    const createFake = async (options) => ({
       async send(prompt, callbacks) {
+        /** @type {import("../src/run-contract.js").BridgeRun["status"]} */
         let status = "running";
+        /** @param {number} step */
         async function batch(step) {
+          assert.ok(callbacks?.onDelta);
           const pending = [];
           for (let lane = 0; lane < width; lane++) {
             const id = `tool-${turn}-${step}-${lane}`;
+            /** @type {Record<string, number | string>} */
             const args =
               stress || parallelBatch
                 ? { lane, step }
                 : paired
                   ? { token: tokenFor(step) }
                   : {};
-            const result = options.local.customTools.smoke_echo.execute(args, {
-              toolCallId: id,
-            });
+            const callback = options.local?.customTools?.smoke_echo;
+            assert.ok(callback);
+            const result = Promise.resolve(
+              callback.execute(args, { toolCallId: id }),
+            );
             void result.catch(() => {});
             pending.push(result);
             await callbacks.onDelta({
@@ -437,11 +466,21 @@ async function probe() {
             });
           if (park) {
             const replies = await Promise.all(pending);
-            for (const [lane, r] of replies.entries())
-              assert.equal(r.content[0].text, value(step, lane));
+            for (const [lane, r] of replies.entries()) {
+              assert.ok(
+                r &&
+                  typeof r === "object" &&
+                  "content" in r &&
+                  Array.isArray(r.content),
+              );
+              const item = r.content[0];
+              assert.ok(item && typeof item === "object" && "text" in item);
+              assert.equal(item.text, value(step, lane));
+            }
           }
         }
         return {
+          usage: undefined,
           get status() {
             return status;
           },
@@ -464,6 +503,7 @@ async function probe() {
             } else assert.ok(prompt.includes(marker));
             status = "finished";
             return {
+              id: "offline-run",
               status,
               result: expectedReply(),
               ...(capacityProbe && {
@@ -480,7 +520,8 @@ async function probe() {
         };
       },
       async [Symbol.asyncDispose]() {},
-    }));
+    });
+    mock.method(Agent, "create", createFake);
   }
   const runtime = await ModelRuntime.create({
     credentials: new InMemoryCredentialStore(),
@@ -489,14 +530,26 @@ async function probe() {
     allowModelNetwork: false,
     refreshOnCreate: false,
   });
+  /** @type {Array<() => unknown>} */
   const shutdown = [];
   const activeTools = textOnly ? [] : [tool];
-  extension({
+  // This synthetic host only needs provider registration and shutdown.
+  const host = {
+    /**
+     * @param {string} event
+     * @param {() => unknown} fn
+     */
     on(event, fn) {
       if (event === "session_shutdown") shutdown.push(fn);
     },
     registerCommand() {},
+    /**
+     * @param {string} id
+     * @param {import("@earendil-works/pi-coding-agent").ProviderConfig} config
+     */
     registerProvider(id, config) {
+      const stream = config.streamSimple;
+      assert.ok(stream);
       runtime.registerProvider(id, {
         ...config,
         streamSimple(model, ctx, options) {
@@ -512,7 +565,21 @@ async function probe() {
             // Inject the same completed synthetic turn into both Pi projections.
             const messages = [...ctx.messages];
             const assistant = {
-              role: "assistant",
+              role: /** @type {const} */ ("assistant"),
+              usage: {
+                input: 0,
+                output: 0,
+                cacheRead: 0,
+                cacheWrite: 0,
+                totalTokens: 0,
+                cost: {
+                  input: 0,
+                  output: 0,
+                  cacheRead: 0,
+                  cacheWrite: 0,
+                  total: 0,
+                },
+              },
               api: model.api,
               provider: model.provider,
               model: model.id,
@@ -559,19 +626,26 @@ async function probe() {
             );
             ctx = { ...ctx, messages };
           }
-          return config.streamSimple(model, ctx, {
+          return stream(model, ctx, {
             ...options,
             timeoutMs: 40_000,
             ...(park &&
               sends > 1 && {
-                onPayload({ prompt }) {
-                  const payload = JSON.parse(prompt);
-                  if (parallelBatch)
+                onPayload(body) {
+                  assert.ok(
+                    body &&
+                      typeof body === "object" &&
+                      "prompt" in body &&
+                      typeof body.prompt === "string",
+                  );
+                  const payload = JSON.parse(body.prompt);
+                  if (parallelBatch) {
+                    assert.ok(Array.isArray(payload));
                     assert.deepEqual(
                       payload.map((row) => row.result.content[0].text).sort(),
                       [challenge, marker].sort(),
                     );
-                  else if (stress) assert.equal(payload.length, width);
+                  } else if (stress) assert.equal(payload.length, width);
                   else
                     assert.equal(
                       payload.content?.[0]?.text,
@@ -583,9 +657,15 @@ async function probe() {
         },
       });
     },
-  });
+  };
+  extension(
+    /** @type {import("@earendil-works/pi-coding-agent").ExtensionAPI} */ (
+      /** @type {unknown} */ (host)
+    ),
+  );
   const cwd = process.cwd(),
     agentDir = process.env.PI_CODING_AGENT_DIR;
+  assert.ok(agentDir);
   const settingsManager = SettingsManager.inMemory({
     retry: { enabled: false },
     compaction: { enabled: false },
@@ -632,11 +712,16 @@ async function probe() {
             async execute(_, args) {
               requests++;
               if (rollover && requests > 1) console.log("probe-repeat=1");
+              assert.ok(args && typeof args === "object");
               const step = sends - 1,
-                lane = stress || parallelBatch ? args.lane : 0;
+                lane =
+                  stress || parallelBatch ? "lane" in args && args.lane : 0;
+              assert.ok(typeof lane === "number");
               assert.ok(step >= 0 && step < steps && lane >= 0 && lane < width);
-              if (stress || parallelBatch) assert.equal(args.step, step);
-              if (paired) assert.equal(args.token, tokenFor(step));
+              if (stress || parallelBatch)
+                assert.equal("step" in args && args.step, step);
+              if (paired)
+                assert.equal("token" in args && args.token, tokenFor(step));
               const slot = step * width + lane;
               assert.ok(!completed.has(slot));
               completed.add(slot);
@@ -658,7 +743,7 @@ async function probe() {
     assert.deepEqual(session.getActiveToolNames(), activeTools);
     const started = performance.now();
     for (turn = 0; turn < rounds; turn++) {
-      completed = new Set();
+      completed.clear();
       sends = executions = requests = 0;
       if (!textOnly || turn === 0) marker = `OK_${randomUUID()}`;
       challenge = `NEXT_${randomUUID()}`;
@@ -669,7 +754,7 @@ async function probe() {
       assert.equal(requests, steps * width);
       assert.equal(executions, steps * width);
       const last = session.messages.at(-1);
-      assert.equal(last.role, "assistant");
+      assert.ok(last?.role === "assistant");
       assert.equal(last.stopReason, "stop");
       assert.equal(
         last.content
@@ -690,8 +775,9 @@ async function probe() {
           });
           if (
             usage?.totalTokens > 0 &&
-            Number.isFinite(cost?.rawCostCents) &&
-            Number.isFinite(cost?.chargedCents)
+            cost &&
+            Number.isFinite(cost.rawCostCents) &&
+            Number.isFinite(cost.chargedCents)
           )
             console.log(`probe-cost=${cost.chargedCents},${cost.rawCostCents}`);
         } catch {

@@ -87,12 +87,16 @@ if (!groups.size) {
   process.exitCode = 1;
 }
 for (const [group, g] of groups) {
+  /** @type {Record<string, {n: number, p50: number | null, p95: number | null}>} */
   const timings = {};
-  for (const [name, values] of Object.entries(g.samples)) {
+  for (const [name, values] of Object.entries(
+    /** @type {Record<string, number[]>} */ (g.samples),
+  )) {
     values.sort((a, b) => a - b);
+    /** @param {number} p */
     const quantile = (p) =>
       values.length
-        ? Number(values[Math.ceil(p * values.length) - 1].toFixed(3))
+        ? Number(values[Math.ceil(p * values.length) - 1]?.toFixed(3))
         : null;
     timings[name] = {
       n: values.length,
