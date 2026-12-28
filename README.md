@@ -291,6 +291,10 @@ For a diagnosed continuation or replacement failure, `cursor-sdk-usage` and the 
 
 `performance.batches` counts captured groups and `toolCalls` counts unique captured calls, not confirmed Pi executions. `parkMs` and `toolWaitMs` sum completed waits. `observedModelCalls` counts distinct SDK model-call usage events; `modelCallInputs` lists the first 64 input counts in observation order, without IDs. Events may be missing. Do not add these numbers to Run usage. One SDK send can trigger multiple model calls.
 
+`node scripts/performance-report.mjs < metrics.jsonl` reads usage events only. Each dispatched attempt with a usage record appears once: Pi `compaction-summary` / `branch-summary` (older `summary` records remain separate), a replacement by reason, text `delta`, `park`, or ordinary `full-replay`. A replacement that parks stays in its replacement group. `compaction` means a conversation restart, not a summary. `agentCreations` counts measured creations on these attempts. `performance.promptBytes` copies the send measurement; `byteSamples` counts available sizes. Missing sizes or timings are not zero. SDK token sums exclude estimates and can be partial.
+
+`performance.totalMs` runs from prompt preparation to bridge accounting, including payload hooks, completed park waits and synchronous cleanup, not deferred sweeps. Sums across overlapping attempts are **not** wall-clock session time. The report includes p50/p95 and sample counts. `parks` counts entries into park, including interrupted ones. `callbackWaitMs` holds up to 64 measured batch waits per attempt, one sample across grace and extension, not one per timer. An internal SDK summary is not a separate Pi send.
+
 Neither event contains prompts, tool arguments, tool names, or API keys. Payload sizes are not HTTP transfer sizes. Token counters are not billing records, and the plugin does not create a metrics file or send telemetry.
 
 ### Detailed SDK attempt trace

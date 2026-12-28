@@ -412,6 +412,8 @@ describe("cursor-sdk extension wiring", () => {
         sendMode: sent[1].sendMode,
         performance: expect.objectContaining({
           promptMs: expect.any(Number),
+          promptBytes: sent[1].promptBytes,
+          totalMs: expect.any(Number),
           agentCreateMs: enabled ? null : expect.any(Number),
         }),
       });

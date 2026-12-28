@@ -282,6 +282,9 @@ it.each([
         expect(returned).toEqual(executed);
         const metrics = noteUsage.mock.calls[0]![1].performance;
         expect(metrics.callbackWaits).toBe(1);
+        expect(metrics.callbackWaitMs).toEqual([
+          metrics.lastCallbackWait.elapsedMs,
+        ]);
         if (ok) expect(metrics.lastCallbackWait.end).toBe("ready");
         if (mode === "abort")
           expect(metrics.lastCallbackWait.end).toBe("interrupted");

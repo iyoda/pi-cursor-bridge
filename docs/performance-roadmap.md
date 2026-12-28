@@ -109,3 +109,16 @@ node scripts/performance-report.mjs < /tmp/pi-cursor-offline.log
 - [x] `run-contract.ts` に型を集約。プロバイダ、SDK アダプタ、継続ループの依存方向と型を含む循環を CI で検査。
 - [x] Cursor SDK 1.7.0 の観測順と合成ケースを分けて保存。`npm test -- architecture sdk-contract usage` で再現できる。
 - [x] [実 API の確認範囲](live-validation-results.md#coverage-of-the-current-multi-path)と未確認の組み合わせを区別。SDK の更新時は[比較手順](live-validation.md#comparing-cursor-sdk-versions)に従う。
+
+## Phase 8：Pi の要約経路の統一（未リリース）
+
+- [x] #55 の compaction 隔離を分岐要約にも適用。Pi が要求した分岐の signal とキャッシュ無効指定で識別し、履歴の選択と保存は Pi に任せる。要約ごとに独立した Agent を使う。`SUMMARY_THINKING` は既定で継承し、明示指定時だけ同一モデルが対応する低い設定を使う。
+- [x] SDK 内部要約は別扱い。結果返却後の最終応答は内部要約の有無によらず observer の完了を最大 100 ms 待つ。待機の短縮、結果の自動再送はしない。
+- [x] 分岐の成功・失敗・中断、要約しない移動、park 損失後の新しい指示をオフラインで検証。
+
+## Phase 9：送信経路別の計測（未リリース）
+
+- [x] `node scripts/performance-report.mjs < metrics.jsonl` で `cursor-sdk-usage` を送信単位で集計。要約（`compaction-summary` / `branch-summary`）、再開理由（`rollover` など）、テキスト再利用（`delta`）、park、通常送信を区別する。再開後に park した場合も再開側で一度だけ計上。古い `summary: true` は `summary` に分離し、`compaction`（会話の再開）には含めない。
+- [x] 送信済みの Agent 作成件数、プロンプトバイト数、SDK 報告トークン、`totalMs` と各待機の分布を記録。`totalMs` はプロンプト構築開始から結果計上までで、Pi の操作待ちを含む。複数の送信が重なる場合、合計は実経過時間と異なる。分割要約は 2 件。`callbackWaitMs` は猶予と延長を合わせてバッチごとに 1 標本、1 送信につき先頭 64 件まで。欠測区間は集計しない。
+- [x] `npm run bench:history` は合成履歴の再開準備とスキーマ登録を個別に計測。実サービス・実セッション・認証情報は不要。時間の閾値で CI を判定しない。
+- [ ] 現行版での実 API による遅延・要約品質は未確認。過去の計測結果から推定しない。別途許可と予算確認後に、callback 待機、rollover、分割要約、Thinking 変更を検証する。
