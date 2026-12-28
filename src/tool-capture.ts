@@ -1,4 +1,4 @@
-import { BatchState } from "./batch-state.js";
+import { BatchState, type CallbackWait } from "./batch-state.js";
 import { exceedsCapacity, rolloverDue } from "./run-capacity.js";
 import { DEFAULT_CONFIG } from "./config.js";
 import { isDeepStrictEqual } from "node:util";
@@ -33,8 +33,8 @@ export function createToolCapture(
   let pendingLimit: ReturnType<typeof setImmediate> | undefined;
   let sawOutput = false;
   let hookFailed = false;
-  let waited = false;
-  let wakeBatch: (() => void) | undefined;
+  let wait: { start: number; result?: CallbackWait } | undefined;
+  let wakeBatch: ((end: CallbackWait["end"]) => void) | undefined;
   const calls: CapturedCall[] = [];
   const capturedIds = new Map<string, CapturedCall>();
   let evidence = new BatchState();
@@ -50,7 +50,7 @@ export function createToolCapture(
         ? state !== "missing" || !evidence.hasPendingMcp(calls.length)
         : !needsGrace(state)
     )
-      wakeBatch();
+      wakeBatch(state === "missing" ? "ineligible" : state);
   }
   const limitFor = (width: number) =>
     exceedsCapacity(limits, capturedIds.size - calls.length, width);
@@ -126,19 +126,38 @@ export function createToolCapture(
     for (const waiter of toolWaiters.splice(0)) waiter();
   }
 
+  // The Run can finish while waiting. Freeze the same snapshot for the
+  // public error and metrics before cleanup wakes the timer.
+  function finishWait(end: CallbackWait["end"]) {
+    if (!wait) return;
+    if (!wait.result) {
+      wait.result = {
+        end,
+        elapsedMs: Math.round(performance.now() - wait.start),
+      };
+      observer.noteWait(wait.result);
+    }
+    return wait.result;
+  }
+
   // setImmediate turns can elapse before the SDK dispatches the next
   // announced callback. Never infer calls from notifications.
   function waitForAnnounced(ms: number): Promise<void> {
+    // Grace and MCP extension share a clock. Record what actually woke the
+    // last phase, not whether the clock happens to be past its deadline.
+    if (wait) wait.result = undefined;
     return new Promise((resolve) => {
-      function done() {
+      const interrupt = () => done("interrupted");
+      function done(end: CallbackWait["end"]) {
         clearTimeout(timer);
-        signal.removeEventListener("abort", done);
+        signal.removeEventListener("abort", interrupt);
         wakeBatch = undefined;
+        finishWait(end);
         resolve();
       }
-      const timer = setTimeout(done, ms);
+      const timer = setTimeout(() => done("deadline"), ms);
       wakeBatch = done;
-      signal.addEventListener("abort", done, { once: true });
+      signal.addEventListener("abort", interrupt, { once: true });
     });
   }
   async function captureBatch(): Promise<void> {
@@ -148,7 +167,6 @@ export function createToolCapture(
       // call restarts the wait. Cleanup still cancels the run before those
       // promises reject, so the SDK does not see a tool failure first.
       let idleTurns = 0;
-      let waitStart: number | undefined;
       for (
         let turn = 0;
         idleTurns < QUEUED_CAPTURE_TURNS &&
@@ -174,16 +192,15 @@ export function createToolCapture(
         ) {
           // Both windows share one origin. More notifications never restart
           // the clock. A complete ordinary group never incurs the longer wait.
-          if (waitStart === undefined) {
-            waited = true;
+          if (!wait) {
             observer.mark("callback-wait");
-            waitStart = performance.now();
+            wait = { start: performance.now() };
           }
           const ordinary = Math.min(BATCH_GRACE_MS, preambleQuietMs);
-          const left = Math.ceil(waitStart + ordinary - performance.now());
+          const left = Math.ceil(wait.start + ordinary - performance.now());
           if (left > 0) await waitForAnnounced(left);
           const remaining = Math.ceil(
-            waitStart + mcpWaitMs - performance.now(),
+            wait.start + mcpWaitMs - performance.now(),
           );
           if (
             accepting &&
@@ -233,14 +250,18 @@ export function createToolCapture(
       return hookFailed;
     },
     get waitedForBatch() {
-      return waited;
+      return !!wait;
     },
     get missingCallbacks() {
       return batchStatus() === "missing";
     },
-    get batchError() {
+    checkBatch() {
       // Only replay tolerates unrelated, unlisted non-MCP markers.
-      return evidence.error(calls.length, !request.park);
+      return evidence.error(
+        calls.length,
+        !request.park,
+        finishWait("interrupted"),
+      );
     },
     get canPark() {
       return (
@@ -268,7 +289,7 @@ export function createToolCapture(
       calls.length = 0;
       handoff = nextBatch();
       evidence = new BatchState();
-      waited = false;
+      wait = undefined;
       preamble = "";
       parked = false;
       preambleOpen = true;
@@ -278,7 +299,7 @@ export function createToolCapture(
     close() {
       accepting = false;
       clearImmediate(pendingLimit);
-      wakeBatch?.();
+      wakeBatch?.("interrupted");
       for (const waiter of toolWaiters.splice(0)) waiter();
       for (const waiter of deltaWaiters.splice(0)) waiter();
     },
