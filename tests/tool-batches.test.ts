@@ -180,6 +180,29 @@ const dispatchRows: Row[] = [
     ["count-exceeded; listed=2, started=3"],
   ],
   [
+    "2, 2 again, then 3",
+    `step/list:2/usage:a/end/step/${dispatch(2, 3)}/call/call/call`,
+    3,
+  ],
+  [
+    "2, 2 again, then 3 with a missing call",
+    `step/list:2/usage:a/end/step/${dispatch(2, 3)}/call/call`,
+    0,
+    ["missing-callbacks; listed=3, started=3, captured=2"],
+  ],
+  [
+    "2, 2 again and calls without a dispatch",
+    `step/list:2/usage:a/end/${listed(2)}/end/call/call`,
+    0,
+    ["step-boundary; listed=2, started=0, captured=2"],
+  ],
+  [
+    "2, then 65, then 2",
+    `step/list:2/usage:a/end/step/${dispatch(65, 2)}/call/call`,
+    0,
+    capacity,
+  ],
+  [
     "3 to an unlisted 2",
     `${split(3)}/mcp/mcp/call/call`,
     0,

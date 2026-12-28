@@ -184,6 +184,104 @@ it.each<[string, string, string?]>([
     "listing-conflict 2/1/1 different yes",
   ],
   [
+    "a repeated plan and its dispatch",
+    "step/list:2/usage:a/end/step/list:2/usage:b/end/step/mcp/mcp/mcp/list:3/call/call/call",
+  ],
+  [
+    "three plans of different widths",
+    "step/list:2/usage:a/end/step/list:3/usage:b/end/step/list:1/usage:c/end/step/mcp/mcp/list:2/call/call/ready",
+  ],
+  [
+    "a repeated plan without a dispatch listing",
+    "step/list:2/usage:a/end/step/list:2/usage:b/end/step/mcp/mcp/call/call",
+    "step-boundary 2/2/2 different yes",
+  ],
+  [
+    "a repeated plan answered without a dispatch step",
+    "step/list:2/usage:a/end/step/list:2/usage:b/end/call/call",
+    "step-boundary 2/0/2 missing no",
+  ],
+  [
+    "a repeated plan answered by the first model",
+    "step/list:2/usage:a/end/step/list:2/usage:b/end/mcp@a/mcp@a/call/call",
+    "step-boundary 2/2/2 different yes",
+  ],
+  [
+    "a repeated plan answered by shell tools",
+    "step/list:2/usage:a/end/step/list:2/usage:b/end/start/start/call/call",
+    "step-boundary 2/2/2 different yes",
+  ],
+  [
+    "a repeated plan answered in its own step",
+    "step/list:2/usage:a/end/step/list:2/usage:b/end/mcp/mcp/call/call",
+    "step-boundary 2/2/2 different yes",
+  ],
+  [
+    "a narrower repeated plan answered without a dispatch step",
+    "step/list:3/usage:a/end/step/list:2/usage:b/end/call/call",
+    "step-boundary 2/0/2 missing no",
+  ],
+  [
+    "a repeated plan and a call before the dispatch listing",
+    "step/list:2/usage:a/end/step/list:2/usage:b/end/step/mcp/mcp/call",
+    "step-boundary 2/2/1 different no",
+  ],
+  [
+    "a repeated plan and a missing call",
+    "step/list:2/usage:a/end/step/list:2/usage:b/end/step/mcp/mcp/mcp/list:3/call/call",
+    "missing-callbacks 3/3/2 different no",
+  ],
+  [
+    "a repeated plan and wrong arguments",
+    "step/list:2/usage:a/end/step/list:2/usage:b/end/step/mcp/mcp/list:2/call:0=1/call:1=0",
+    "unverified-tools 2/2/2 different no",
+  ],
+  [
+    "a repeated plan and a dispatch of the first model",
+    "step/list:2/usage:a/end/step/list:2/usage:b/end/step/mcp@a/mcp@a/mcp@a/list:3/call/call/call",
+    "listing-conflict 2/3/3 different yes",
+  ],
+  [
+    "a repeated plan and a dispatch of another tool type",
+    "step/list:2/usage:a/end/step/list:2/usage:b/end/step/start/start/list:2/call/call",
+    "step-boundary 2/2/2 different yes",
+  ],
+  [
+    "a repeated plan and a skipped step",
+    "step/list:2/usage:a/end/step/list:2/usage:b/end/step:3/mcp/mcp/list:2/call/call",
+    "step-boundary 2/2/2 different yes",
+  ],
+  [
+    "a repeated plan with a start",
+    "step/list:2/usage:a/end/step/list:2/mcp/usage:b/end/step/mcp/list:2/call/call",
+    "step-boundary 2/2/2 mixed yes",
+  ],
+  [
+    "a repeated plan with a call",
+    "step/list:2/usage:a/end/step/list:2/call/usage:b/end/step/mcp/mcp/list:2/call",
+    "step-boundary 2/2/2 mixed yes",
+  ],
+  [
+    "a repeated plan without a listing",
+    "step/list:2/usage:a/end/step/usage:b/end/step/mcp/mcp/list:2/call/call",
+    "step-boundary 2/2/2 mixed yes",
+  ],
+  [
+    "a repeated plan without usage",
+    "step/list:2/usage:a/end/step/list:2/end/step/mcp/mcp/list:2/call/call",
+    "step-boundary 2/2/2 different yes",
+  ],
+  [
+    "a repeated plan listed twice",
+    "step/list:2/usage:a/end/step/list:3/list:2/usage:b/end/step/mcp/mcp/list:2/call/call",
+    "listing-conflict 2/2/2 mixed yes",
+  ],
+  [
+    "a repeated plan of two models",
+    "step/list:2/usage:a/end/step/list:2/usage:b/usage:c/end/step/mcp/mcp/list:2/call/call",
+    "step-boundary 2/2/2 mixed yes",
+  ],
+  [
     "a listed prefix that extends",
     "step/mcp/list:2/call/missing/extend/mcp/call",
   ],
@@ -300,6 +398,14 @@ it("uses the verified dispatch for completeness and the larger count for capacit
     }
 });
 
+it("counts the largest repeated plan for capacity before and after its dispatch", () => {
+  const plans = "step/list:2/usage:a/end/step/list:65";
+  expect(batch(plans).announced).toBe(65);
+  expect(
+    batch(`${plans}/usage:b/end/step/mcp/list:1/missing/call/ready`),
+  ).toMatchObject({ announced: 65, narrowed: true });
+});
+
 it.each([
   ["list:3/list:-503", "changed=invalid; events=list:3/list:invalid; "],
   [
@@ -311,6 +417,10 @@ it.each([
     "missing-callbacks; listed=over-64, started=1, captured=0; events=list:over-64/start; ",
   ],
   ["list:1", "events=list:1; "],
+  [
+    "step/list:2/usage:a/end/step/list:2/list:3",
+    "listing-conflict; listed=2, started=0, captured=0; changed=3; ",
+  ],
   [
     "mcp/partial/partial/done/partial/mcp/call/extend",
     "events=mcp/partial/done/partial/mcp/call; models=missing, paired=no; mcp-wait=yes",
