@@ -4,6 +4,7 @@ import { expect, it, vi } from "vitest";
 import { Type } from "typebox";
 import { registerContextUsage } from "../src/context-usage.js";
 import type { StageUsage } from "../src/usage.js";
+import { createCompactionRoute } from "../src/compaction.js";
 import { readConfig } from "../src/config.js";
 import { createParkLoop } from "../src/park-loop.js";
 import { runCompletion, type CompletionDependencies } from "../src/bridge.js";
@@ -25,6 +26,7 @@ it.each([
   async ({ width, steer, deficit }) => {
     let stage: StageUsage | undefined;
     const parkLoop = createParkLoop(width > 1);
+    const compaction = createCompactionRoute(readConfig({}));
     const events: string[] = [];
     const noteSend = vi.fn(),
       noteUsage = vi.fn(),
@@ -37,6 +39,8 @@ it.each([
       async send(prompt, opts) {
         const isSummary = !options.local?.customTools?.observe;
         const resume = prompt.includes("current observation");
+        if (isSummary)
+          expect(prompt).not.toContain("Harness notes for the JSON transcript");
         if (resume && !isSummary) {
           expect(prompt).toContain("checkpoint");
           if (steer) expect(prompt).toContain("adjust after results");
@@ -157,6 +161,7 @@ it.each([
       "park-compact-",
       {
         parkLoop,
+        compaction,
         stageUsage: (...args) => stage?.(...args),
         savings: { trimToolResults: true, compactToolDefinitions: true },
         login: vi.fn(),
@@ -183,6 +188,8 @@ it.each([
           extension: (pi) => {
             stage = registerContextUsage(pi);
             pi.on("session_before_compact", parkLoop.beforeCompact);
+            pi.on("session_before_compact", compaction.begin);
+            pi.on("session_compact", compaction.clear);
             pi.on("session_compact", parkLoop.afterCompact);
             pi.on("agent_end", parkLoop.clear);
           },

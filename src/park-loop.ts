@@ -1,5 +1,5 @@
 import { IncompleteBatchError } from "./batch-state.js";
-import { RecoveryFailure } from "./recovery-failure.js";
+import { RecoveryFailure, recoveryCategory } from "./recovery-failure.js";
 import { createHash } from "node:crypto";
 import type { SDKCustomToolResult, TokenUsage } from "@cursor/sdk";
 import {
@@ -242,6 +242,7 @@ function start(
   let loss: LossReason | undefined;
   const invalidate: ParkClient["invalidate"] = (limit, reason) => {
     if (controller.signal.aborted) return;
+    if (!limit) park.invalidation = reason;
     loss ??= limit ? "capacity" : reason;
     if (limit) {
       const { setting, maximum } = limit;
@@ -459,9 +460,14 @@ function start(
               error instanceof IncompleteBatchError
             )
               throw error;
-            throw new Error(
-              "Cursor tool continuation failed; automatic replay suppressed.",
-              { cause: error },
+            if (loss) throw interrupted(`parked/${loss}`);
+            throw new RecoveryFailure(
+              "continuation",
+              {
+                stage: "awaiting-output",
+                category: recoveryCategory(error),
+              },
+              error,
             );
           }
         },

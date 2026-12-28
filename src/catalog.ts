@@ -31,7 +31,9 @@ const blankThinkingLevels = {
   xhigh: null,
   max: null,
 } satisfies Record<ModelThinkingLevel, null>;
-const levels = Object.keys(blankThinkingLevels) as ModelThinkingLevel[];
+export const thinkingLevels: readonly ModelThinkingLevel[] = Object.keys(
+  blankThinkingLevels,
+) as ModelThinkingLevel[];
 const effortIds = ["effort", "reasoning_effort", "reasoning"];
 // SDK presence is independent of whether a bare auto route was accepted.
 const autoListed = new WeakSet<Catalog>();
@@ -49,7 +51,7 @@ function thinkingLevel(
   }
   if (value === "none") return "off";
   if (value === "extra-high") return "xhigh";
-  return levels.find((level) => level === value);
+  return thinkingLevels.find((level) => level === value);
 }
 
 function valueOf(

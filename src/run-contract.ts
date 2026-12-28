@@ -23,11 +23,15 @@ export interface PromptBreakdown {
 export type RecoveryReason =
   "steer" | "tool-change" | "compaction" | "rollover";
 
+type Invalidation =
+  "summary" | "observer" | "late-marker" | "late-call" | "late-batch";
+
 export interface RecoveryDiagnostic {
   /** Only supplied by the bridge's own rejected-batch path, never an SDK error. */
   batch?: string;
   stage: "dispatch" | "awaiting-output" | "streaming" | "tool-handoff";
   category:
+    | Invalidation
     | "access"
     | "quota"
     | "transport"
@@ -43,11 +47,7 @@ export interface RecoveryDiagnostic {
 // One SDK send, bounded Pi-owned batches, one final answer. The SDK
 // callback is never an executor. Only a matching Pi turn may settle it.
 export type LossReason =
-  | "summary"
-  | "observer"
-  | "late-marker"
-  | "late-call"
-  | "late-batch"
+  | Invalidation
   | "capacity"
   | "idle"
   | "ended"
@@ -62,7 +62,8 @@ export interface ParkClient {
     text: string,
     rolloverDue: boolean,
   ): Promise<SDKCustomToolResult[]>;
-  invalidate(limit?: CapacityLimit, reason?: LossReason): void;
+  invalidation?: Invalidation;
+  invalidate(limit?: CapacityLimit, reason?: Invalidation): void;
   failPending(reason: LossReason, usage?: TokenUsage): void;
   readonly limitExceeded: boolean;
   recordUsage(usage: TokenUsage): void;
@@ -78,6 +79,7 @@ export interface CompletionRequest {
   maxOutputTokens?: number;
   model: ModelSelection;
   prompt: string;
+  summary?: boolean;
   promptStartedAt?: number;
   promptMs?: number;
   promptBreakdown?: PromptBreakdown | null;

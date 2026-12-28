@@ -10,6 +10,8 @@ export interface BridgeConfig extends RunCapacity {
   payloadMetrics: boolean;
   trace: boolean;
   splitUsage: boolean;
+  summaryThinking: "inherit" | "off" | "minimal" | "low" | "medium";
+  summaryTargetChars: number;
   textAgentIdleMs: number;
   toolResultLimit: number;
   maxRollovers: number;
@@ -27,6 +29,8 @@ export const DEFAULT_CONFIG: Readonly<BridgeConfig> = Object.freeze({
   payloadMetrics: false,
   trace: false,
   splitUsage: true,
+  summaryThinking: "inherit",
+  summaryTargetChars: 6000,
   textAgentIdleMs: 300_000,
   toolResultLimit: 16_384,
   maxBatch: null,
@@ -68,6 +72,15 @@ export function readConfig(
   const mode = get("PARK_TOOL") ?? d.parkTool;
   if (mode !== "multi" && mode !== "1" && mode !== "0")
     onInvalid?.("PARK_TOOL");
+  const thinking = get("SUMMARY_THINKING") ?? d.summaryThinking;
+  const summaryThinking =
+    thinking === "off" ||
+    thinking === "minimal" ||
+    thinking === "low" ||
+    thinking === "medium"
+      ? thinking
+      : d.summaryThinking;
+  if (thinking !== summaryThinking) onInvalid?.("SUMMARY_THINKING");
   // Never turn a malformed explicit safety limit into the wider new default.
   const explicitRun = get("MAX_CALLS") !== undefined;
   const maxCalls = explicitRun ? integer("MAX_CALLS", 32, 1, 64) : d.maxCalls;
@@ -91,6 +104,11 @@ export function readConfig(
     payloadMetrics: flag("PAYLOAD_METRICS", d.payloadMetrics),
     trace: flag("TRACE", d.trace),
     splitUsage: flag("SPLIT_USAGE", d.splitUsage),
+    summaryThinking,
+    summaryTargetChars:
+      get("SUMMARY_TARGET_CHARS") === "0"
+        ? 0
+        : integer("SUMMARY_TARGET_CHARS", d.summaryTargetChars, 1000, 32000),
     textAgentIdleMs: integer(
       "TEXT_AGENT_IDLE_MS",
       d.textAgentIdleMs,

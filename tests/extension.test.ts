@@ -65,6 +65,7 @@ describe("Pi extension registration", () => {
   it("only warns about invalid setting names on TUI startup or reload", async () => {
     vi.stubEnv("PI_CURSOR_SDK_PARK_TOOL", "PRIVATE_VALUE");
     vi.stubEnv("PI_CURSOR_SDK_MAX_CALLS", "0");
+    vi.stubEnv("PI_CURSOR_SDK_SUMMARY_THINKING", "PRIVATE_VALUE_LEVEL");
     const on = vi.fn();
     extension({
       on,
@@ -91,6 +92,7 @@ describe("Pi extension registration", () => {
       expect(level).toBe("warning");
       expect(message).toContain("PI_CURSOR_SDK_PARK_TOOL");
       expect(message).toContain("PI_CURSOR_SDK_MAX_CALLS");
+      expect(message).toContain("PI_CURSOR_SDK_SUMMARY_THINKING");
       expect(message).not.toContain("PRIVATE_VALUE");
     }
   });
