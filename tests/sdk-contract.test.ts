@@ -77,6 +77,12 @@ const scenarios: Record<
     3,
     null,
   ],
+  "dispatch-after-two-plans.json": [
+    "step/list:2/usage/end/step/list:2/usage/end/step/mcp/mcp/mcp/list:3/call/call/call",
+    3,
+    3,
+    null,
+  ],
   "dispatch-shrink.json": [
     "step/list:3/usage/end/step/mcp/mcp/list:2/call/call",
     3,

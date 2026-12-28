@@ -201,7 +201,7 @@ Set `PI_CURSOR_SDK_PARK_TOOL` before starting Pi. Restart after changing it. The
 - `1`: one tool per Run. A second or parallel call aborts this experiment.
 - `multi` (default when unset): consecutive calls and parallel batches with no separate batch cap by default. Pi controls permission hooks and execution order. A batch is returned only when every call ID and tool name has exactly one text result. Different IDs are independent, even for identical arguments.
 
-In `multi` and `1` modes, Pi receives the calls **without cancelling the Run**. SDK callbacks wait for the next matching Pi completion instead of replaying the conversation. `onPayload` sees the actual continuation: `{content, isError}` for one result or `[{id, result}, ...]` in capture order for several. Result delivery is all-or-nothing, but Pi tool execution is not transactional. **Do not blindly retry a side effect** if a later call fails. A duplicate ID, late call while parked, incomplete batch or exceeded limit stops the Run. The Agent is disposed after the answer; reuse does not extend across user turns.
+In `multi` and `1` modes, Pi receives the calls **without cancelling the Run**. SDK callbacks wait for the next matching Pi completion instead of replaying the conversation. `onPayload` sees the actual continuation: `{content, isError}` for one result or `[{id, result}, ...]` in capture order for several. Result delivery is all-or-nothing, but Pi tool execution is not transactional. **Do not blindly retry a side effect** if a later call fails. A duplicate ID, incomplete batch or exceeded limit stops the Run. A new call while Pi is executing waits for the next batch in `multi` and stops the Run in `1`. The Agent is disposed after the answer; reuse does not extend across user turns.
 
 Both continuation modes require a session ID, tools, a user turn and no forwarded output limit. With no active Run, a new user request without these prerequisites uses ordinary replay. There is one active reservation per extension. A competing provider request with another explicit session ID is rejected without cancelling the active owner. A session switch, incompatible history, credential, model, instructions, tool definitions, edited payload, SDK summary, interruption or competing same-session request invalidates the continuation. The idle deadline still applies while waiting for Pi. A completed Run reports its SDK total once. The cancelled Run’s observed usage is counted once on a verified replacement. With usage splitting enabled, a successful replacement moves that prior usage out of the context estimate even if it requests another tool. If the new Run has no report yet, Pi estimates from history as for any other parked tool request. If a parked Run fails while Pi is waiting for its reply (including a tool limit error), that reply receives the observed usage once. Accounting does not authorize a retry. Missing events can leave totals incomplete. See [measured trade-offs](docs/live-validation-results.md) and the [roadmap](docs/performance-roadmap.md).
 
@@ -213,7 +213,7 @@ After the first callback, a known deficit or a verified reduction in count gets 
 
 In `multi`, the bridge can wait up to **6 seconds total** from the beginning of that grace period if MCP starts outnumber callbacks, or if a wider listing between the first MCP start and first callback leaves a verified partial group in the same step. For example, `step/mcp/list:2/call` with `paired=yes` verifies only the first pair, not the whole group. The second start and callback can arrive later. Neither the listing alone nor the first pair authorizes execution. The bridge stops waiting as soon as the group is complete or inconsistent. After an extended wait, every start and callback must match one-to-one, even without a listing. `mcp-wait=yes` in an error means the extended wait was entered, not that the SDK confirmed a checkpoint delay. Set `PI_CURSOR_SDK_MCP_WAIT_MS=250` to keep the previous timing.
 
-The bridge withholds incomplete or conflicting batches rather than inferring operations from notifications. If the SDK omits the count, a bounded capture window cannot detect a request whose start and callback both arrive after handoff. A late request while parked stops continuation but cannot undo earlier Pi operations.
+The bridge withholds incomplete or conflicting batches rather than inferring operations from notifications. If the SDK omits the count, a bounded capture window cannot detect a request whose start and callback both arrive after handoff. In `multi`, such a request waits and becomes the next batch. If it cannot be matched, the Run stops, which does not undo earlier Pi operations.
 
 ### Run rollover
 
@@ -242,13 +242,15 @@ If a batch waited, `wait-end` describes what ended the last wait: `deadline` (ti
 | `idle`                       | The bridge's idle deadline expired.                                               |
 | `summary`                    | The SDK reported context summarization.                                           |
 | `observer`                   | The stream watching for SDK summaries failed.                                     |
-| `late-call` / `late-marker`  | Another callback or start notification arrived after handoff.                     |
-| `late-batch`                 | A later notification made the handed-off batch incomplete or inconsistent.        |
+| `late-call` / `late-marker`  | A callback or start arrived after handoff and could not wait for the next batch.  |
+| `late-batch`                 | A later notification contradicted the handed-off batch.                           |
 | `capacity`                   | A tool request or declaration exceeded a hard limit.                              |
 | `ended` / `ended/<category>` | The SDK Run ended before results could be returned. An SDK error adds a category. |
 | `cancelled`                  | The SDK reported the Run as cancelled.                                            |
 | `wait-rejected/<category>`   | Waiting for the SDK Run failed.                                                   |
 | `run-changed`                | The Run was no longer safe to resume when results arrived.                        |
+
+In `multi`, a new tool request that arrives while Pi is executing normally waits. The bridge returns the current results first, then hands the request to Pi as the next batch. It stops instead if the request repeats an ID, cannot be matched or exceeds a limit. The `late-…` and `capacity` reasons then include the counts and events described above. `late` lists the events that arrived after the last handoff.
 
 Outside `parked/…`, `identity`, `history`, `handoff` and `batch` indicate mismatches in the request, prior transcript, assistant call or results. `no-owner` means no matching Run or failure record remains.
 

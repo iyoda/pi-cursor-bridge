@@ -147,13 +147,12 @@ export async function runCompletion(
     completed = await drive(run);
   } catch (error) {
     failure = error ?? new Error("Cursor request failed.");
-    if (park && calls.length)
-      park.failPending(
-        timedOut()
-          ? "idle"
-          : (parkOutcome ?? `wait-rejected/${recoveryCategory(error)}`),
-        sumModelCallUsage(modelCalls),
-      );
+    park?.failPending(
+      timedOut()
+        ? "idle"
+        : (parkOutcome ?? `wait-rejected/${recoveryCategory(error)}`),
+      sumModelCallUsage(modelCalls),
+    );
     diagnostic = diagnose(error);
   } finally {
     deadline.clear();
@@ -258,7 +257,7 @@ export async function runCompletion(
     const advance = () =>
       untilAborted(Promise.race([terminal, capture.handoff]), signal);
     let result = await advance();
-    while (park && calls.length) {
+    while (park && (calls.length || !result)) {
       if (
         result ||
         active.status !== "running" ||

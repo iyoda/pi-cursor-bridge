@@ -52,7 +52,7 @@ it.each<
   ["wait-rejected/transport", , fails()],
   ["summary", () => ({ type: "summary", status: "completed" })],
   ["late-marker", (turn) => turn.play("start:19/finish")],
-  ["late-call", (turn) => turn.play("call:19")],
+  ["late-call", (turn) => turn.play("call:18")],
   ["observer", fails()],
 ])("accounts for 6/6/6/1 when parked: %s", async (loss, during, end) => {
   const lost = loss !== "healthy";

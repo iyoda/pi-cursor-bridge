@@ -34,7 +34,7 @@ type Input = {
 type Complete = (request: CompletionRequest) => Promise<CompletionResult>;
 
 type Interruption =
-  | `parked/${LossReason}`
+  | `parked/${LossReason}${"" | `; ${string}`}`
   | "no-owner"
   | "session"
   | "identity"
@@ -60,7 +60,7 @@ type LostTurn = {
   key: string;
   history: string;
   handoff: Handoff;
-  reason: LossReason;
+  error: Error;
   usage?: TokenUsage;
 };
 type Checkpoint = {
@@ -178,7 +178,7 @@ function rejectLostTurn(input: Input, key: string, lost: LostTurn): never {
     throw interrupted("history");
   if (!matchBatch(input, lost.handoff)) throw interrupted("batch");
   if (lost.usage) input.onLostUsage?.(lost.usage);
-  throw interrupted(`parked/${lost.reason}`);
+  throw lost.error;
 }
 
 function start({
@@ -212,6 +212,9 @@ function start({
   let cancelled = false;
   let limitError: Error | undefined;
   let loss: LossReason | undefined;
+  let lossDetail: "" | `; ${string}` = "";
+  const lossError = (reason: LossReason) =>
+    interrupted(`parked/${reason}${lossDetail}`);
   let observedUsage: TokenUsage | undefined;
   function takeUsage() {
     const value = observedUsage;
@@ -227,9 +230,10 @@ function start({
   serve(request);
   const park: ParkClient = {
     multi,
-    invalidate(limit, reason) {
+    invalidate(limit, reason, detail) {
       if (controller.signal.aborted) return;
       if (!limit) park.invalidation = reason;
+      if (detail && !loss) lossDetail = `; ${detail}`;
       loss ??= limit ? "capacity" : reason;
       if (limit) {
         const { setting, maximum } = limit;
@@ -248,7 +252,8 @@ function start({
       )
         return;
       loss ??= reason;
-      if (!claim) reportLoss({ key, history, handoff, reason: loss, usage });
+      if (!claim)
+        reportLoss({ key, history, handoff, error: lossError(loss), usage });
     },
     get limitExceeded() {
       return !!limitError;
@@ -324,7 +329,7 @@ function start({
       return {
         signal: target.signal,
         async cancel() {
-          if (loss) throw interrupted(`parked/${loss}`);
+          if (loss) throw lossError(loss);
           if (controller.signal.aborted || !handoff) throw interrupted();
           await stop();
           return { confirmed: cancelled, usage: takeUsage() };
@@ -344,7 +349,7 @@ function start({
         : undefined;
     },
     match(input: Input, nextKey: string) {
-      if (loss) throw interrupted(`parked/${loss}`);
+      if (loss) throw lossError(loss);
       if (claim || controller.signal.aborted || !handoff)
         throw interrupted("inactive");
       if (key !== nextKey) throw interrupted("identity");
@@ -378,7 +383,7 @@ function start({
         recovery: undefined,
         stop,
         async run(next: CompletionRequest) {
-          if (loss) throw interrupted(`parked/${loss}`);
+          if (loss) throw lossError(loss);
           if (
             controller.signal.aborted ||
             next.signal?.aborted ||
@@ -403,7 +408,7 @@ function start({
               error instanceof IncompleteBatchError
             )
               throw error;
-            if (loss) throw interrupted(`parked/${loss}`);
+            if (loss) throw lossError(loss);
             const category = recoveryCategory(error);
             throw new RecoveryFailure(
               "continuation",

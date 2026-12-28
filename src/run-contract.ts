@@ -61,7 +61,11 @@ export interface ParkClient {
     rolloverDue: boolean,
   ): Promise<SDKCustomToolResult[]>;
   invalidation?: Invalidation;
-  invalidate(limit?: CapacityLimit, reason?: Invalidation): void;
+  invalidate(
+    limit?: CapacityLimit,
+    reason?: Invalidation,
+    detail?: string,
+  ): void;
   failPending(reason: LossReason, usage?: TokenUsage): void;
   readonly limitExceeded: boolean;
   recordUsage(usage: TokenUsage): void;

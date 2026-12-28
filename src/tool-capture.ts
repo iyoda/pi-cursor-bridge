@@ -26,6 +26,7 @@ export function createToolCapture(
   const limits = request.captureLimits ?? DEFAULT_CONFIG;
   const { preambleQuietMs, mcpWaitMs = DEFAULT_CONFIG.mcpWaitMs } = limits;
   const capturedIds = new Map<string, CapturedCall>();
+  const startedIds = new Set<string>();
   const modelCalls = new Map<string, Omit<TokenUsage, "totalTokens">>();
   let accepting = true;
   let textOnly = false;
@@ -39,30 +40,40 @@ export function createToolCapture(
   let restartQuiet = () => {};
 
   const calls: CapturedCall[] = [];
-  let pending: PromiseWithResolvers<SDKCustomToolResult>[];
+  let pending: PromiseWithResolvers<SDKCustomToolResult>[] = [];
+  let executing: typeof pending = [];
   let handoff: PromiseWithResolvers<undefined>;
-  let evidence: ReturnType<typeof createBatchState>;
+  let evidence = createBatchState();
   let wait: { start: number; result?: CallbackWait } | undefined;
   let preamble: string;
   let preambleOpen: boolean;
   let sawOutput: boolean;
   let collecting: boolean;
   let parked: boolean;
+  let carried: boolean;
+  // Held calls that were complete when their step closed.
+  let verified = 0;
   function startBatch() {
-    calls.length = 0;
-    pending = [];
+    carried = calls.length > 0 || !evidence.settled;
+    if (!carried) evidence = createBatchState();
     handoff = Promise.withResolvers();
-    evidence = createBatchState();
     wait = undefined;
     preamble = "";
-    preambleOpen = true;
+    preambleOpen = !carried;
     sawOutput = collecting = parked = false;
   }
   startBatch();
 
   const open = () => accepting && !signal.aborted;
-  const limitFor = (width: number) =>
-    exceedsCapacity(limits, capturedIds.size - calls.length, width);
+  const limitFor = (added = 0) =>
+    exceedsCapacity(
+      limits,
+      capturedIds.size - calls.length,
+      Math.max(
+        verified + evidence.announced - evidence.handed,
+        calls.length + added,
+      ),
+    );
   const needsGrace = (state = evidence.status()) =>
     state === "missing" || (state === "ready" && evidence.narrowed);
   function wakeIfSettled(state = evidence.status()) {
@@ -152,6 +163,9 @@ export function createToolCapture(
       await pause(extended);
   }
   async function collectBatch() {
+    collecting = true;
+    observer.start("toolWait");
+    if (calls.length) observer.trace({ phase: "tool-captured" });
     try {
       await textBeforeTools();
       let idle = 0;
@@ -190,11 +204,16 @@ export function createToolCapture(
       park?.invalidate(undefined, "summary");
       throw new Error("Cursor run is text only.");
     }
-    const limit = limitFor(Math.max(evidence.announced, calls.length + 1));
+    const limit = limitFor(1);
     const late =
-      parked || (toolCallId !== undefined && capturedIds.has(toolCallId));
+      toolCallId === undefined ? parked : capturedIds.has(toolCallId);
     if (park && (late || limit || (!park.multi && capturedIds.size))) {
-      park.invalidate(park.multi && !late ? limit : undefined, "late-call");
+      evidence.noteCall();
+      park.invalidate(
+        park.multi && !late ? limit : undefined,
+        "late-call",
+        evidence.detail,
+      );
       throw new Error("Duplicate, late, or excess Cursor tool request.");
     }
     const id = toolCallId ?? `pi-sdk-${randomUUID()}`;
@@ -204,37 +223,49 @@ export function createToolCapture(
     else {
       capturedIds.set(id, call);
       calls.push(call);
-      evidence.capture(toolCallId, wireName, args);
+      evidence.capture(toolCallId, wireName, args, parked && !evidence.handed);
       wakeIfSettled();
-      if (calls.length === 1) {
-        observer.start("toolWait");
-        observer.trace({ phase: "tool-captured" });
+      if (parked && evidence.contradictory) {
+        park?.invalidate(undefined, "late-call", evidence.detail);
+        throw new Error("Inconsistent late Cursor tool request.");
       }
     }
     if (toolCallId !== undefined && evidence.hasMarker(toolCallId))
       closePreamble();
-    if (!collecting) {
-      collecting = true;
-      void collectBatch().catch(() => {});
-    }
+    if (!collecting && !parked) void collectBatch().catch(() => {});
   }
 
   function observeBatch(update: InteractionUpdate) {
-    evidence.observe(update);
     const marker = update.type === "tool-call-started";
     const listing = update.type === "tool-requests-listed";
-    const limit =
-      park?.multi && (marker || listing)
-        ? limitFor(evidence.announced)
-        : undefined;
+    if (park?.multi && (parked || carried) && update.type === "step-started") {
+      const next = evidence.nextStep(update.stepId);
+      if (next) {
+        evidence = next;
+        verified = calls.length;
+      }
+    }
+    const unexpected =
+      marker &&
+      (startedIds.has(update.callId) || !evidence.canHold(update.toolCall));
+    if (marker) startedIds.add(update.callId);
+    evidence.observe(update);
+    const limit = park?.multi && (marker || listing) ? limitFor() : undefined;
     const state = evidence.status();
+    const mustStop = park?.multi
+      ? unexpected || evidence.contradictory
+      : marker || state !== "ready";
     if (textOnly && (marker || listing || update.type === "partial-tool-call"))
       park?.invalidate(undefined, "summary");
-    else if (limit && listing && !calls.length)
+    else if (limit && listing && !parked && !calls.length)
       // The SDK can flush usage just after a listing.
       pendingLimit ??= setImmediate(() => park?.invalidate(limit));
-    else if (limit || (parked && (marker || state !== "ready")))
-      park?.invalidate(limit, marker ? "late-marker" : "late-batch");
+    else if (limit || (parked && mustStop))
+      park?.invalidate(
+        limit,
+        marker ? "late-marker" : "late-batch",
+        evidence.detail,
+      );
     wakeIfSettled(state);
     if (!collecting || !preambleOpen) return;
     if (marker) closePreamble();
@@ -262,9 +293,9 @@ export function createToolCapture(
     get progress() {
       return {
         output: sawOutput,
-        tool: evidence.announced > 0 || calls.length > 0,
+        tool: parked || evidence.announced > 0 || calls.length > 0,
         hookFailed,
-        missingCallbacks: evidence.status() === "missing",
+        missingCallbacks: evidence.missesCall,
       };
     },
     checkBatch(at: "capture" | "terminal") {
@@ -291,18 +322,24 @@ export function createToolCapture(
     },
     pause() {
       parked = true;
-      return park!.pause(
+      const results = park!.pause(
         calls,
         preamble,
         rolloverDue(limits, capturedIds.size),
       );
+      evidence.handOff();
+      executing = pending;
+      pending = [];
+      calls.length = verified = 0;
+      return results;
     },
     resume(values: SDKCustomToolResult[]) {
-      if (values.length !== pending.length)
+      if (values.length !== executing.length)
         throw new Error("Incomplete Cursor tool result batch.");
-      const batch = pending;
       startBatch();
-      batch.forEach(({ resolve }, i) => resolve(values[i]!));
+      executing.forEach(({ resolve }, i) => resolve(values[i]!));
+      executing = [];
+      if (carried) void collectBatch().catch(() => {});
     },
     close() {
       accepting = false;
@@ -311,7 +348,7 @@ export function createToolCapture(
       wakePreamble();
     },
     release() {
-      for (const { reject } of pending)
+      for (const { reject } of [...executing, ...pending])
         reject(new Error("Execution delegated to Pi; SDK run cancelled."));
     },
     tools(): Record<string, SDKCustomTool> {

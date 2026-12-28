@@ -1,6 +1,11 @@
-import { setTimeout as delay } from "node:timers/promises";
+import type { AgentSession } from "@earendil-works/pi-coding-agent";
+import {
+  setImmediate as nextTurn,
+  setTimeout as delay,
+} from "node:timers/promises";
 import { describe, expect, it } from "vitest";
-import { never, observeWithPi, piRetries, range } from "./kit.js";
+import { createParkLoop } from "../src/park-loop.js";
+import { gate, never, observeWithPi, piRetries, range } from "./kit.js";
 
 type Row = [
   label: string,
@@ -178,6 +183,29 @@ const dispatchRows: Row[] = [
     `step/${dispatch(3, 2)}/call/call/~25/mcp/call`,
     0,
     ["count-exceeded; listed=2, started=3"],
+  ],
+  [
+    "2, 2 again, then 3",
+    `step/list:2/usage:a/end/step/${dispatch(2, 3)}/call/call/call`,
+    3,
+  ],
+  [
+    "2, 2 again, then 3 with a missing call",
+    `step/list:2/usage:a/end/step/${dispatch(2, 3)}/call/call`,
+    0,
+    ["missing-callbacks; listed=3, started=3, captured=2"],
+  ],
+  [
+    "2, 2 again and calls without a dispatch",
+    `step/list:2/usage:a/end/${listed(2)}/end/call/call`,
+    0,
+    ["step-boundary; listed=2, started=0, captured=2"],
+  ],
+  [
+    "2, then 65, then 2",
+    `step/list:2/usage:a/end/step/${dispatch(65, 2)}/call/call`,
+    0,
+    capacity,
   ],
   [
     "3 to an unlisted 2",
@@ -404,6 +432,433 @@ describe.concurrent.each([
             performance.lastCallbackWait!.elapsedMs,
           ]);
         }
+      },
+    );
+  });
+});
+
+const pair = "mcp/mcp/call/call";
+const held: [
+  label: string,
+  before: string,
+  during: string,
+  after: string,
+  runs: number,
+  error?: string,
+  env?: Record<string, string>,
+][] = [
+  ["a start and its call", pair, "mcp/call", "", 3],
+  ["a call before its start", pair, "call/mcp", "", 3],
+  ["a call without starts", "call/call", "call", "", 3],
+  ["two calls", pair, "mcp/mcp/call/call", "", 4],
+  ["a start whose call follows the results", pair, "mcp", "~20/call", 3],
+  ["a call with another ID", pair, "mcp:s2=2/call:cb=2", "", 3],
+  ["a listing of the whole step", pair, "mcp/list:3/call", "", 3],
+  [
+    "a listing of the late call only",
+    pair,
+    "mcp/list:1",
+    "",
+    2,
+    "parked/late-batch; count-exceeded; ",
+  ],
+  ["a listing before the start", pair, "list:3/mcp/call", "", 3],
+  ["the end of the step", pair, "mcp/usage/end/call", "", 3],
+  ["the next step", `step/${pair}`, "usage/end/step/mcp/call", "", 3],
+  ["an empty next step", `step/${pair}`, "usage/end/step", "end/mcp/call", 3],
+  [
+    "a dispatch after a finished plan",
+    `${split(2)}/${pair}`,
+    "mcp/list:3/call",
+    "",
+    3,
+  ],
+  [
+    "a call before the listing of that dispatch",
+    `${split(2)}/${pair}`,
+    "mcp/call",
+    "",
+    2,
+    "parked/late-call; count-exceeded; ",
+  ],
+  [
+    "that dispatch without a listing",
+    `${split(2)}/${pair}`,
+    "mcp",
+    "&/finish",
+    2,
+    "count-exceeded; listed=2, started=3, captured=2; ",
+  ],
+  [
+    "a start after a complete dispatch",
+    `step/${dispatch(2, 2)}/call/call`,
+    "mcp",
+    "",
+    2,
+    "parked/late-marker; count-exceeded; ",
+  ],
+  [
+    "a start in a skipped step",
+    `step/${pair}`,
+    "usage/end/step:2/mcp",
+    "",
+    2,
+    "parked/late-batch; step-boundary; ",
+  ],
+  [
+    "a call without a start in the next step",
+    `step/${pair}`,
+    "usage/end/step/call",
+    "",
+    2,
+    "missing-marker; listed=none, started=0, captured=1; events=step/mcp/mcp/call/call; late=usage/end/step/call; ",
+  ],
+  [
+    "a handed-off start in the next step",
+    `step/${pair}`,
+    "usage/end/step/mcp:1",
+    "",
+    2,
+    "parked/late-marker; missing-callbacks; listed=none, started=1, captured=0; events=step/mcp/mcp/call/call; late=usage/end/step/mcp; ",
+  ],
+  [
+    "a start that nothing follows",
+    pair,
+    "mcp",
+    "&/stay",
+    2,
+    "missing-callbacks; listed=none, started=3, captured=2; events=mcp/mcp/call/call; late=mcp; models=missing, paired=no; mcp-wait=yes; wait-end=deadline",
+  ],
+  [
+    "a listing that nothing follows",
+    pair,
+    "list:3",
+    "&/stay",
+    2,
+    "missing-callbacks; listed=3, started=2, captured=2; events=mcp/mcp/call/call; late=list:3; models=missing, paired=yes; wait-end=deadline",
+  ],
+  [
+    "a start completed without a call",
+    pair,
+    "mcp/done:2",
+    "&/stay",
+    2,
+    "missing-callbacks; ",
+  ],
+  [
+    "a start in the next step that nothing follows",
+    `step/${pair}`,
+    "usage/end/step/mcp",
+    "&/stay",
+    2,
+    "missing-callbacks; listed=none, started=1, captured=0; events=step/mcp/mcp/call/call; late=usage/end/step/mcp; models=missing, paired=no; mcp-wait=yes; wait-end=deadline",
+  ],
+  [
+    "a call whose step closes",
+    `step/${pair}`,
+    "mcp/call/usage/end",
+    "step/done:0/done:1",
+    3,
+  ],
+  [
+    "a call after its step closed",
+    `step/${pair}`,
+    "mcp/usage/end/call",
+    "step/done:0/done:1",
+    3,
+  ],
+  [
+    "a call whose next step opens first",
+    `step/${pair}`,
+    "mcp/call/usage/end/step",
+    "done:0/done:1",
+    3,
+  ],
+  [
+    "a listed call whose step closes",
+    `step/${pair}`,
+    "list:3/mcp/call/usage/end/step",
+    "done:0/done:1",
+    3,
+  ],
+  [
+    "a call that follows into the next step",
+    `step/${pair}`,
+    "mcp/usage/end",
+    "step/done:0/done:1/call",
+    3,
+  ],
+  [
+    "a call in each of two steps",
+    `step/${pair}`,
+    "mcp/call/usage/end/step/mcp/call",
+    "",
+    4,
+  ],
+  [
+    "a call of a closed step and a lone start",
+    `step/${pair}`,
+    "mcp/call/usage/end/step/mcp",
+    "&/stay",
+    2,
+    "missing-callbacks; listed=none, started=1, captured=0; ",
+  ],
+  ["crossed starts and calls", pair, "mcp:2/call:3/mcp:3/call:2", "", 4],
+  [
+    "a call without a start after an empty next step",
+    `step/${pair}`,
+    "usage/end/step",
+    "&/call",
+    3,
+  ],
+  [
+    "a next step after calls without starts",
+    "step/call/call",
+    "usage/end/step",
+    "",
+    2,
+    "parked/late-batch; missing-marker; ",
+  ],
+  [
+    "a listing after a call followed into the next step",
+    `step/${pair}`,
+    "mcp/usage/end/step/list:4/mcp:3/call:3/call:2",
+    "",
+    2,
+    "parked/late-batch; listing-conflict; listed=none, started=3, captured=2; changed=4; ",
+  ],
+  [
+    "that listing after the results",
+    `step/${pair}`,
+    "mcp/usage/end",
+    "&/step/list:4/mcp@b/call:3/call:2",
+    2,
+    "listing-conflict; listed=none, ",
+  ],
+  [
+    "a delayed call beside a held one",
+    `step/${pair}`,
+    "mcp/call/usage/end/step",
+    "returned/mcp/~350/call",
+    4,
+    ,
+    { MCP_WAIT_MS: "1500" },
+  ],
+  [
+    "crossed pairs that end after the results",
+    pair,
+    "mcp:2/call:3",
+    "~60/mcp:3/call:2",
+    4,
+  ],
+  ["a late call of the next batch", pair, "mcp/call", "&/mcp/call", 4],
+  [
+    "a listing that needs another call",
+    pair,
+    "mcp/list:4/call",
+    "",
+    2,
+    "missing-callbacks",
+  ],
+  [
+    "a call with wrong arguments",
+    pair,
+    "mcp:2=9/call:2",
+    "",
+    2,
+    "unverified-tools",
+  ],
+  ["a start without a call", pair, "mcp", "&/finish", 2, "missing-callbacks"],
+  [
+    "a start of a handed-off call",
+    pair,
+    "mcp:1",
+    "",
+    2,
+    "parked/late-marker; listed=none, started=2, captured=2; events=mcp/mcp/call/call; late=mcp; models=missing, paired=yes",
+  ],
+  ["a handed-off call", pair, "call:1", "", 2, "parked/late-call; "],
+  ["a call without an ID", pair, "call:?=2", "", 2, "parked/late-call; "],
+  [
+    "a start after calls without starts",
+    "call/call",
+    "mcp",
+    "",
+    2,
+    "parked/late-marker; ",
+  ],
+  ["a shell start", pair, "start", "", 2, "parked/late-marker; "],
+  [
+    "a shell start after many events",
+    pair,
+    `${wide("done", 20).slice(1)}/start`,
+    "",
+    2,
+    `events=mcp/mcp/call/call; late=${wide("done", 15).slice(1)}/...; `,
+  ],
+  [
+    "another provider's start",
+    pair,
+    "mcp!other",
+    "",
+    2,
+    "parked/late-marker; ",
+  ],
+  [
+    "a listing after a plan without a model-call ID",
+    `step/list:2/usage:/end/step/${pair}`,
+    "list:2",
+    "",
+    2,
+    "parked/late-batch; unverified-tools; ",
+  ],
+  ["a listing below the batch", pair, "list:1", "", 2, "parked/late-batch; "],
+  [
+    "a changed listing",
+    `step/list:2/${pair}`,
+    "list:3",
+    "",
+    2,
+    "parked/late-batch; ",
+  ],
+  [
+    "a repeated held call",
+    pair,
+    "mcp/call:2/call:2",
+    "",
+    2,
+    "parked/late-call; ",
+  ],
+  [
+    "a call over the Run limit",
+    pair,
+    "mcp/call",
+    "",
+    2,
+    "parked/capacity; missing-callbacks; listed=none, ",
+    { MAX_CALLS: "2", ROLLOVER_AT: "2", MAX_ROLLOVERS: "0" },
+  ],
+  [
+    "more calls than the batch limit",
+    pair,
+    "mcp/mcp/mcp/call/call/call",
+    "",
+    2,
+    "parked/capacity; missing-callbacks; listed=none, ",
+    { MAX_BATCH: "2" },
+  ],
+  [
+    "a call in single mode",
+    "mcp/call",
+    "mcp/call",
+    "",
+    1,
+    "parked/late-",
+    { PARK_TOOL: "1" },
+  ],
+];
+describe("late while Pi executes", () => {
+  it.each(held)(
+    "%s",
+    async (_label, before, during, after, runs, error, env = {}) => {
+      const settings = Object.fromEntries(
+        Object.entries(env).map(([k, v]) => [`PI_CURSOR_SDK_${k}`, v]),
+      );
+      const late = gate();
+      await observeWithPi(
+        {
+          wait: (turn) =>
+            turn.play(
+              `${before}/late/${during}/open${after && `/${after}`}`.replaceAll(
+                "//",
+                "/",
+              ),
+              {
+                late: () => {
+                  turn.batchComplete = true;
+                  return late.reached;
+                },
+                open: late.open,
+                stay: never,
+                returned: async () => {
+                  while (!turn.returned.length) await nextTurn();
+                },
+              },
+            ),
+        },
+        {
+          env: { PI_CURSOR_SDK_MCP_WAIT_MS: "300", ...settings },
+          parkLoop: createParkLoop(
+            env.PARK_TOOL !== "1",
+            env.MAX_ROLLOVERS ? 0 : undefined,
+          ),
+          execute: (n) => (n === 0 ? late.pass() : "ok"),
+        },
+        ({ sdk, last, executed, usages }) => {
+          expect(executed.toSorted((a, b) => a - b)).toEqual(range(runs));
+          expect(sdk.count("send")).toBe(1);
+          expect(last.stopReason).toBe(error ? "error" : "stop");
+          if (!error)
+            expect(sdk.returned().toSorted((a, b) => a - b)).toEqual(
+              range(runs),
+            );
+          else {
+            expect(last.errorMessage).toContain(error);
+            if (error.startsWith("unverified-tools"))
+              expect(usages[0]![1].failure?.category).toBe("ambiguous-handoff");
+            expect(piRetries(last.errorMessage)).toBe(false);
+          }
+        },
+      );
+    },
+  );
+
+  const replaced = ["send", "cancel", "dispose", "send", "dispose"];
+  it.each<[string, string[], string, ((session: AgentSession) => unknown)?]>([
+    ["a rollover", replaced, "stop"],
+    ["a steer", replaced, "stop", (session) => session.steer("adjust course")],
+    [
+      "an abort",
+      ["send", "cancel", "dispose"],
+      "aborted",
+      (session) => void session.abort(),
+    ],
+  ])("never runs a held call after %s", async (_, log, stopReason, during) => {
+    const late = gate();
+    let session: AgentSession;
+    let held: Promise<unknown> | undefined;
+    await observeWithPi(
+      {
+        wait: async (turn) => {
+          if (turn.n) return { result: "fresh answer" };
+          await turn.play(`${pair}/late/mcp/hold`, {
+            late: () => {
+              turn.batchComplete = true;
+              return late.reached;
+            },
+            hold() {
+              held = turn.call("observe", { n: 2 }, "id-2");
+              late.open();
+            },
+          });
+        },
+      },
+      {
+        env: { PI_CURSOR_SDK_ROLLOVER_AT: during ? undefined : "2" },
+        prepare: (created) => (session = created),
+        async execute(n) {
+          if (n) return "ok";
+          await late.pass();
+          await during?.(session);
+          return "ok";
+        },
+      },
+      async ({ sdk, last, executed }) => {
+        expect(executed).toEqual([0, 1]);
+        expect(sdk.returned()).toEqual([]);
+        await expect(held).rejects.toThrow("Execution delegated to Pi");
+        expect(sdk.log).toEqual(log);
+        expect(last.stopReason).toBe(stopReason);
       },
     );
   });
