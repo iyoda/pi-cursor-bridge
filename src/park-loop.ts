@@ -143,6 +143,25 @@ function matchBatch(
   return batch;
 }
 
+function answersAnotherProvider({ model, context: { messages } }: Input) {
+  const at = messages.findLastIndex(({ role }) => role === "assistant");
+  const caller = messages[at];
+  if (caller?.role !== "assistant" || caller.provider === model.provider)
+    return false;
+  return messages
+    .slice(at + 1)
+    .every(
+      (result) =>
+        result.role !== "toolResult" ||
+        caller.content.some(
+          (part) =>
+            part.type === "toolCall" &&
+            part.id === result.toolCallId &&
+            part.name === result.toolName,
+        ),
+    );
+}
+
 type Chain = {
   readonly sessionId: string;
   readonly key: string;
@@ -441,12 +460,9 @@ export function createParkLoop(
       const unstopped =
         !active && chain?.sessionId === sessionId && chain?.run.unstopped;
       const lost = takeLoss();
-      if (
-        lost &&
-        (last === "toolResult" || (update && (unstopped || (active && change))))
-      )
+      if (lost && (last === "toolResult" || (update && (unstopped || active))))
         rejectLoss(input, lost, update);
-      if (unstopped && (update || replay.tools.length))
+      if (unstopped && (last === "toolResult" || update || replay.tools.length))
         throw interrupted("unconfirmed");
       const snapshot = checkpoint?.ready ? checkpoint : undefined;
       if (snapshot) checkpoint = undefined;
@@ -467,12 +483,7 @@ export function createParkLoop(
         return continueRun(input, key, active);
       }
       if (snapshot) return compaction(input, key, snapshot, change);
-      const caller = messages.findLast(({ role }) => role === "assistant");
-      if (
-        last === "toolResult" &&
-        caller?.role === "assistant" &&
-        caller.provider === input.model.provider
-      )
+      if (last === "toolResult" && !answersAnotherProvider(input))
         throw interrupted("no-owner");
       if ((last === "user" || last === "toolResult") && input.enabled)
         return newChain(input, key);

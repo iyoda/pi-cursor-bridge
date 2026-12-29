@@ -80,11 +80,12 @@ async function settle() {
   }
 }
 
+const callName = (batch: number, i: number) => `batch-${batch}-${i}`;
+
 function openWorld() {
   const runs: ReturnType<typeof openRun>[] = [];
   const agents: { dispose(): Promise<void> }[] = [];
-  const batches: { ids: string[]; messages: Message[]; delivered: number }[] =
-    [];
+  const batches: { messages: Message[]; delivered: number[] }[] = [];
 
   function openRun(options: AgentOptions, sent: { onDelta?: Function }) {
     const terminal = Promise.withResolvers<Partial<RunResult>>();
@@ -194,11 +195,11 @@ function openWorld() {
     const messages: Message[] = batch
       ? [
           ...batch.messages,
-          ...batch.ids.map((id): Message => ({
+          ...batch.delivered.map((_, i): Message => ({
             role: "toolResult",
-            toolCallId: id,
+            toolCallId: callName(b, i),
             toolName: "read",
-            content: [{ type: "text", text: `result of ${id}` }],
+            content: [{ type: "text", text: `result of ${callName(b, i)}` }],
             isError: false,
             timestamp: 2,
           })),
@@ -248,15 +249,10 @@ function openWorld() {
           new Error("Cursor completion timed out."),
         );
       case "RunParks": {
-        const width = detail ? ROLLOVER_AT : 1;
-        const batch = batches.length;
-        const ids = Array.from(
-          { length: width },
-          (_, i) => `batch-${batch}-${i}`,
-        );
-        const entry = { ids, messages: [] as Message[], delivered: 0 };
-        batches.push(entry);
-        for (const callId of ids) {
+        const delivered = Array<number>(detail ? ROLLOVER_AT : 1).fill(0);
+        const batch = batches.push({ messages: [], delivered });
+        for (const i of delivered.keys()) {
+          const callId = callName(batch, i);
           void run!.start(callId);
           run!.calls.push(callId);
           run!.call(callId).then(
@@ -264,7 +260,7 @@ function openWorld() {
               const text = JSON.stringify(result);
               if (!text.includes(`result of ${callId}"`))
                 throw new Error(`${callId} received ${text}`);
-              if (callId === ids[0]) entry.delivered++;
+              delivered[i]!++;
             },
             () => {},
           );
@@ -308,7 +304,8 @@ function openWorld() {
     const found: string[] = [];
     const retryable: (string | undefined)[] = [];
     const expect = (what: string, model: unknown, code: unknown) => {
-      if (model !== code) found.push(`${what}: model ${model}, code ${code}`);
+      if (String(model) !== String(code))
+        found.push(`${what}: model ${model}, code ${code}`);
     };
     const opened = now.run.filter(({ phase }) => phase !== "unused");
     const outside = now.slot.filter(({ st }) => st === "outside").length;
@@ -335,7 +332,7 @@ function openWorld() {
         expect(
           `batch ${i + 1} returned to its Run`,
           delivered,
-          batches[i]?.delivered,
+          [...new Set(batches[i]?.delivered)].join(" or "),
         );
     });
     now.slot.forEach(({ st }, i) => {
@@ -344,9 +341,9 @@ function openWorld() {
         return expect(`request ${i + 1} open`, st !== "idle", false);
       const { reply } = request;
       expect(`request ${i + 1} answered`, st === "idle", reply !== undefined);
-      if (!reply || (before.slot[i]!.st === "idle" && now.last[0] !== "Ask"))
-        return;
       const [event] = now.last;
+      const asked = event === "Ask" || event === "Retry";
+      if (!reply || (before.slot[i]!.st === "idle" && !asked)) return;
       expect(
         `request ${i + 1} ends with`,
         event === "RunParks"

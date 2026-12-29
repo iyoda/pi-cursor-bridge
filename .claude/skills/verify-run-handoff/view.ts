@@ -46,6 +46,7 @@ export const colors = {
 
 const asks: Record<string, string> = {
   user: "you send an instruction",
+  queued: "Pi sends a queued follow-up",
   results: "Pi returns the tool results",
   steer: "Pi returns the tool results with your steering message",
   tools: "Pi returns the tool results with a changed tool list",

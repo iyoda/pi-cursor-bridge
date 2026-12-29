@@ -117,6 +117,12 @@ async function preparePaths(work) {
   const dump = join(work, "graph.dot");
   await tlc("Replay.cfg", { dump });
   const { paths, covered } = cover(await readGraph(dump));
+  const taken = new Set(paths.flat().map(({ last }) => last[0]));
+  const source = await readFile(join(here, "RunHandoff.tla"), "utf8");
+  const events = [...source.matchAll(/last' = <<"(\w+)"/g)];
+  const missing = events.map(([, event]) => event).filter((e) => !taken.has(e));
+  if (!events.length || missing.length)
+    throw new Error(`No path takes these events: ${missing.join() || "all"}`);
   await rm(dump);
   const shares = Array.from({ length: workers }, (_, i) =>
     join(work, `paths-${i}.jsonl`),
@@ -246,9 +252,9 @@ const BREAKS = [
     to: "messages.at(-1)?.role",
   },
   {
-    guard: "steering waits for the stop of a Run that has closed",
+    guard: "only a new prompt starts beside a Run that has closed unstopped",
     model: "unstopped",
-    from: `if (unstopped && (update || replay.tools.length))
+    from: `if (unstopped && (last === "toolResult" || update || replay.tools.length))
         throw interrupted("unconfirmed");`,
     to: "",
   },
@@ -257,6 +263,12 @@ const BREAKS = [
     model: "claim",
     from: "if (chain.claimed || !run.open || !batch)",
     to: "if (!run.open || !batch)",
+  },
+  {
+    guard: "every call of a batch gets its result",
+    file: "src/tool-capture.ts",
+    from: "executing.forEach(({ resolve }, i) => resolve(values[i]!));",
+    to: "executing[0]!.resolve(values[0]!);",
   },
   {
     guard: "a session event makes waiting requests stale",

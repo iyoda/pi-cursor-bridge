@@ -28,12 +28,15 @@ vars == <<state, last>>
 
 Runs == 1..MaxRuns
 Batches == 1..MaxBatches
-Kinds == {"user", "results", "steer", "tools"}  \* "tools": results, then a tool update
+Kinds == {"user", "queued", "results", "steer", "tools"}
+\* "queued": a follow-up that Pi sends without announcing a prompt
+\* "tools": results, then a tool update
 
 NoRun == [phase |-> "unused", why |-> "none", sdk |-> "none",
   aborted |-> FALSE, failed |-> FALSE, signalAborted |-> FALSE,
   resumed |-> FALSE, recovery |-> FALSE, rollovers |-> 0,
   batch |-> 0, due |-> FALSE, claimed |-> FALSE, settled |-> FALSE,
+  unsure |-> FALSE,    \* CursorRun.unstopped
   accepted |-> FALSE]  \* a new prompt came after this Run closed unstopped
 Idle == [st |-> "idle", ticket |-> "none", kind |-> "none", b |-> 0, old |-> 0, run |-> 0,
   auto |-> FALSE, stale |-> FALSE, cleared |-> FALSE, aborted |-> FALSE, confirmed |-> TRUE, retryable |-> FALSE]
@@ -93,22 +96,24 @@ Matches(b) ==
   /\ run[chain].batch # 0 /\ run[chain].batch = b
 RolloverDue == run[chain].batch # 0 /\ run[chain].due /\ run[chain].rollovers < MaxRollovers
 
+\* No tool results come with the instruction.
+Alone(kind) == kind \in {"user", "queued"}
 \* No instruction from the user follows the results.
 Unprompted(kind) == kind = "results" \/ (kind = "tools" /\ Break # "tools")
 
-\* CursorRun.unstopped: the last Run closed, but the SDK may still work on it.
-Unstopped == /\ chain # 0 /\ ~Live /\ run[chain].sdk = "running"
+\* The last Run closed without a confirmed stop, even if the SDK has ended it.
+Unstopped == /\ chain # 0 /\ ~Live /\ run[chain].unsure
              /\ ~run[chain].accepted /\ Break # "unstopped"
 
 \* Until the user sends a new prompt, nothing starts beside such a Run.
 TicketFor(kind, b, auto) ==
   IF Lost /\ (Unprompted(kind) \/ (kind \in {"steer", "tools"} /\ Live)) THEN "none"
   ELSE IF Live THEN
-    IF kind = "user" \/ ~Matches(b) THEN "none"
+    IF Alone(kind) \/ ~Matches(b) THEN "none"
     ELSE IF kind # "results" \/ RolloverDue THEN "restart" ELSE "continue"
   ELSE IF Unstopped /\ (kind # "user" \/ auto) THEN "none"
   ELSE IF ckpt.ready THEN
-    IF kind # "user" /\ ckpt.b = b /\ ~run[ckpt.run].signalAborted THEN "compact" ELSE "none"
+    IF ~Alone(kind) /\ ckpt.b = b /\ ~run[ckpt.run].signalAborted THEN "compact" ELSE "none"
   ELSE IF Unprompted(kind) THEN "none"
   ELSE IF kind = "tools" THEN "outside"  \* only without the "tools" guard
   ELSE "new"
@@ -145,8 +150,10 @@ Fits(kind, b, auto) ==
 Ask(s, kind, b) ==
   /\ Quiet /\ slot[s].st = "idle" /\ \A t \in Slots : t < s => slot[t].st # "idle"
   /\ asks < MaxAsks /\ Fits(kind, b, FALSE)
-  /\ IF kind = "user" THEN b = 0 ELSE b \in Batches /\ batches[b].run # 0
-  /\ Reserve(s, kind, b, FALSE, IF b = 0 THEN 0 ELSE batches[b].run)
+  /\ IF Alone(kind) THEN b = 0 ELSE b \in Batches /\ batches[b].run # 0
+  /\ Reserve(s, kind, b, FALSE, CASE kind = "user" -> 0
+                                  [] kind = "queued" -> chain
+                                  [] OTHER -> batches[b].run)
   /\ asks' = asks + 1 /\ retry' = NoRetry
   /\ UNCHANGED <<chain, batches, runs, events, badStarts>>
   /\ last' = <<"Ask", s, kind, b>>
@@ -219,9 +226,10 @@ HookFails(s) ==
 Starter(t) == CASE t.ticket = "restart" -> "replacement"
                 [] t.ticket = "compact" -> "compaction"
                 \* The user has already sent a new prompt while the old Run may still work.
-                [] t.kind = "steer" /\ run[t.old].accepted -> "earlier results"
+                [] t.kind \in {"steer", "queued"} /\ run[t.old].accepted -> "earlier results"
                 [] t.auto -> "retry"
                 [] t.kind = "steer" -> "steer after loss"
+                [] t.kind = "queued" -> "queued follow-up"
                 [] OTHER -> "new instruction"
 Launch(s) ==
   LET t == slot[s]
@@ -291,6 +299,8 @@ LateCall(r) ==
 CleanupEnds(r, outcome) ==
   LET sdk == IF outcome = "unconfirmed" THEN run[r].sdk ELSE "stopped"
       confirmed == run[r].why = "stop" /\ outcome = "confirmed"
+      \* cleanup() does not cancel a Run that ended by itself while it wrote a reply.
+      cancels == ~(run[r].why = "self" /\ run[r].sdk = "stopped" /\ ~run[r].failed)
       repeatable(s) ==
         /\ ~slot[s].aborted
         /\ \/ slot[s].st = "failing" /\ slot[s].old = r /\ slot[s].retryable
@@ -298,7 +308,8 @@ CleanupEnds(r, outcome) ==
               /\ run[r].why = "self" /\ ~run[r].resumed /\ ~run[r].recovery /\ sdk = "stopped"
       repeated == {s \in Slots : repeatable(s)}
   IN /\ Quiet /\ run[r].phase = "cleaning"
-     /\ run' = [run EXCEPT ![r].phase = "closed", ![r].sdk = sdk, ![r].why = "none"]
+     /\ run' = [run EXCEPT ![r].phase = "closed", ![r].sdk = sdk, ![r].why = "none",
+                           ![r].unsure = cancels /\ outcome = "unconfirmed"]
      /\ slot' = [s \in Slots |->
           IF slot[s].st = "replacing" /\ slot[s].old = r
           THEN [slot[s] EXCEPT !.st = "ready", !.confirmed = confirmed]
@@ -398,6 +409,8 @@ ClearedRequestNeverStarts == "cleared request" \notin badStarts
 RetryWaitsForStop == "retry" \notin badStarts
 \* Steering with the results of the last Run also waits for the stop after its cleanup.
 SteeringAfterLossWaitsForStop == "steer after loss" \notin badStarts
+\* A follow-up that Pi had queued also waits for the stop of the last Run.
+QueuedWaitsForStop == "queued follow-up" \notin badStarts
 \* Without an instruction from the user, tool results whose Run is gone start nothing.
 LostResultsStartNothing == "results without a Run" \notin badStarts
 =============================================================================

@@ -238,6 +238,8 @@ describe("mismatched continuations", () => {
     ["nothing", "(parked/idle)", 101],
     ["tools", "(parked/idle)", 101],
     ["instructions", "(parked/idle)", 101],
+    ["instructions before steering", "(parked/idle)", 101],
+    ["instructions after steering", "(parked/idle)", 101],
     ["history", "(history)", 0],
     ["result", "(batch)", 0],
     ["credential", "(identity)", 0],
@@ -247,18 +249,15 @@ describe("mismatched continuations", () => {
       const cleaning = gate();
       const pi = await park({ dispose: cleaning.pass }, { timeoutMs: 100 });
       await cleaning.reached;
-      const added =
-        edit === "tools"
-          ? {
-              role: "system" as const,
-              content: "",
-              timestamp: 0,
-              toolsAdded: [tool("extra")],
-            }
-          : edit === "instructions"
-            ? { role: "system" as const, content: "new", timestamp: 0 }
-            : user("adjust");
-      const steered = resume(pi, edit, undefined, added);
+      const patch = { role: "system" as const, content: "new", timestamp: 0 };
+      const updates: Record<string, Ask[0]> = {
+        tools: [{ ...patch, content: "", toolsAdded: [tool("extra")] }],
+        instructions: [patch],
+        "instructions before steering": [patch, user("adjust")],
+        "instructions after steering": [user("adjust"), patch],
+      };
+      const added = updates[edit] ?? [user("adjust")];
+      const steered = resume(pi, edit, undefined, ...added);
       const repeated = resume(pi, "nothing", undefined, user("adjust"));
       await nextTurn();
       cleaning.open();
@@ -373,7 +372,7 @@ describe("mismatched continuations", () => {
       const history: Ask[0] = [
         ...pi.messages,
         { ...first, provider: "other", model: "other" },
-        result(1),
+        result(0),
         ...update,
       ];
       const reply = await pi.ask(history);
@@ -383,6 +382,43 @@ describe("mismatched continuations", () => {
       });
       expect(pi.answered()).toEqual([0]);
       expect(pi.sdk.log).toEqual(finished);
+    },
+  );
+
+  it.each<[string, (first: AssistantMessage) => Ask[0]]>([
+    ["no reply", () => []],
+    ["a reply without tools", (first) => [{ ...first, content: [] }]],
+    [
+      "a request for another call",
+      (first) => [
+        {
+          ...first,
+          content: callsOf(first).map((call) => ({ ...call, id: "x" })),
+        },
+      ],
+    ],
+    [
+      "a request for another tool",
+      (first) => [
+        {
+          ...first,
+          content: callsOf(first).map((call) => ({ ...call, name: "test" })),
+        },
+      ],
+    ],
+  ])(
+    "starts nothing for results that follow %s of another provider",
+    async (_, reply) => {
+      const pi = await park();
+      await pi.parkLoop.clear();
+      const caller = reply({ ...pi.first, provider: "other", model: "other" });
+      for (const update of [[], [extra]]) {
+        const history = [...pi.messages, ...caller, result(0), ...update];
+        const refused = await pi.ask(history);
+        expect(refused.stopReason).toBe("error");
+        expect(refused.errorMessage).toContain("(no-owner)");
+      }
+      expect(pi.sdk.log).toEqual(interrupted);
     },
   );
 
@@ -464,8 +500,10 @@ describe("mismatched continuations", () => {
     const refused = await pi.ask(alone, { toolChoice: "none" });
     expect(refused.errorMessage).toContain("(unconfirmed)");
     expect((await pi.ask(alone, {}, { tools: [] })).stopReason).toBe("stop");
-    const steered = await pi.ask(adjusted(pi), {}, { tools: [] });
-    expect(steered.errorMessage).toContain("(unconfirmed)");
+    for (const messages of [adjusted(pi), adjusted(pi).slice(0, -1)]) {
+      const steered = await pi.ask(messages, {}, { tools: [] });
+      expect(steered.errorMessage).toContain("(unconfirmed)");
+    }
     expect(pi.sdk.log).toEqual([...interrupted, ...finished]);
   });
 
