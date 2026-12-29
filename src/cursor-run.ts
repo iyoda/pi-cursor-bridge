@@ -29,6 +29,7 @@ export function openRun(
   let ending: RunEnding | undefined;
   let loss: Error | undefined;
   let usage: TokenUsage | undefined;
+  let taken = false;
 
   const abort = () => controller.abort(target.signal?.reason);
   function serve(next: CompletionRequest) {
@@ -74,7 +75,7 @@ export function openRun(
       return ending;
     },
     recordUsage(observed) {
-      usage = observed;
+      if (!taken) usage = observed;
     },
     confirmCancellation() {
       cancelled = true;
@@ -124,6 +125,7 @@ export function openRun(
     takeUsage() {
       const value = usage;
       usage = undefined;
+      if (value) taken = true;
       return value;
     },
     async stop() {

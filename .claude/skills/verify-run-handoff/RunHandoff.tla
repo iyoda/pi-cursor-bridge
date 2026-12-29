@@ -124,15 +124,17 @@ TicketFor(kind, b, auto) ==
 
 Reserve(s, kind, b, auto, old) ==
   LET ticket == TicketFor(kind, b, auto)
-      prompted == kind = "user" /\ ~auto /\ Unstopped  \* beginPrompt()
+      announced == kind = "user" /\ ~auto /\ ~Live  \* beginPrompt()
+      prompted == announced /\ Unstopped
+      takes == Lost /\ (Reports(kind) \/ announced)
       settled == [run EXCEPT ![IF chain = 0 THEN 1 ELSE chain] =
-                   [@ EXCEPT !.settled = @ \/ (Lost /\ Reports(kind)), !.accepted = @ \/ prompted]]
+                   [@ EXCEPT !.settled = @ \/ takes, !.accepted = @ \/ prompted]]
       asked == [Idle EXCEPT !.st = "hook", !.ticket = ticket, !.kind = kind,
                             !.b = b, !.auto = auto, !.old = old]
   IN /\ ckpt' = NoCkpt
      /\ IF ticket = "none" THEN  \* respond() calls clearRequest()
           LET cleared == IF chain = 0 THEN settled
-                         ELSE Stop([settled EXCEPT ![chain].settled = ~Lost \/ Reports(kind)], chain)
+                         ELSE Stop([settled EXCEPT ![chain].settled = @ \/ ~Lost], chain)
           IN /\ run' = cleared
              /\ slot' = Reject([Stale(slot) EXCEPT ![s] = asked], s, chain, cleared, FALSE)
              /\ compacting' = StaleCompaction
