@@ -138,6 +138,18 @@ if (bundle.includes("node_modules/@cursor/sdk") || bundle.length > 200_000) {
   process.exit(1);
 }
 
+const types = execFileSync(
+  "tar",
+  ["-xOf", archive, "package/dist/cursor-sdk-bridge/index.d.ts"],
+  { encoding: "utf8" },
+);
+if (/["']\.{1,2}\//.test(types)) {
+  console.error(
+    "dist/cursor-sdk-bridge/index.d.ts refers to a file that is not published.",
+  );
+  process.exit(1);
+}
+
 console.log(`Verified ${entries.length} files; @cursor/sdk stays external.`);
 if (keep) {
   const path = keepArchive(archive, ".pack");

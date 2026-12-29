@@ -1,0 +1,17 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "allowJs": false,
+    "checkJs": false,
+    "declaration": true,
+    "emitDeclarationOnly": true,
+    "isolatedDeclarations": true,
+    "noCheck": true,
+    "noEmit": false,
+    "noResolve": true,
+    "outDir": "dist/cursor-sdk-bridge",
+    "rootDir": "src"
+  },
+  "files": ["src/index.ts"],
+  "include": []
+}
