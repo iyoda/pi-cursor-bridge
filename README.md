@@ -101,7 +101,7 @@ By default, `multi` keeps the SDK Run open while Pi executes tools. **To restore
 
 **Repeated tools.** If the same tool, arguments, result content and error status recur in three consecutive tool turns, the bridge asks the model to change approach. Replay adds this note to the prompt; a parked Run appends it once to the last callback in capture order, without changing Pi history. If the entire ordered batch repeats unchanged for five turns, the bridge returns a non-retryable error before another send or callback delivery and cancels any waiting Run. Send a new instruction to resume. The guard uses only the current transcript for the selected provider and model, not a saved counter. Tool declarations alone and failed or aborted replies from the same model between batches do not reset the count, but new system instructions or prompt section changes do. It can pause legitimate polling and miss changing or alternating calls. It does not prevent the first five executions or undo side effects.
 
-1. For a new tool turn, convert Pi instructions, history and tool names to JSON. Create a fresh SDK Agent with a private workspace and JSONL store. [Text-only follow-ups](#text-only-agent-reuse) can reuse an Agent.
+1. For a new tool turn, convert Pi instructions, history and tool definitions to JSON. Create a fresh SDK Agent with a private workspace and JSONL store. [Text-only follow-ups](#text-only-agent-reuse) can reuse an Agent.
 2. Disable built-in tools and subagents. SDK custom tools capture requests under Pi's tool names; only Pi validates arguments, runs permission hooks and executes tools. A name that is empty, duplicated, or unsafe as an MCP key is registered as `pi_tool_N`, and the harness notes map that alias to the corresponding JSON tool index without repeating the original name.
 3. Return the matching batch of results to the waiting SDK callbacks. Continue within the Run while capacity allows; `multi` can switch to a fresh Run at a validated batch boundary.
 
@@ -136,14 +136,13 @@ The Cursor SDK may also write conversation transcripts under `$CURSOR_DATA_DIR/p
 No credential or model migration is required. Restart Pi after updating. These defaults change how requests reach Cursor:
 
 - **Tool execution:** `multi` keeps the SDK Run open while Pi handles permissions and execution. If a continuation fails, check what Pi already executed before sending another instruction. [Recovery steps](#if-continuation-is-interrupted).
-- **History:** the JSON replay lists tool names rather than repeating schemas and retains up to 16 KiB of each eligible older result. Pi keeps the original history. Disable trimming if older output must be available in full.
+- **History:** the JSON replay retains up to 16 KiB of each eligible older result. Pi keeps the original history. Disable trimming if older output must be available in full.
 - **Text only:** with no tools enabled, a compatible follow-up can reuse one idle Agent. This reduces the text sent by the bridge, not necessarily billed tokens.
 
-To restore the previous behavior for these four settings without downgrading, start a new Pi process with:
+To restore the previous behavior for these three settings without downgrading, start a new Pi process with:
 
 ```sh
 PI_CURSOR_SDK_PARK_TOOL=0 \
-PI_CURSOR_SDK_COMPACT_TOOL_DEFINITIONS=0 \
 PI_CURSOR_SDK_TRIM_TOOL_RESULTS=0 \
 PI_CURSOR_SDK_REUSE_TEXT_AGENT=0 pi
 ```
@@ -155,7 +154,7 @@ The extension reads these environment variables once at startup. Restart Pi afte
 | Environment variable                     | Default   | Meaning or range                                                                      |
 | ---------------------------------------- | --------- | ------------------------------------------------------------------------------------- |
 | `PI_CURSOR_SDK_PARK_TOOL`                | `multi`   | `multi`, `1` or `0`; see tool handoff modes below                                     |
-| `PI_CURSOR_SDK_COMPACT_TOOL_DEFINITIONS` | `1`       | Keep names only in the JSON replay, not the SDK registration                          |
+| `PI_CURSOR_SDK_COMPACT_TOOL_DEFINITIONS` | `0`       | Send tool names only, without descriptions or schemas                                 |
 | `PI_CURSOR_SDK_TRIM_TOOL_RESULTS`        | `1`       | Shorten successful historical text results in the replay                              |
 | `PI_CURSOR_SDK_REUSE_TEXT_AGENT`         | `1`       | Reuse a compatible Agent for tool-free text follow-ups                                |
 | `PI_CURSOR_SDK_STABLE_PROMPT_PREFIX`     | `0`       | Put tool definitions before the transcript                                            |
@@ -180,7 +179,7 @@ The extension reads these environment variables once at startup. Restart Pi afte
 1. Limit `read` to relevant lines and ask for short command output first. Successful text-only results before the last normally completed assistant reply preceding the latest user message are shortened to at most 16 KiB each by default, preserving the beginning and end with an omission marker. Errors and current-turn results are unchanged. This only changes the Cursor payload, not Pi's history. Set `PI_CURSOR_SDK_TRIM_TOOL_RESULTS=0` when details in older results matter.
 2. For repeated transport failures, merge `retry` from [the example settings](examples/cursor-budget-settings.json) into Pi's project `.pi/settings.json`. It limits Pi's automatic agent retries to one without enabling retries if already disabled; use `retry.enabled: false` instead to disable automatic agent retries for that project. This setting is not Cursor-specific. SDK-internal agent retries remain disabled.
 3. For long `cursor-sdk/auto` sessions, optionally merge `compaction.modelOverrides` from the same example. It raises the reserve to compact earlier and reduces the raw history retained after compaction. Pi normally uses the selected model to summarize, so earlier compaction can increase usage in shorter sessions. These are starting values, not a usage limit. The settings example was checked with Pi 1.5.2. Do not replace unrelated existing settings.
-4. The replay keeps tool names; SDK registration uses those names with full descriptions and schemas. If tool selection suffers, set `PI_CURSOR_SDK_COMPACT_TOOL_DEFINITIONS=0`. Disable unneeded tools in Pi when a task does not require them.
+4. The replay includes the full description and parameter schema of every enabled tool, because the model cannot look them up in Cursor. `PI_CURSOR_SDK_COMPACT_TOOL_DEFINITIONS=1` sends only the names. The model then has to guess the arguments, so use it only for tools without parameters. Disable unneeded tools in Pi when a task does not require them.
 5. To try a more stable prompt prefix, set `PI_CURSOR_SDK_STABLE_PROMPT_PREFIX=1` at startup. It places the tool list after Pi's instructions and before the changing transcript. It does not change the JSON fields, the harness notes, or SDK tool registrations. It remains off: one live comparison showed no cache-read gain.
 
 Compare the options independently. Fewer bytes or a longer shared prefix at the bridge do not guarantee more cache hits, lower billed usage, or unchanged response quality.

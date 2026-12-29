@@ -112,7 +112,7 @@ Running `/smoke-deny` again clears the block.
 
 ## Comparing Cursor SDK versions
 
-**Offline first.** Run `npm test -- sdk-contract batch-state tool-batches` in each checkout. CI checks the exact manifest, lockfile and installed SDK version and requires a matching `tests/fixtures/cursor-sdk/<version>/` directory. Keep earlier versions for regression tests. Review the public event types, synthetic step boundaries, listing widths, ordering of starts and callbacks, and the checkpoint wait. Add normalized cases for the candidate. Retained orders not observed on the candidate are synthetic there. Do not copy an observation label, raw SDK data or SDK code into a new record.
+**Offline first.** Run `npm test -- sdk-contract batch-state tool-batches` in each checkout. Confirm in the SDK source that `tools` still accepts the raw name `mcp_tool_call`; the offline tests check only the members of the `mcp` group. CI checks the exact manifest, lockfile and installed SDK version and requires a matching `tests/fixtures/cursor-sdk/<version>/` directory. Keep earlier versions for regression tests. Review the public event types, synthetic step boundaries, listing widths, ordering of starts and callbacks, and the checkpoint wait. Add normalized cases for the candidate. Retained orders not observed on the candidate are synthetic there. Do not copy an observation label, raw SDK data or SDK code into a new record.
 
 A passing replay shows how the bridge interprets known events. It cannot detect every new order emitted by an SDK, measure checkpoint delays or prove a handoff is safe when all notifications arrive late. The [coverage table](live-validation-results.md#coverage-of-the-current-multi-path) distinguishes previous observations from open checks. A new live comparison requires separate approval and the budget checks above.
 
@@ -172,7 +172,7 @@ Rehearse `node scripts/tool-roundtrip.mjs --rehearse steer` and `node scripts/to
 
 ## Comparing configuration defaults
 
-Run `node scripts/tool-roundtrip.mjs --rehearse tools-full`, then repeat with `tools-default`, `text-full` and `text-default`. The two tool arms inject an identical completed synthetic turn with 33,120 bytes of old text and compare full replay fields against compact names plus the default 16 KiB cap, without changing the `multi` handoff. The text arms compare fresh Agents with a retained Agent and require exact marker recall. `text-default` must dispatch a delta. Each worker clears retained Agents before checking its private workspace.
+Run `node scripts/tool-roundtrip.mjs --rehearse tools-full`, then repeat with `tools-default`, `text-full` and `text-default`. The two tool arms inject an identical completed synthetic turn with 33,120 bytes of old text and compare full old results against the default 16 KiB cap, without changing the `multi` handoff. The text arms compare fresh Agents with a retained Agent and require exact marker recall. `text-default` must dispatch a delta. Each worker clears retained Agents before checking its private workspace.
 
 For a separately approved live comparison using the preconditions above, replace `--rehearse` with `--live` once per arm. Allow at most six SDK sends total (1 + 1 + 2 + 2) and a usage lookup per Agent. Stop on the first failure. Rehearsals never use a real credential.
 

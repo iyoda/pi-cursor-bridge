@@ -77,7 +77,7 @@ it.each<
         grok: true,
         splitUsage: true,
         deps: {
-          savings: { trimToolResults: true, compactToolDefinitions: true },
+          savings: { trimToolResults: true },
         },
         session: {
           thinkingLevel: "high",

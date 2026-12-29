@@ -28,6 +28,25 @@ it("requires a reviewed event fixture set for the exact SDK pin, lock and instal
   );
 });
 
+it("keeps the raw name that enables only Pi's tools", () => {
+  const source = readFileSync(
+    new URL(import.meta.resolve("@cursor/sdk")),
+    "utf8",
+  );
+  expect(
+    source.match(/\bmcp:(\["mcp_tool_call"[^\]]*\])/)?.[1],
+    "Review which MCP tools mcp_tool_call enables",
+  ).toBe(
+    JSON.stringify([
+      "mcp_tool_call",
+      "get_mcp_tools_tool_call",
+      "list_mcp_resources_tool_call",
+      "read_mcp_resource_tool_call",
+      "mcp_auth_tool_call",
+    ]),
+  );
+});
+
 const fixture = z.strictObject({
   source: z.enum(["observed", "synthetic"]),
   steps: z

@@ -26,7 +26,7 @@ it("uses a frozen snapshot of only supported settings", () => {
   expect(config).toEqual({
     parkTool: "multi",
     trimToolResults: true,
-    compactToolDefinitions: true,
+    compactToolDefinitions: false,
     reuseTextAgent: true,
     stablePrefix: false,
     runLimits: false,
@@ -110,10 +110,10 @@ it.each<
   ]
 >([
   [
-    "individual opt-outs and diagnostic flags",
+    "individual overrides and diagnostic flags",
     {
       PARK_TOOL: "0",
-      COMPACT_TOOL_DEFINITIONS: "0",
+      COMPACT_TOOL_DEFINITIONS: "1",
       TRIM_TOOL_RESULTS: "0",
       REUSE_TEXT_AGENT: "0",
       STABLE_PROMPT_PREFIX: "1",
@@ -124,7 +124,7 @@ it.each<
     },
     {
       parkTool: "0",
-      compactToolDefinitions: false,
+      compactToolDefinitions: true,
       trimToolResults: false,
       reuseTextAgent: false,
       stablePrefix: true,

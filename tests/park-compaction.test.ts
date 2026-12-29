@@ -115,7 +115,7 @@ it.each<
         splitUsage: true,
         deps: {
           compaction,
-          savings: { trimToolResults: true, compactToolDefinitions: true },
+          savings: { trimToolResults: true },
         },
         session: {
           compaction: {
