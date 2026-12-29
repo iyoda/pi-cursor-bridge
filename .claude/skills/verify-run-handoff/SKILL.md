@@ -1,6 +1,6 @@
 ---
 name: verify-run-handoff
-description: "Check that tool results continue the work in one place only and that a replacement Cursor Run waits until the old one has stopped, for every order of requests, aborts, session events, compaction and cleanup in a bounded model, and that the real code follows that model. Use before and after changing src/park-loop.ts, src/cursor-run.ts, the failure and cleanup paths of src/bridge.ts, respond() in src/provider.ts, resume() in src/tool-capture.ts, or the Pi events wired in src/index.ts."
+description: "Check that tool results continue the work in one place only and that a replacement Cursor Run waits until the old one has stopped, for every order of requests, aborts, session events, compaction and cleanup in a bounded model, and that the real code follows that model. Use before and after changing src/park-loop.ts, src/cursor-run.ts, the failure paths of src/bridge.ts, createRunOwner() in src/agent-owner.ts, respond() in src/provider.ts, resume() in src/tool-capture.ts, or the Pi events wired in src/index.ts."
 ---
 
 # Verify the Run handoff
@@ -13,19 +13,21 @@ While Pi executes tools, the bridge keeps the Cursor Run open ("parked"). This c
 
 ## Does my change touch this?
 
-| Code                  | What the model takes from it                                                                                                                                                                                                                                             |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `src/park-loop.ts`    | `prepare`, `restart`, `continueRun`, `compaction` → `Reserve`; `ticket.run` → `HookPasses`, `Launch`; `clear` → `Clear`; `beforeCompact`, `afterCompact` → `CompactionStarts`, `CompactionEnds`; `takeLoss` → `Lost`; `release`, `beginPrompt` → `Unstopped`, `accepted` |
-| `src/cursor-run.ts`   | `openRun`: `stop` → `Stop`; `failPending`, `invalidate` → `RunFails`, `LateCall`; `pause`, `resume` → `RunParks`, `HookPasses`                                                                                                                                           |
-| `src/bridge.ts`       | `drive`, `cleanup`, `reportFailure`, including which errors Pi can retry and `recordUnstopped` → `RunParks`, `RunFinishes`, `RunFails`, `CleanupEnds`                                                                                                                    |
-| `src/provider.ts`     | `respond`: the order of `prepare`, `onPayload`, `ticket.run`, and the `catch` block → `Ask`, `HookFails`, `AbortRequest`                                                                                                                                                 |
-| `src/tool-capture.ts` | `resume`: every call of the batch gets its own result → `batches[b].delivered`                                                                                                                                                                                           |
-| `src/index.ts`        | which Pi events call `clear`, `beginPrompt`, `beforeCompact` and `afterCompact` → `Ask`, `SessionEvent`, `CompactionStarts`, `CompactionEnds`. The replay loads the extension and fires these events.                                                                    |
+| Code                   | What the model takes from it                                                                                                                                                                                                                                             |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `src/park-loop.ts`     | `prepare`, `restart`, `continueRun`, `compaction` → `Reserve`; `ticket.run` → `HookPasses`, `Launch`; `clear` → `Clear`; `beforeCompact`, `afterCompact` → `CompactionStarts`, `CompactionEnds`; `takeLoss` → `Lost`; `release`, `beginPrompt` → `Unstopped`, `accepted` |
+| `src/cursor-run.ts`    | `openRun`: `stop` → `Stop`; `failPending`, `invalidate` → `RunFails`, `LateCall`; `pause`, `resume` → `RunParks`, `HookPasses`                                                                                                                                           |
+| `src/bridge.ts`        | `drive`, `reportFailure`, including which errors Pi can retry and `recordUnstopped` → `RunParks`, `RunFinishes`, `RunFails`, `CleanupEnds`                                                                                                                               |
+| `src/agent-owner.ts`   | `createRunOwner`: `cleanup`, `ended`, `unstopped` → `CleanupEnds`                                                                                                                                                                                                        |
+| `src/summary-watch.ts` | when an SDK summary or a failed observer calls `invalidate` → `RunFails`, `LateCall`                                                                                                                                                                                     |
+| `src/provider.ts`      | `respond`: the order of `prepare`, `onPayload`, `ticket.run`, and the `catch` block → `Ask`, `HookFails`, `AbortRequest`                                                                                                                                                 |
+| `src/tool-capture.ts`  | `resume`: every call of the batch gets its own result → `batches[b].delivered`                                                                                                                                                                                           |
+| `src/index.ts`         | which Pi events call `clear`, `beginPrompt`, `beforeCompact` and `afterCompact` → `Ask`, `SessionEvent`, `CompactionStarts`, `CompactionEnds`. The replay loads the extension and fires these events.                                                                    |
 
 **Last confirmed against the code at `7eec77c30ef85f8127674822a6d540df56c7ac94`.** List later changes with:
 
 ```sh
-git diff 7eec77c30ef85f8127674822a6d540df56c7ac94 -- src/park-loop.ts src/cursor-run.ts src/bridge.ts src/provider.ts src/tool-capture.ts src/index.ts
+git diff 7eec77c30ef85f8127674822a6d540df56c7ac94 -- src/park-loop.ts src/cursor-run.ts src/bridge.ts src/agent-owner.ts src/summary-watch.ts src/provider.ts src/tool-capture.ts src/index.ts
 ```
 
 Move this commit forward only after you have read that diff, the model describes the new code, and the check and its self-test pass. For an uncommitted change, leave it and say so in your report.

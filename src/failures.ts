@@ -153,6 +153,9 @@ export function formatFailure(
     : text;
 }
 
+export const redact = (value: unknown, secret: string) =>
+  formatFailure(value).split(secret).join("[REDACTED]");
+
 export function rateLimitDetails(value: unknown): string | undefined {
   if (!(value instanceof RateLimitError)) return undefined;
   const { retryAfterMs, rateLimit } = value;

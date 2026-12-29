@@ -13,7 +13,7 @@ CONSTANTS
 
 VARIABLES
   chain,         \* park-loop.ts: the Run that `chain` refers to, 0 before the first
-  run,           \* cursor-run.ts and bridge.ts: every Run ever opened
+  run,           \* cursor-run.ts, bridge.ts and agent-owner.ts: every Run ever opened
   slot,          \* provider.ts respond(): each Pi request in flight
   ckpt,          \* park-loop.ts: checkpoint
   compacting,    \* beforeCompact() waiting for the old Run to stop
@@ -265,7 +265,7 @@ Launch(s) ==
      /\ last' = <<"Launch", s>>
 
 (***************************************************************************)
-(* The SDK Run: bridge.ts drive(), failPending() and cleanup()             *)
+(* The SDK Run: bridge.ts drive(), failPending(); agent-owner.ts cleanup() *)
 (***************************************************************************)
 Server(r) == CHOOSE s \in Slots : slot[s].st = "running" /\ slot[s].run = r
 

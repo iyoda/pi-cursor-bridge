@@ -30,6 +30,7 @@ export function createToolCapture(
   const modelCalls = new Map<string, Omit<TokenUsage, "totalTokens">>();
   let accepting = true;
   let textOnly = false;
+  let resumed = false;
   let hookFailed = false;
   let conflictingCall = false;
   let repeatedModelCall = false;
@@ -333,7 +334,11 @@ export function createToolCapture(
       calls.length = verified = 0;
       return results;
     },
+    get resumed() {
+      return resumed;
+    },
     resume(values: SDKCustomToolResult[]) {
+      resumed = true;
       if (values.length !== executing.length)
         throw new Error("Incomplete Cursor tool result batch.");
       startBatch();
