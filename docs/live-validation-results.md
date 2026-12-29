@@ -4,7 +4,7 @@ These are point-in-time observations, not release guarantees. For today’s defa
 
 ## Coverage of the current `multi` path
 
-No new live inference was run for 0.2.7, 0.2.8 or 0.2.9. The observations below predate at least some of the current defaults. They are not an end-to-end validation of those defaults together.
+No new live inference was run for 0.2.7, 0.2.8 or 0.2.9. After 0.2.9, three probes checked [hidden helper calls](#hidden-helper-calls-in-tool-counts) in parallel batches of three to five on Grok. The other observations below predate at least some of the current defaults. They are not an end-to-end validation of those defaults together.
 
 | Scenario                            | Earlier live evidence                                                                                    | Offline coverage and remaining limits                                                                                                                                                                                                          |
 | ----------------------------------- | -------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -13,6 +13,21 @@ No new live inference was run for 0.2.7, 0.2.8 or 0.2.9. The observations below 
 | Delayed MCP delivery                | Incomplete event sequences motivated the tests. A missing event does not identify the cause or duration. | Six-second wait, changing deficits and missing pairs are tested offline.                                                                                                                                                                       |
 | Fork, session change and compaction | Earlier CLI RPC checks exercised branching and summarization outside the current parked path.            | Lifecycle events and real Pi sessions with a fake SDK cover ownership and usage splitting. Switching a live parked session in the CLI remains unverified.                                                                                      |
 | Pi summaries and SDK summaries      | Earlier compaction runs predate the isolated route.                                                      | Pi 1.12.0 with fake SDK responses covers manual, automatic, split-turn and branch summaries, and text-only completion after a verified internal SDK summary. Live quality, timing, reduced Thinking and observer drain latency are unverified. |
+
+## Hidden helper calls in tool counts
+
+**Passed 2026-12-30 (JST).** Pi 1.12.0, Cursor SDK 1.7.0, `cursor-sdk/grok-4.7-256k`, Thinking medium, `multi` with `PI_CURSOR_SDK_MAX_ROLLOVERS=0`. Two isolated synthetic probes with the same prompt, one SDK send each, no retries. A scratch copy of the SDK recorded the kind of every tool start, including the ones that it drops.
+
+| Enabled tools   | Hidden starts                    | Listed counts | Pi calls executed |
+| --------------- | -------------------------------- | ------------- | ----------------- |
+| `mcp` (before)  | One `get_mcp_tools`, listed as 1 | 1, 3, 4, 5    | 12 of 12          |
+| `mcp_tool_call` | None                             | 3, 4, 5       | 12 of 12          |
+
+The SDK reported 43,990 and 40,940 tokens for the two Runs. The helper call was alone in its step, so the first probe did not stop. A step that mixes it with Pi's calls was not observed live. Such a mix could explain three reported diagnostics, each with one call fewer than listed (`4/3`, `3/2` and `5/4`), but those diagnostics could not have shown a helper call.
+
+These two probes do not show that the model knows the tool parameters. The replay listed tool names only, the prompt named the one parameter, and in the second probe the model reported that its schema lookup was unavailable. The replay now carries the full definitions.
+
+A third probe on the same day tested that change with the same versions and model, one SDK send and no retry. The prompt described four parallel calls to two synthetic tools without naming any parameter. One tool takes an array of objects. The model used every parameter name correctly, including the nested ones. It made no hidden call, the server listed 4, and Pi executed 4 of 4 without a validation error. The SDK reported 16,897 tokens.
 
 ## Reported rollover prefix (not a live probe)
 
@@ -65,7 +80,7 @@ The dependent calls completed in one Run. The historical fixture produced a 16,5
 
 ## Configuration defaults: 16 KiB history, compact schemas and text reuse
 
-**Live on 2026-12-23 (JST).** Isolated lockfile build on Node 26.15.1, Pi 1.9.0, Cursor SDK 1.5.6, `cursor-sdk/auto`, Thinking off. Approved saved Pi credential, six SDK sends, one trial per arm in table order, no retries. All four fresh sessions returned the exact expected markers with no leftover bridge workspace. Each tool arm used the default `multi` handoff and one no-I/O tool. Each tool-free arm used two turns, with the second asking for the first marker without repeating it.
+**Live on 2026-12-23 (JST).** Isolated lockfile build on Node 26.15.1, Pi 1.9.0, Cursor SDK 1.5.6, `cursor-sdk/auto`, Thinking off. Compact schemas were the default at that time. Approved saved Pi credential, six SDK sends, one trial per arm in table order, no retries. All four fresh sessions returned the exact expected markers with no leftover bridge workspace. Each tool arm used the default `multi` handoff and one no-I/O tool. Each tool-free arm used two turns, with the second asking for the first marker without repeating it.
 
 | Probe         | Pi time (ms) | Prompt bytes per send | SDK input | Cache read | Uncached input | Output | Raw US cents | Charged US cents |
 | ------------- | -----------: | --------------------- | --------: | ---------: | -------------: | -----: | -----------: | ---------------: |

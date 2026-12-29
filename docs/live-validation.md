@@ -112,7 +112,7 @@ Running `/smoke-deny` again clears the block.
 
 ## Comparing Cursor SDK versions
 
-**Offline first.** Run `npm test -- sdk-contract batch-state tool-batches` in each checkout. CI checks the exact manifest, lockfile and installed SDK version and requires a matching `tests/fixtures/cursor-sdk/<version>/` directory. Keep earlier versions for regression tests. Review the public event types, synthetic step boundaries, listing widths, ordering of starts and callbacks, and the checkpoint wait. Add normalized cases for the candidate. Retained orders not observed on the candidate are synthetic there. Do not copy an observation label, raw SDK data or SDK code into a new record.
+**Offline first.** Run `npm test -- sdk-contract batch-state tool-batches` in each checkout. The contract test asks the installed SDK to resolve `mcp_tool_call`. It cannot show that the server still runs custom tools with that name alone, so include a tool round trip in the live check of a new SDK. CI checks the exact manifest, lockfile and installed SDK version and requires a matching `tests/fixtures/cursor-sdk/<version>/` directory. Keep earlier versions for regression tests. Review the public event types, synthetic step boundaries, listing widths, ordering of starts and callbacks, and the checkpoint wait. Add normalized cases for the candidate. Retained orders not observed on the candidate are synthetic there. Do not copy an observation label, raw SDK data or SDK code into a new record.
 
 A passing replay shows how the bridge interprets known events. It cannot detect every new order emitted by an SDK, measure checkpoint delays or prove a handoff is safe when all notifications arrive late. The [coverage table](live-validation-results.md#coverage-of-the-current-multi-path) distinguishes previous observations from open checks. A new live comparison requires separate approval and the budget checks above.
 
@@ -172,13 +172,13 @@ Rehearse `node scripts/tool-roundtrip.mjs --rehearse steer` and `node scripts/to
 
 ## Comparing configuration defaults
 
-Run `node scripts/tool-roundtrip.mjs --rehearse tools-full`, then repeat with `tools-default`, `text-full` and `text-default`. The two tool arms inject an identical completed synthetic turn with 33,120 bytes of old text and compare full replay fields against compact names plus the default 16 KiB cap, without changing the `multi` handoff. The text arms compare fresh Agents with a retained Agent and require exact marker recall. `text-default` must dispatch a delta. Each worker clears retained Agents before checking its private workspace.
+Run `node scripts/tool-roundtrip.mjs --rehearse tools-full`, then repeat with `tools-default`, `text-full` and `text-default`. The two tool arms inject an identical completed synthetic turn with 33,120 bytes of old text and compare full old results against the default 16 KiB cap, without changing the `multi` handoff. The text arms compare fresh Agents with a retained Agent and require exact marker recall. `text-default` must dispatch a delta. Each worker clears retained Agents before checking its private workspace.
 
 For a separately approved live comparison using the preconditions above, replace `--rehearse` with `--live` once per arm. Allow at most six SDK sends total (1 + 1 + 2 + 2) and a usage lookup per Agent. Stop on the first failure. Rehearsals never use a real credential.
 
 ## Comparing prompt layouts
 
-For the historical replay comparison, explicitly set `PI_CURSOR_SDK_PARK_TOOL=0`, `PI_CURSOR_SDK_TRIM_TOOL_RESULTS=0`, `PI_CURSOR_SDK_COMPACT_TOOL_DEFINITIONS=0` and `PI_CURSOR_SDK_REUSE_TEXT_AGENT=0` in both arms. Unset flags no longer reproduce that baseline.
+For the historical replay comparison, explicitly set `PI_CURSOR_SDK_PARK_TOOL=0`, `PI_CURSOR_SDK_TRIM_TOOL_RESULTS=0` and `PI_CURSOR_SDK_REUSE_TEXT_AGENT=0` in both arms. Unset flags no longer reproduce that baseline.
 
 After separate approval for live inference, use the same build, explicit `cursor-sdk/auto` and Thinking setting, synthetic inputs, and one fixed tool as above. Use fresh private directories for each arm and keep retry, auto-compaction, clipping, and compact tool definitions off. Enable `PI_CURSOR_SDK_PAYLOAD_METRICS=1` for both arms and set `PI_CURSOR_SDK_STABLE_PROMPT_PREFIX=1` only for the candidate. Use different fixed synthetic markers per arm to reduce cross-arm cache reuse; keep each marker and the rest of the input stable within its arm. Do not assume this guarantees a cold cache on Cursor's side.
 
