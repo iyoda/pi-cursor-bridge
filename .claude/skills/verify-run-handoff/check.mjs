@@ -51,11 +51,7 @@ async function findJava() {
   throw new Error("Java 11 or later is needed. Set JAVA to its path.");
 }
 
-const FINDINGS = [
-  "FindingToolUpdate.cfg",
-  "FindingSteering.cfg",
-  "FindingRetry.cfg",
-];
+const FINDINGS = ["FindingSteering.cfg", "FindingRetry.cfg"];
 
 let tools;
 /** Run TLC and return the promise that broke, if any, with its steps. */
@@ -238,6 +234,12 @@ const BREAKS = [
     to: "",
   },
   {
+    guard: "a tool update is not an instruction",
+    model: "tools",
+    from: 'messages.findLast(({ role }) => role !== "system")?.role',
+    to: "messages.at(-1)?.role",
+  },
+  {
     guard: "a parked batch is reserved by one request",
     model: "claim",
     from: "if (chain.claimed || !run.open || !batch)",
@@ -268,24 +270,22 @@ const BREAKS = [
   },
 ];
 async function selfTest(paths) {
-  for (const {
-    guard,
-    model,
-    file: changed = "src/park-loop.ts",
-    from,
-    to,
-    also,
-  } of BREAKS) {
-    if (model) {
-      const { violated } = await tlc("Promises.cfg", {
-        broken: model,
-        small: true,
-      });
+  const broken = await Promise.all(
+    BREAKS.map(
+      ({ model }) =>
+        model &&
+        tlc("Promises.cfg", { broken: model, small: true, threads: 2 }),
+    ),
+  );
+  for (const [
+    i,
+    { guard, file: changed = "src/park-loop.ts", from, to, also },
+  ] of BREAKS.entries()) {
+    if (broken[i])
       report(
-        Boolean(violated),
-        `Model without "${guard}": ${violated ?? "nothing fails"}`,
+        Boolean(broken[i].violated),
+        `Model without "${guard}": ${broken[i].violated ?? "nothing fails"}`,
       );
-    }
     const copy = await mkdtemp(join(root, "node_modules/.cache/run-handoff-"));
     try {
       for (const part of ["src", relative(root, here), "package.json"])

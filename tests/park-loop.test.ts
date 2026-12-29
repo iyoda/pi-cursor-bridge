@@ -235,6 +235,7 @@ describe("mismatched continuations", () => {
   it.each([
     ["nothing", "(parked/idle)", 101],
     ["tools", "(parked/idle)", 101],
+    ["instructions", "(parked/idle)", 101],
     ["history", "(history)", 0],
     ["result", "(batch)", 0],
     ["credential", "(identity)", 0],
@@ -252,7 +253,9 @@ describe("mismatched continuations", () => {
               timestamp: 0,
               toolsAdded: [tool("extra")],
             }
-          : user("adjust");
+          : edit === "instructions"
+            ? { role: "system" as const, content: "new", timestamp: 0 }
+            : user("adjust");
       const steered = resume(pi, edit, undefined, added);
       const repeated = resume(pi, "nothing", undefined, user("adjust"));
       await nextTurn();
@@ -299,6 +302,85 @@ describe("mismatched continuations", () => {
       });
       expect(pi.received).toEqual([]);
       expect(pi.sdk.log).toEqual(interrupted);
+    },
+  );
+
+  const added = { role: "system" as const, content: "", timestamp: 0 };
+  const extra = { ...added, toolsAdded: [tool("extra")] };
+  const removed = { ...added, toolsRemoved: [{ name: "test" }] };
+  it.each<[string, Ask[0][number], string, number]>([
+    ["added tools", extra, "nothing", 101],
+    ["removed tools", removed, "nothing", 101],
+    ["changed instructions", { ...added, content: "new" }, "nothing", 101],
+    ["added tools and a changed history", extra, "history", 0],
+  ])(
+    "starts nothing for results with %s after the lost Run is cleaned up",
+    async (_, update, edit, totalTokens) => {
+      const pi = await park(undefined, { timeoutMs: 100 });
+      await vi.waitFor(() => expect(pi.usages).toHaveLength(1));
+      const reply = await resume(pi, edit, undefined, update);
+      expect(reply.stopReason).toBe("error");
+      expect(reply.errorMessage).toContain(
+        edit === "history" ? "(history)" : "(parked/idle)",
+      );
+      expect(reply.usage.totalTokens).toBe(totalTokens);
+      expect(await resume(pi, "nothing", undefined, update)).toMatchObject({
+        stopReason: "error",
+        errorMessage: expect.stringContaining("(no-owner)"),
+        usage: { totalTokens: 0 },
+      });
+      expect(pi.received).toEqual([]);
+      expect(pi.sdk.log).toEqual(interrupted);
+    },
+  );
+
+  it("starts nothing for results with added tools when no Run is known", async () => {
+    const pi = await park();
+    await pi.parkLoop.clear();
+    const reply = await resume(pi, "nothing", undefined, extra);
+    expect(reply.stopReason).toBe("error");
+    expect(reply.errorMessage).toContain("(no-owner)");
+    expect(pi.sdk.log).toEqual(interrupted);
+  });
+
+  it.each([{}, single])(
+    "continues an instruction that is followed by added tools, with %j",
+    async (settings) => {
+      const pi = open(oneCall, settings);
+      const asked = [...pi.messages, extra];
+      const first = await pi.ask(asked);
+      expect(first.stopReason).toBe("toolUse");
+      expect(pi.sdk.log).toEqual(["send"]);
+      expect(await pi.ask([...asked, first, result(0)])).toMatchObject({
+        stopReason: "stop",
+      });
+      expect(pi.answered()).toEqual([0]);
+      expect(pi.sdk.log).toEqual(finished);
+    },
+  );
+
+  it.each<[string, ...Ask[0]]>([
+    ["nothing"],
+    ["changed instructions", { ...added, content: "new" }],
+    ["added tools", extra],
+  ])(
+    "continues the tool results of another provider, followed by %s",
+    async (_, ...update) => {
+      const { first } = await park();
+      const pi = open(oneCall, single);
+      const history: Ask[0] = [
+        ...pi.messages,
+        { ...first, provider: "other", model: "other" },
+        result(1),
+        ...update,
+      ];
+      const reply = await pi.ask(history);
+      expect(reply.stopReason).toBe("toolUse");
+      expect(await pi.ask([...history, reply, result(0)])).toMatchObject({
+        stopReason: "stop",
+      });
+      expect(pi.answered()).toEqual([0]);
+      expect(pi.sdk.log).toEqual(finished);
     },
   );
 

@@ -78,7 +78,7 @@ Reject(slots, s, r, rs, retryable) ==
 RetryOf(s, old) == [kind |-> slot[s].kind, b |-> slot[s].b, old |-> old]
 
 \* No other event can come between a settled promise and its callbacks.
-\* A Run that starts outside the loop ends the path.
+\* A Run that starts outside the loop, which only a self-test allows, ends the path.
 Quiet == \A s \in Slots : slot[s].st \notin {"ready", "outside"}
 
 (***************************************************************************)
@@ -92,15 +92,18 @@ Matches(b) ==
   /\ run[chain].batch # 0 /\ run[chain].batch = b
 RolloverDue == run[chain].batch # 0 /\ run[chain].due /\ run[chain].rollovers < MaxRollovers
 
+\* No instruction from the user follows the results.
+Unprompted(kind) == kind = "results" \/ (kind = "tools" /\ Break # "tools")
+
 TicketFor(kind, b) ==
-  IF Lost /\ (kind = "results" \/ (kind \in {"steer", "tools"} /\ Live)) THEN "none"
+  IF Lost /\ (Unprompted(kind) \/ (kind \in {"steer", "tools"} /\ Live)) THEN "none"
   ELSE IF Live THEN
     IF kind = "user" \/ ~Matches(b) THEN "none"
     ELSE IF kind # "results" \/ RolloverDue THEN "restart" ELSE "continue"
   ELSE IF ckpt.ready THEN
     IF kind # "user" /\ ckpt.b = b /\ ~run[ckpt.run].signalAborted THEN "compact" ELSE "none"
-  ELSE IF kind = "results" THEN "none"
-  ELSE IF kind = "tools" THEN "outside"  \* prepare() returns nothing
+  ELSE IF Unprompted(kind) THEN "none"
+  ELSE IF kind = "tools" THEN "outside"  \* only without the "tools" guard
   ELSE "new"
 
 Reserve(s, kind, b, auto, old) ==

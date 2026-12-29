@@ -6,6 +6,8 @@
 - Accept a tool batch when Cursor plans it in several consecutive steps before dispatching it. Such a batch was previously rejected with `step-boundary` or `listing-conflict`. No tool may start during those steps, the dispatched starts must carry a model-call ID that no plan used, and the dispatched count, starts and calls must still match one-to-one. The largest count applies to the tool limits.
 - Report why the Run was lost when steering or a tool update arrives before its cleanup ends. The error previously said only `restart` and omitted the usage of the lost Run.
 - Report the usage of a Run that is lost while Pi's next request is waiting to continue or replace it. The error previously showed a usage of 0. The usage is still omitted if that request itself is aborted or its payload hook fails.
+- Stop when Pi returns tool results together with a tool or instruction update, but without a new user instruction, after their Run is gone. The bridge previously sent those results to a new Run without saying that the first one was lost. The error gives the recorded reason and usage if the Run was lost during tool execution. Selecting another Cursor model while Pi executes tools now also stops this way; send a new instruction to continue with that model.
+- Keep the Run open while Pi executes tools after an instruction that is followed by a tool or instruction update, and after a switch from another provider during its tool execution. The first request worked before, but the next one stopped with `no-owner`.
 - Check the costs, input types and Thinking maps of saved models before restoring them. A damaged row is omitted until the next catalog refresh; intact rows still load. Unrecognized Thinking levels are ignored.
 
 ## [0.2.9]

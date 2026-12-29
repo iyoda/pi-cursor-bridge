@@ -79,7 +79,7 @@ function requestKey(
   ]);
 }
 
-function splitTrailingSteerOrToolChange(input: Input) {
+function splitTrailingUpdate(input: Input, anyInstructions = false) {
   const { messages } = input.context;
   let end = messages.length,
     users = 0,
@@ -89,7 +89,7 @@ function splitTrailingSteerOrToolChange(input: Input) {
     if (m.role === "user") users++;
     else if (
       m.role === "system" &&
-      (m.toolsAdded?.length || m.toolsRemoved?.length)
+      (anyInstructions || m.toolsAdded?.length || m.toolsRemoved?.length)
     )
       tools = true;
     else break;
@@ -108,7 +108,7 @@ function splitTrailingSteerOrToolChange(input: Input) {
     }),
   };
 }
-type Change = ReturnType<typeof splitTrailingSteerOrToolChange>;
+type Change = ReturnType<typeof splitTrailingUpdate>;
 
 function matchBatch(
   { model, context }: Input,
@@ -306,8 +306,12 @@ export function createParkLoop(
       retiring: run,
     });
   }
-  function compaction(input: Input, key: string, snapshot: Checkpoint) {
-    const change = splitTrailingSteerOrToolChange(input);
+  function compaction(
+    input: Input,
+    key: string,
+    snapshot: Checkpoint,
+    change: Change,
+  ) {
     if (
       !input.allowRestart ||
       snapshot.key !== (change?.key ?? key) ||
@@ -424,11 +428,12 @@ export function createParkLoop(
       const active = live();
       if (sessionId && active && active.sessionId !== sessionId)
         throw interrupted("session");
-      const last = input.context.messages.at(-1)?.role;
-      const change = active && splitTrailingSteerOrToolChange(input);
+      const { messages } = input.context;
+      const last = messages.findLast(({ role }) => role !== "system")?.role;
+      const change = splitTrailingUpdate(input);
       const lost = takeLoss();
-      if (lost && (change || last === "toolResult"))
-        rejectLoss(input, lost, change);
+      if (lost && ((active && change) || last === "toolResult"))
+        rejectLoss(input, lost, splitTrailingUpdate(input, true));
       const snapshot = checkpoint?.ready ? checkpoint : undefined;
       if (snapshot) checkpoint = undefined;
       if (
@@ -447,9 +452,16 @@ export function createParkLoop(
           return restart(input, active, key, change);
         return continueRun(input, key, active);
       }
-      if (snapshot) return compaction(input, key, snapshot);
-      if (last === "toolResult") throw interrupted("no-owner");
-      if (last === "user" && input.enabled) return newChain(input, key);
+      if (snapshot) return compaction(input, key, snapshot, change);
+      const caller = messages.findLast(({ role }) => role === "assistant");
+      if (
+        last === "toolResult" &&
+        caller?.role === "assistant" &&
+        caller.provider === input.model.provider
+      )
+        throw interrupted("no-owner");
+      if ((last === "user" || last === "toolResult") && input.enabled)
+        return newChain(input, key);
     },
   };
 }

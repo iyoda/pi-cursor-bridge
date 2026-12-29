@@ -34,7 +34,7 @@ Move this commit forward only after you have read that diff, the model describes
 ```sh
 npm ci                                                      # once
 node .claude/skills/verify-run-handoff/check.mjs              # about 1 minute
-node .claude/skills/verify-run-handoff/check.mjs --self-test  # about 90 seconds
+node .claude/skills/verify-run-handoff/check.mjs --self-test  # about 100 seconds
 ```
 
 It needs Java 11 or later. Set `JAVA` if it is not found. The first run downloads TLC 1.7.4 and verifies its checksum. Set `TLA2TOOLS` to use your own `tla2tools.jar`. Exit code 0 means that everything is as recorded here.
@@ -45,7 +45,7 @@ The check has three parts:
 2. **Code.** `replay.ts` performs the paths of a smaller model (`Replay.cfg`) on the real extension, with a fake SDK and a fake Pi. This part also runs when a promise fails. After every event it compares started, stopped and closed Runs, returned results, answers, and whether Pi would retry.
 3. **Known findings.** They must still fail. When one stops failing, the check tells you.
 
-`--self-test` also removes six guards from a copy of the code, three of them from the model too, and expects each removal to be noticed. Your files are not changed.
+`--self-test` also removes seven guards from a copy of the code, four of them from the model too, and expects each removal to be noticed. Your files are not changed.
 
 ## Read the result
 
@@ -86,13 +86,12 @@ For any TLC result, use the pstack `/statechart` skill (`/pstack:statechart` in 
 | `OpenRunIsReachable`        | The next request or session event can stop any open Run that can park.                                                                                                                         |
 | `NoStuckRequest`            | A request never waits for a Run that has already ended.                                                                                                                                        |
 | `ReplacementWaitsForStop`   | Steering, a tool update, a rollover or compaction replaces a Run only after a confirmed stop.                                                                                                  |
+| `LostResultsStartNothing`   | Tool results whose Run is gone start nothing, with or without a tool update, unless an instruction from the user follows them.                                                                 |
 | `ClearedRequestNeverStarts` | A request that waits while the session changes does not start a Run afterwards.                                                                                                                |
 
 ## Known findings
 
-**`LostResultsStartNothing`** (`FindingToolUpdate.cfg`): a Run is lost while Pi executes tools, the tool list changes, and Pi returns the results after the cleanup. `prepare` handles a last message that is a tool result or a user message, but here it is a system message, so it returns nothing. `respond` then sends the whole history, with the results, to a new Run outside the loop, and the user does not see that the first Run was lost. The same happens when no Run exists, for example after Pi restarts. The README promises that the bridge "does not start a new Run for that result".
-
-The other two have one cause. Once a Run has closed, `prepare` no longer knows whether its stop was confirmed, so a new Run can start while the SDK still reports the old one as `running`:
+These two have one cause. Once a Run has closed, `prepare` no longer knows whether its stop was confirmed, so a new Run can start while the SDK still reports the old one as `running`:
 
 - **`SteeringAfterLossWaitsForStop`** (`FindingSteering.cfg`): a Run is lost while Pi executes tools, its cancellation fails, and steering arrives after the cleanup.
 - **`RetryWaitsForStop`** (`FindingRetry.cfg`): `onPayload` times out on a steering request, the cancellation of the old Run fails, and Pi retries because the error says "timed out".
@@ -105,5 +104,5 @@ When you fix one, move its promise to `Promises.cfg` and `PromisesEvents.cfg` an
 
 - **Bounds.** 3 Runs, 2 batches, 2 requests in flight and 1 rollover. `Promises.cfg`: 4 requests and 1 other event. `PromisesEvents.cfg`: 3 requests and 4 other events. An abort, a hook failure, a session event, and the start and the end of a compaction each count as one event. Replay: 2 Runs, 3 requests and 2 events; it takes every different situation at least once, not every path.
 - **Assumption.** Promise callbacks finish before the next outside event. Two events in the same tick are not covered.
-- **Left out.** Which events make a tool batch complete (`batch-state.ts`), history, credential and tool comparison, late calls that wait for the next batch, tool limits, SDK summaries, text Agent reuse, usage accounting, `PARK_TOOL=0` and `1`, more than one session, a replacement that has no tools left (it runs outside the loop, like any request without tools), and the cleanup after a normal answer. The model starts a Run in one step. In the code, an abort while the Agent or the send is still pending counts as closed at once, and the late Run is cancelled when it appears, possibly beside the next Run.
+- **Left out.** Which events make a tool batch complete (`batch-state.ts`), history, credential and tool comparison, late calls that wait for the next batch, tool limits, SDK summaries, text Agent reuse, usage accounting, `PARK_TOOL=0` and `1`, more than one session, an instruction or steering message that is itself followed by a tool update, a replacement that has no tools left (it runs outside the loop, like any request without tools), and the cleanup after a normal answer. The model starts a Run in one step. In the code, an abort while the Agent or the send is still pending counts as closed at once, and the late Run is cancelled when it appears, possibly beside the next Run.
 - **The Cursor service.** The SDK is fake. Whether a cancelled Run really stops is not checked.

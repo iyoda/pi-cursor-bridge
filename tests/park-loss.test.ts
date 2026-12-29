@@ -1,7 +1,13 @@
 import { setImmediate as nextTurn } from "node:timers/promises";
 import type { RunResult } from "@cursor/sdk";
+import {
+  createAssistantMessageEventStream,
+  type AssistantMessage,
+} from "@earendil-works/pi-ai";
+import { Type } from "typebox";
 import { expect, it } from "vitest";
 import {
+  model,
   never,
   observeWithPi,
   piRetries,
@@ -274,3 +280,89 @@ it.each<
     );
   },
 );
+
+it("answers when the user selects a Cursor model while another provider's tool runs", async () => {
+  const other = { ...model, provider: "other", api: "other-api", id: "other" };
+  let select: (() => Promise<unknown>) | undefined;
+  await observeWithPi(
+    { wait: (turn) => turn.play("start:7/call:7/&/finish") },
+    {
+      session: {
+        model: other,
+        customTools: [
+          {
+            name: "observe",
+            label: "observe",
+            description: "synthetic",
+            parameters: Type.Object({ n: Type.Integer() }),
+            async execute() {
+              await select?.();
+              select = undefined;
+              return { content: [{ type: "text", text: "ok" }], details: {} };
+            },
+          },
+        ],
+      },
+      extend(pi) {
+        pi.registerProvider("other", {
+          name: "Other",
+          api: "other-api",
+          baseUrl: "https://other.invalid",
+          apiKey: "offline",
+          models: [other],
+          streamSimple() {
+            const stream = createAssistantMessageEventStream();
+            const message: AssistantMessage = {
+              role: "assistant",
+              api: other.api,
+              provider: other.provider,
+              model: other.id,
+              content: [
+                {
+                  type: "toolCall",
+                  id: "other-1",
+                  name: "observe",
+                  arguments: { n: 1 },
+                },
+              ],
+              usage: {
+                input: 0,
+                output: 0,
+                cacheRead: 0,
+                cacheWrite: 0,
+                totalTokens: 0,
+                cost: {
+                  input: 0,
+                  output: 0,
+                  cacheRead: 0,
+                  cacheWrite: 0,
+                  total: 0,
+                },
+              },
+              stopReason: "toolUse",
+              timestamp: 1,
+            };
+            stream.push({ type: "done", reason: "toolUse", message });
+            stream.end();
+            return stream;
+          },
+        });
+      },
+      prepare(session) {
+        select = () => session.setModel(model);
+      },
+    },
+    ({ last, sdk, session }) => {
+      expect(last.errorMessage).toBeUndefined();
+      expect(last).toMatchObject({
+        provider: "cursor-sdk",
+        stopReason: "stop",
+      });
+      expect(
+        session.messages.filter((m) => m.role === "toolResult"),
+      ).toHaveLength(2);
+      expect(sdk.returned()).toEqual([7]);
+      expect(sdk.log).toEqual(["send", "dispose"]);
+    },
+  );
+});
