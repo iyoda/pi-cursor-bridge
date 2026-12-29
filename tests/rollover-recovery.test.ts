@@ -1,7 +1,16 @@
 import { existsSync } from "node:fs";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { expect, it } from "vitest";
-import { observeWithPi, range, sorted, tokens, usageEntries } from "./kit.js";
+import {
+  observeWithPi,
+  range,
+  sorted,
+  tokens,
+  usageEntries,
+  skipWaits,
+} from "./kit.js";
+
+skipWaits();
 
 const contextWindow = 256000;
 const reserveTokens = 64644;

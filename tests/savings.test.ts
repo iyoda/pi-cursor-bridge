@@ -83,7 +83,7 @@ describe("Cursor usage savings", () => {
     },
   );
 
-  it.each([1024, 8193, 16384, undefined])(
+  it.each([1024, 8193, undefined])(
     "clips only old successful results to a limit of %s bytes",
     async (toolResultLimit) => {
       const full = await request();

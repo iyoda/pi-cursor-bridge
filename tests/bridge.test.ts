@@ -16,7 +16,15 @@ import {
 } from "../src/failures.js";
 import { runCompletion, type CompletionDependencies } from "../src/bridge.js";
 import type { CompletionRequest } from "../src/run-contract.js";
-import { fakeSdk, never, piRetries, tokens, tool, type Turn } from "./kit.js";
+import {
+  fakeSdk,
+  never,
+  piRetries,
+  tokens,
+  tool,
+  type Turn,
+  skipWaits,
+} from "./kit.js";
 
 const usage = tokens(10, 4, 2);
 const { totalTokens, ...counts } = usage;
@@ -78,6 +86,8 @@ function fakeTimers() {
 }
 
 describe("finished runs", () => {
+  skipWaits();
+
   it("streams text, closes the isolated agent and removes its workspace", async () => {
     const sdk = hello({
       async send(turn) {
@@ -294,6 +304,8 @@ describe("attempt metrics", () => {
 });
 
 describe("interrupted acquisition", () => {
+  skipWaits();
+
   it.each(["create", "send"] as const)(
     "returns on abort during %s, then cleans up a late success or failure",
     async (phase) => {
@@ -446,6 +458,8 @@ describe("idle timeout", () => {
 });
 
 describe("failed runs", () => {
+  skipWaits();
+
   it("rejects with the SDK RateLimitError itself so its details reach Pi", async () => {
     const limited = new RateLimitError("Too many requests", {
       code: "resource_exhausted",
@@ -586,6 +600,8 @@ describe("failed runs", () => {
 });
 
 describe("tool handoff", () => {
+  skipWaits();
+
   const start = async (turn: Turn) => {
     read(turn);
     await turn.start("id");
@@ -839,56 +855,58 @@ describe("tool handoff", () => {
       { ...captured, id: "second" },
     ]);
   });
+});
 
-  describe("without a marker", () => {
-    fakeTimers();
-    it.each<[string, (turn: Turn) => unknown, string]>([
-      [
-        "a delta that never returns",
-        async (turn) => {
-          await turn.text("Before ");
-          read(turn);
-          void turn.text("stalled");
-        },
-        "Before ",
-      ],
-      [
-        "text after the call",
-        async (turn) => {
-          read(turn);
-          await vi.advanceTimersByTimeAsync(900);
-          await turn.text("late");
-        },
-        "late",
-      ],
-    ])("hands off one second after %s", async (_label, send, text) => {
-      const ready = Promise.withResolvers<void>();
-      const sdk = capturing(async (turn) => {
-        await send(turn);
-        ready.resolve();
-      });
-      let settled = false;
-      const pending = complete(sdk, {
-        tools,
-        onDelta: async ({ update }) => {
-          if (update.type === "text-delta" && update.text === "stalled")
-            await never();
-        },
-      }).finally(() => {
-        settled = true;
-      });
-      await ready.promise;
-      for (let i = 0; i < 20; i++) await tick();
-      await vi.advanceTimersByTimeAsync(999);
-      expect(settled).toBe(false);
-      await vi.advanceTimersByTimeAsync(1);
-      expect(await pending).toMatchObject({ text, calls: [captured] });
-      expect(sdk.log).toEqual(["send", "cancel", "dispose"]);
+describe("without a marker", () => {
+  fakeTimers();
+  it.each<[string, (turn: Turn) => unknown, string]>([
+    [
+      "a delta that never returns",
+      async (turn) => {
+        await turn.text("Before ");
+        read(turn);
+        void turn.text("stalled");
+      },
+      "Before ",
+    ],
+    [
+      "text after the call",
+      async (turn) => {
+        read(turn);
+        await vi.advanceTimersByTimeAsync(900);
+        await turn.text("late");
+      },
+      "late",
+    ],
+  ])("hands off one second after %s", async (_label, send, text) => {
+    const ready = Promise.withResolvers<void>();
+    const sdk = capturing(async (turn) => {
+      await send(turn);
+      ready.resolve();
     });
+    let settled = false;
+    const pending = complete(sdk, {
+      tools,
+      onDelta: async ({ update }) => {
+        if (update.type === "text-delta" && update.text === "stalled")
+          await never();
+      },
+    }).finally(() => {
+      settled = true;
+    });
+    await ready.promise;
+    for (let i = 0; i < 20; i++) await tick();
+    await vi.advanceTimersByTimeAsync(999);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await pending).toMatchObject({ text, calls: [captured] });
+    expect(sdk.log).toEqual(["send", "cancel", "dispose"]);
   });
 });
 
 describe("replacement failures", () => {
+  skipWaits();
+
   const secret = "PRIVATE: 503 rate limit; overloaded; trace id";
   it.each([
     ["dispatch", "transport", "ECONNRESET"],

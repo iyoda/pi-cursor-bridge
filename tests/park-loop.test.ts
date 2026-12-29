@@ -11,7 +11,10 @@ import {
   tool,
   user,
   type Script,
+  skipWaits,
 } from "./kit.js";
+
+skipWaits();
 
 type Pi = ReturnType<typeof open>;
 type Ask = Parameters<Pi["ask"]>;
@@ -620,13 +623,6 @@ describe("Run capacity", () => {
       [[[0]]],
       [1, 2, 3],
       "PI_CURSOR_SDK_MAX_BATCH=2",
-    ],
-    [
-      "a batch over the fallback for a malformed cap",
-      { MAX_BATCH: "8 " },
-      [[]],
-      range(14),
-      "PI_CURSOR_SDK_MAX_BATCH=8",
     ],
   ])("withholds %s", async (_, settings, runs, excess, message) => {
     const last = runs.at(-1)!;

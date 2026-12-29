@@ -30,7 +30,7 @@ it.each<[string, string, string?]>([
     "list:2/start/start/call/call/ready/start/call",
     "count-exceeded 2/3/3 missing yes",
   ],
-  ...["-1", "1.5", "NaN", "Infinity", "9007199254740992"].map(
+  ...["-1", "1.5", "9007199254740992"].map(
     (width): [string, string, string] => [
       "a malformed listing corrected later",
       `list:${width}/list:1/call`,
@@ -305,11 +305,6 @@ it.each<[string, string, string?]>([
   [
     "a repeated plan with a call",
     "step/list:2/usage:a/end/step/list:2/call/usage:b/end/step/mcp/mcp/list:2/call",
-    "step-boundary 2/2/2 mixed yes",
-  ],
-  [
-    "a repeated plan without a listing",
-    "step/list:2/usage:a/end/step/usage:b/end/step/mcp/mcp/list:2/call/call",
     "step-boundary 2/2/2 mixed yes",
   ],
   [

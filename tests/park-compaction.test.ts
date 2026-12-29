@@ -9,7 +9,10 @@ import {
   range,
   usageEntries,
   type Turn,
+  skipWaits,
 } from "./kit.js";
+
+skipWaits();
 
 const output = "current observation " + "x".repeat(24000);
 const kind = ({ options, prompt }: Turn) =>

@@ -23,8 +23,8 @@ import type {
   SessionManager,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { setTimeout as delay } from "node:timers/promises";
-import { expect, vi } from "vitest";
+import { setImmediate as nextTurn } from "node:timers/promises";
+import { afterEach, beforeEach, expect, vi } from "vitest";
 import { runCompletion, type CompletionDependencies } from "../src/bridge.js";
 import { readConfig } from "../src/config.js";
 import { registerContextUsage } from "../src/context-usage.js";
@@ -81,6 +81,36 @@ export const never = () => new Promise<never>(() => {});
 export const range = (length: number, start = 0) =>
   Array.from({ length }, (_, i) => i + start);
 export const sorted = (numbers: number[]) => numbers.toSorted((a, b) => a - b);
+export const delay = (ms: number) =>
+  new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+export function skipWaits() {
+  let skipping: Promise<void> | undefined;
+  let stopped = false;
+  async function skip() {
+    for (let idle = 0; !stopped; idle++) {
+      await nextTurn();
+      const busy = process
+        .getActiveResourcesInfo()
+        .some((name) => name === "Immediate" || name.startsWith("FS"));
+      if (busy) idle = 0;
+      else if (idle >= 40) {
+        vi.advanceTimersToNextTimer();
+        idle = 0;
+      }
+    }
+  }
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    stopped = false;
+    skipping = skip();
+  });
+  afterEach(async () => {
+    stopped = true;
+    await skipping;
+    vi.useRealTimers();
+  });
+}
 export const piRetries = (errorMessage?: string) =>
   isRetryableAssistantError({
     stopReason: "error",
@@ -401,7 +431,6 @@ export async function observeWithPi(
   ) => Promise<void> | void,
 ) {
   const sdk = fakeSdk(script);
-  // vitest clears every vi.fn when a concurrent test starts.
   const usages: Noted<"noteUsage"> = [],
     traces: Noted<"noteTrace"> = [];
   const executed: number[] = [],
