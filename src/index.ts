@@ -45,6 +45,7 @@ export default function cursorSdkExtension(pi: ExtensionAPI): void {
       ? undefined
       : createParkLoop(config.parkTool === "multi", config.maxRollovers);
   if (parkLoop) {
+    pi.on("before_agent_start", parkLoop.beginPrompt);
     pi.on("agent_end", parkLoop.clear);
     pi.on("session_before_compact", parkLoop.beforeCompact);
     pi.on("session_compact", parkLoop.afterCompact);

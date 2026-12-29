@@ -5,7 +5,9 @@ import { describe, expect, it, vi } from "vitest";
 import {
   fakeSdk,
   gate,
+  never,
   openChat,
+  piRetries,
   range,
   tokens,
   tool,
@@ -383,6 +385,143 @@ describe("mismatched continuations", () => {
       expect(pi.sdk.log).toEqual(finished);
     },
   );
+
+  const adjusted = (pi: Parked): Ask[0] => [
+    ...pi.messages,
+    pi.first,
+    result(0),
+    user("adjust"),
+  ];
+  const unstopped: [string, Script][] = [
+    ["ignored", { cancel() {} }],
+    ["rejected", { cancel: () => Promise.reject(Error("cancel failed")) }],
+  ];
+  it.each(unstopped)(
+    "waits for a new instruction after a lost Run whose cancellation is %s",
+    async (_, script) => {
+      const pi = await park(script, { timeoutMs: 100 });
+      await vi.waitFor(() => expect(pi.usages).toHaveLength(1));
+      const steered = adjusted(pi);
+      const reply = await pi.ask(steered);
+      expect(reply.errorMessage).toContain("(parked/idle)");
+      expect(reply.usage.totalTokens).toBe(101);
+      expect(await pi.ask(steered, { toolChoice: "none" })).toMatchObject({
+        stopReason: "error",
+        errorMessage: expect.stringContaining("(unconfirmed)"),
+        usage: { totalTokens: 0 },
+      });
+      expect(pi.sdk.log).toEqual(interrupted);
+      pi.parkLoop.beginPrompt();
+      expect(await pi.ask([...steered, reply, user("continue")])).toMatchObject(
+        { stopReason: "stop" },
+      );
+      expect(pi.received).toEqual([]);
+      expect(pi.sdk.log).toEqual([...interrupted, ...finished]);
+    },
+  );
+
+  it.each(unstopped)(
+    "does not repeat steering after a hook timeout when the cancellation is %s",
+    async (_, script) => {
+      const pi = await park(script);
+      const steered = adjusted(pi);
+      const reply = await pi.ask(steered, { timeoutMs: 20, onPayload: never });
+      expect(piRetries(reply.errorMessage)).toBe(true);
+      await pi.parkLoop.clear();
+      const repeated = await pi.ask(steered);
+      expect(repeated.stopReason).toBe("error");
+      expect(repeated.errorMessage).toContain("(unconfirmed)");
+      expect(piRetries(repeated.errorMessage)).toBe(false);
+      expect(pi.sdk.log).toEqual(interrupted);
+    },
+  );
+
+  it("does not start steering with changed instructions beside a Run that may still work", async () => {
+    const pi = await park({ cancel() {} });
+    await pi.parkLoop.clear();
+    const steered = adjusted(pi).toSpliced(3, 0, { ...added, content: "new" });
+    const reply = await pi.ask(steered);
+    expect(reply.errorMessage).toContain("(unconfirmed)");
+    expect(pi.sdk.log).toEqual(interrupted);
+  });
+
+  it.each(["manual", "threshold"])(
+    "does not start steering after %s compaction could not stop the Run",
+    async (reason) => {
+      const pi = await park({ cancel() {} });
+      await pi.parkLoop.beforeCompact({ reason });
+      await pi.parkLoop.afterCompact({ reason });
+      const reply = await pi.ask(adjusted(pi));
+      expect(reply.errorMessage).toContain("(unconfirmed)");
+      expect(pi.sdk.log).toEqual(interrupted);
+    },
+  );
+
+  it("answers a request without tools while an unstopped Run is remembered", async () => {
+    const pi = await park({ cancel() {} });
+    await pi.parkLoop.clear();
+    const alone = [user("summarize")];
+    const refused = await pi.ask(alone, { toolChoice: "none" });
+    expect(refused.errorMessage).toContain("(unconfirmed)");
+    expect((await pi.ask(alone, {}, { tools: [] })).stopReason).toBe("stop");
+    const steered = await pi.ask(adjusted(pi), {}, { tools: [] });
+    expect(steered.errorMessage).toContain("(unconfirmed)");
+    expect(pi.sdk.log).toEqual([...interrupted, ...finished]);
+  });
+
+  it("does not start steering while a send that was aborted may still arrive", async () => {
+    const sending = gate();
+    const pi = await park({ send: (turn) => turn.n && sending.pass() });
+    const controller = new AbortController();
+    const reply = pi.ask(adjusted(pi), { signal: controller.signal });
+    await sending.reached;
+    controller.abort();
+    expect((await reply).stopReason).toBe("aborted");
+    const repeated = await pi.ask(adjusted(pi));
+    expect(repeated.errorMessage).toContain("(unconfirmed)");
+    expect(pi.sdk.count("send")).toBe(2);
+    sending.open();
+    await vi.waitFor(() => expect(pi.sdk.count("cancel")).toBe(2));
+  });
+
+  it.each<[string, (pi: Parked) => Ask[0]]>([
+    ["directly after the tool results", adjusted],
+    [
+      "after a summary of the tool results",
+      () => [user("checkpoint"), user("adjust")],
+    ],
+    [
+      "after the results of another provider's tools",
+      (pi) => adjusted({ ...pi, first: { ...pi.first, provider: "other" } }),
+    ],
+    [
+      "after an answer",
+      (pi) => [...pi.messages, { ...pi.first, content: [] }, user("next")],
+    ],
+  ])(
+    "starts a Run beside an unstopped one only for a new prompt, %s",
+    async (_, history) => {
+      const pi = await park({ cancel() {} });
+      await pi.parkLoop.beforeCompact({ reason: "threshold" });
+      const steered = await pi.ask(history(pi));
+      expect(steered.errorMessage).toContain("(unconfirmed)");
+      expect(pi.sdk.log).toEqual(interrupted);
+      pi.parkLoop.beginPrompt();
+      expect((await pi.ask(history(pi))).stopReason).toBe("stop");
+      expect(pi.sdk.log).toEqual([...interrupted, ...finished]);
+    },
+  );
+
+  it.each<[string, Script, Ask[1]?]>([
+    ["only the disposal failed", broken.cleanup!],
+    ["another session sends it", { cancel() {} }, { sessionId: "other" }],
+  ])("starts a new Run for steering when %s", async (_, script, options) => {
+    const pi = await park(script);
+    await pi.parkLoop.clear();
+    const reply = await pi.ask(adjusted(pi), options);
+    expect(reply.stopReason).toBe("stop");
+    expect(pi.sdk.log).toEqual([...interrupted, ...finished]);
+  });
 
   it("starts a new Run for steering that arrives after a lost Run is cleaned up", async () => {
     const pi = await park(undefined, { timeoutMs: 100 });

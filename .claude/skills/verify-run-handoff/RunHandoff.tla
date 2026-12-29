@@ -33,7 +33,8 @@ Kinds == {"user", "results", "steer", "tools"}  \* "tools": results, then a tool
 NoRun == [phase |-> "unused", why |-> "none", sdk |-> "none",
   aborted |-> FALSE, failed |-> FALSE, signalAborted |-> FALSE,
   resumed |-> FALSE, recovery |-> FALSE, rollovers |-> 0,
-  batch |-> 0, due |-> FALSE, claimed |-> FALSE, settled |-> FALSE]
+  batch |-> 0, due |-> FALSE, claimed |-> FALSE, settled |-> FALSE,
+  accepted |-> FALSE]  \* a new prompt came after this Run closed unstopped
 Idle == [st |-> "idle", ticket |-> "none", kind |-> "none", b |-> 0, old |-> 0, run |-> 0,
   auto |-> FALSE, stale |-> FALSE, cleared |-> FALSE, aborted |-> FALSE, confirmed |-> TRUE, retryable |-> FALSE]
 NoCkpt == [run |-> 0, b |-> 0, ready |-> FALSE]
@@ -95,11 +96,17 @@ RolloverDue == run[chain].batch # 0 /\ run[chain].due /\ run[chain].rollovers < 
 \* No instruction from the user follows the results.
 Unprompted(kind) == kind = "results" \/ (kind = "tools" /\ Break # "tools")
 
-TicketFor(kind, b) ==
+\* CursorRun.unstopped: the last Run closed, but the SDK may still work on it.
+Unstopped == /\ chain # 0 /\ ~Live /\ run[chain].sdk = "running"
+             /\ ~run[chain].accepted /\ Break # "unstopped"
+
+\* Until the user sends a new prompt, nothing starts beside such a Run.
+TicketFor(kind, b, auto) ==
   IF Lost /\ (Unprompted(kind) \/ (kind \in {"steer", "tools"} /\ Live)) THEN "none"
   ELSE IF Live THEN
     IF kind = "user" \/ ~Matches(b) THEN "none"
     ELSE IF kind # "results" \/ RolloverDue THEN "restart" ELSE "continue"
+  ELSE IF Unstopped /\ (kind # "user" \/ auto) THEN "none"
   ELSE IF ckpt.ready THEN
     IF kind # "user" /\ ckpt.b = b /\ ~run[ckpt.run].signalAborted THEN "compact" ELSE "none"
   ELSE IF Unprompted(kind) THEN "none"
@@ -107,8 +114,10 @@ TicketFor(kind, b) ==
   ELSE "new"
 
 Reserve(s, kind, b, auto, old) ==
-  LET ticket == TicketFor(kind, b)
-      settled == IF Lost THEN [run EXCEPT ![chain].settled = TRUE] ELSE run
+  LET ticket == TicketFor(kind, b, auto)
+      prompted == kind = "user" /\ ~auto /\ Unstopped  \* beginPrompt()
+      settled == [run EXCEPT ![IF chain = 0 THEN 1 ELSE chain] =
+                   [@ EXCEPT !.settled = @ \/ Lost, !.accepted = @ \/ prompted]]
       asked == [Idle EXCEPT !.st = "hook", !.ticket = ticket, !.kind = kind,
                             !.b = b, !.auto = auto, !.old = old]
   IN /\ ckpt' = NoCkpt
@@ -128,14 +137,14 @@ Reserve(s, kind, b, auto, old) ==
           /\ UNCHANGED compacting
 
 \* Bound: only reserve a start when MaxRuns still has room for it.
-Fits(kind, b) ==
-  \/ TicketFor(kind, b) \in {"none", "continue", "outside"}
+Fits(kind, b, auto) ==
+  \/ TicketFor(kind, b, auto) \in {"none", "continue", "outside"}
   \/ runs + Cardinality({s \in Slots : slot[s].st \in {"hook", "replacing"}
                                        /\ slot[s].ticket \notin {"continue", "outside"}}) < MaxRuns
 
 Ask(s, kind, b) ==
   /\ Quiet /\ slot[s].st = "idle" /\ \A t \in Slots : t < s => slot[t].st # "idle"
-  /\ asks < MaxAsks /\ Fits(kind, b)
+  /\ asks < MaxAsks /\ Fits(kind, b, FALSE)
   /\ IF kind = "user" THEN b = 0 ELSE b \in Batches /\ batches[b].run # 0
   /\ Reserve(s, kind, b, FALSE, IF b = 0 THEN 0 ELSE batches[b].run)
   /\ asks' = asks + 1 /\ retry' = NoRetry
@@ -145,11 +154,11 @@ Ask(s, kind, b) ==
 \* Pi repeats a failed request with the same messages.
 Retry(s) ==
   /\ Quiet /\ slot[s].st = "idle" /\ \A t \in Slots : t < s => slot[t].st # "idle"
-  /\ asks < MaxAsks /\ retry.kind # "none" /\ Fits(retry.kind, retry.b)
+  /\ asks < MaxAsks /\ retry.kind # "none" /\ Fits(retry.kind, retry.b, TRUE)
   /\ Reserve(s, retry.kind, retry.b, TRUE, retry.old)
   /\ asks' = asks + 1 /\ retry' = NoRetry
   /\ UNCHANGED <<chain, batches, runs, events, badStarts>>
-  /\ last' = <<"Ask", s, retry.kind, retry.b>>
+  /\ last' = <<"Retry", s, retry.kind, retry.b>>
 
 (***************************************************************************)
 (* ticket.run() in park-loop.ts, after Pi's onPayload hook                 *)
@@ -209,6 +218,8 @@ HookFails(s) ==
 \* newChain().run after the old Run, if any, has closed.
 Starter(t) == CASE t.ticket = "restart" -> "replacement"
                 [] t.ticket = "compact" -> "compaction"
+                \* The user has already sent a new prompt while the old Run may still work.
+                [] t.kind = "steer" /\ run[t.old].accepted -> "earlier results"
                 [] t.auto -> "retry"
                 [] t.kind = "steer" -> "steer after loss"
                 [] OTHER -> "new instruction"
@@ -385,7 +396,7 @@ ReplacementWaitsForStop == badStarts \cap {"replacement", "compaction"} = {}
 ClearedRequestNeverStarts == "cleared request" \notin badStarts
 \* Pi's automatic retry never runs beside the attempt it repeats.
 RetryWaitsForStop == "retry" \notin badStarts
-\* Steering that arrives after a lost Run was cleaned up also waits for the stop.
+\* Steering with the results of the last Run also waits for the stop after its cleanup.
 SteeringAfterLossWaitsForStop == "steer after loss" \notin badStarts
 \* Without an instruction from the user, tool results whose Run is gone start nothing.
 LostResultsStartNothing == "results without a Run" \notin badStarts

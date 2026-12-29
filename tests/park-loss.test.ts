@@ -366,3 +366,37 @@ it("answers when the user selects a Cursor model while another provider's tool r
     },
   );
 });
+
+it("answers the next prompt after a tool ends the turn and the Run cannot be stopped", async () => {
+  await observeWithPi(
+    {
+      cancel() {},
+      wait: (turn) =>
+        turn.n ? Promise.resolve() : turn.play("start:0/call:0/&/finish"),
+    },
+    {
+      session: {
+        customTools: [
+          {
+            name: "observe",
+            label: "observe",
+            description: "synthetic",
+            parameters: Type.Object({ n: Type.Integer() }),
+            execute: async () => ({
+              content: [{ type: "text", text: "ok" }],
+              details: {},
+              terminate: true,
+            }),
+          },
+        ],
+      },
+    },
+    async ({ session, sdk }) => {
+      expect(session.messages.at(-1)!.role).toBe("toolResult");
+      expect(sdk.log).toEqual(["send", "cancel", "dispose"]);
+      await session.prompt("Continue");
+      expect(session.messages.at(-1)).toMatchObject({ stopReason: "stop" });
+      expect(sdk.count("send")).toBe(2);
+    },
+  );
+});

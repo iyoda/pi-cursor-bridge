@@ -51,7 +51,7 @@ async function findJava() {
   throw new Error("Java 11 or later is needed. Set JAVA to its path.");
 }
 
-const FINDINGS = ["FindingSteering.cfg", "FindingRetry.cfg"];
+const FINDINGS = [];
 
 let tools;
 /** Run TLC and return the promise that broke, if any, with its steps. */
@@ -234,10 +234,23 @@ const BREAKS = [
     to: "",
   },
   {
+    guard: "a new prompt may start beside an unstopped Run",
+    file: "src/index.ts",
+    from: 'pi.on("before_agent_start", parkLoop.beginPrompt);',
+    to: "",
+  },
+  {
     guard: "a tool update is not an instruction",
     model: "tools",
     from: 'messages.findLast(({ role }) => role !== "system")?.role',
     to: "messages.at(-1)?.role",
+  },
+  {
+    guard: "steering waits for the stop of a Run that has closed",
+    model: "unstopped",
+    from: `if (unstopped && (update || replay.tools.length))
+        throw interrupted("unconfirmed");`,
+    to: "",
   },
   {
     guard: "a parked batch is reserved by one request",

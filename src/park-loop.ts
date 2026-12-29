@@ -266,13 +266,16 @@ export function createParkLoop(
   let checkpoint: (Checkpoint & { ready: boolean }) | undefined;
   const live = () => (chain?.run.closed ? undefined : chain);
 
+  function release(owner?: Chain) {
+    if (chain === owner && !owner?.run.unstopped) chain = undefined;
+  }
   async function clear() {
     const owner = chain;
     if (owner) owner.lossSettled = true;
     checkpoint = undefined;
     epoch++;
     if (live()) await owner!.run.stop();
-    if (chain === owner) chain = undefined;
+    release(owner);
   }
   function takeLoss() {
     const loss = chain?.run.loss;
@@ -386,6 +389,9 @@ export function createParkLoop(
   return {
     multi,
     clear,
+    beginPrompt() {
+      if (!live()) chain = undefined;
+    },
     async clearRequest(sessionId?: string) {
       const owner = live() ?? checkpoint;
       if (owner && sessionId && owner.sessionId !== sessionId) return;
@@ -401,7 +407,7 @@ export function createParkLoop(
       const resumable =
         batch && !owner.claimed && !run.failure && run.open ? batch : undefined;
       const confirmed = await run.stop();
-      if (chain === owner) chain = undefined;
+      release(owner);
       if (epoch === generation && confirmed && resumable)
         checkpoint = {
           sessionId,
@@ -431,9 +437,17 @@ export function createParkLoop(
       const { messages } = input.context;
       const last = messages.findLast(({ role }) => role !== "system")?.role;
       const change = splitTrailingUpdate(input);
+      const update = splitTrailingUpdate(input, true);
+      const unstopped =
+        !active && chain?.sessionId === sessionId && chain?.run.unstopped;
       const lost = takeLoss();
-      if (lost && ((active && change) || last === "toolResult"))
-        rejectLoss(input, lost, splitTrailingUpdate(input, true));
+      if (
+        lost &&
+        (last === "toolResult" || (update && (unstopped || (active && change))))
+      )
+        rejectLoss(input, lost, update);
+      if (unstopped && (update || replay.tools.length))
+        throw interrupted("unconfirmed");
       const snapshot = checkpoint?.ready ? checkpoint : undefined;
       if (snapshot) checkpoint = undefined;
       if (

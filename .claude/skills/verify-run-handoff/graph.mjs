@@ -84,7 +84,7 @@ function situation(from, to) {
     to.last[0] === "AbortTools"
       ? name(to.last[1])
       : 0,
-    to.last[0] === "Ask" ? batch(to.last[3]) : 0,
+    ["Ask", "Retry"].includes(to.last[0]) ? batch(to.last[3]) : 0,
     current && { ...current, batch: current.batch > 0 },
     slot.map((s) => ({
       ...s,

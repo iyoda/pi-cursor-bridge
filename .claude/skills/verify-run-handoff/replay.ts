@@ -237,6 +237,9 @@ function openWorld() {
     const run = runs[Number(id) - 1];
     switch (event) {
       case "Ask":
+        if (detail === "user") await fire("before_agent_start");
+        return ask(Number(id), String(detail), Number(b));
+      case "Retry":
         return ask(Number(id), String(detail), Number(b));
       case "HookPasses":
         return slots[Number(id)]!.hook.resolve(undefined);

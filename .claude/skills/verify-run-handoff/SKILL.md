@@ -13,13 +13,13 @@ While Pi executes tools, the bridge keeps the Cursor Run open ("parked"). This c
 
 ## Does my change touch this?
 
-| Code                | What the model takes from it                                                                                                                                                                                         |
-| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `src/park-loop.ts`  | `prepare`, `restart`, `continueRun`, `compaction` → `Reserve`; `ticket.run` → `HookPasses`, `Launch`; `clear` → `Clear`; `beforeCompact`, `afterCompact` → `CompactionStarts`, `CompactionEnds`; `takeLoss` → `Lost` |
-| `src/cursor-run.ts` | `openRun`: `stop` → `Stop`; `failPending`, `invalidate` → `RunFails`, `LateCall`; `pause`, `resume` → `RunParks`, `HookPasses`                                                                                       |
-| `src/bridge.ts`     | `drive`, `cleanup`, `reportFailure`, including which errors Pi can retry → `RunParks`, `RunFinishes`, `RunFails`, `CleanupEnds`                                                                                      |
-| `src/provider.ts`   | `respond`: the order of `prepare`, `onPayload`, `ticket.run`, and the `catch` block → `Ask`, `HookFails`, `AbortRequest`                                                                                             |
-| `src/index.ts`      | which Pi events call `clear`, `beforeCompact` and `afterCompact` → `SessionEvent`, `CompactionStarts`, `CompactionEnds`. The replay loads the extension and fires these events.                                      |
+| Code                | What the model takes from it                                                                                                                                                                                                                                             |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `src/park-loop.ts`  | `prepare`, `restart`, `continueRun`, `compaction` → `Reserve`; `ticket.run` → `HookPasses`, `Launch`; `clear` → `Clear`; `beforeCompact`, `afterCompact` → `CompactionStarts`, `CompactionEnds`; `takeLoss` → `Lost`; `release`, `beginPrompt` → `Unstopped`, `accepted` |
+| `src/cursor-run.ts` | `openRun`: `stop` → `Stop`; `failPending`, `invalidate` → `RunFails`, `LateCall`; `pause`, `resume` → `RunParks`, `HookPasses`                                                                                                                                           |
+| `src/bridge.ts`     | `drive`, `cleanup`, `reportFailure`, including which errors Pi can retry and `recordUnstopped` → `RunParks`, `RunFinishes`, `RunFails`, `CleanupEnds`                                                                                                                    |
+| `src/provider.ts`   | `respond`: the order of `prepare`, `onPayload`, `ticket.run`, and the `catch` block → `Ask`, `HookFails`, `AbortRequest`                                                                                                                                                 |
+| `src/index.ts`      | which Pi events call `clear`, `beginPrompt`, `beforeCompact` and `afterCompact` → `Ask`, `SessionEvent`, `CompactionStarts`, `CompactionEnds`. The replay loads the extension and fires these events.                                                                    |
 
 **Last confirmed against the code at `93197cddf3dddc7f22f523361cea1c5dec56cb19`.** List later changes with:
 
@@ -43,9 +43,9 @@ The check has three parts:
 
 1. **Model.** TLC checks every order of events in `RunHandoff.tla`, within the bounds in `Promises.cfg` (more requests) and `PromisesEvents.cfg` (more aborts, session events and compaction).
 2. **Code.** `replay.ts` performs the paths of a smaller model (`Replay.cfg`) on the real extension, with a fake SDK and a fake Pi. This part also runs when a promise fails. After every event it compares started, stopped and closed Runs, returned results, answers, and whether Pi would retry.
-3. **Known findings.** They must still fail. When one stops failing, the check tells you.
+3. **Known findings.** Problems that are recorded but not fixed must still fail. When one stops failing, the check tells you. There are none now.
 
-`--self-test` also removes seven guards from a copy of the code, four of them from the model too, and expects each removal to be noticed. Your files are not changed.
+`--self-test` also removes nine guards from a copy of the code, five of them from the model too, and expects each removal to be noticed. Your files are not changed.
 
 ## Read the result
 
@@ -56,18 +56,18 @@ The check has three parts:
 - **"The model breaks ..."**: the described design breaks a promise. First make sure that the code and the model agree, because otherwise the steps may not exist in the code. Follow the steps in the code. If each can happen, it is a bug, so report it. If one cannot, the model is wrong, so correct that action.
 - **Any other error**: the check did not run. That is not a pass.
 
-For any TLC result, use the pstack `/statechart` skill (`/pstack:statechart` in Claude Code) with `RunHandoff.tla`, the matching `.cfg`, and `view.ts` as its view. It tells each broken promise as its shortest path in plain words. It draws the whole chart only for small models such as `FindingSteering.cfg`; to see a chart of the others, reduce the bounds in a copy. If it cannot find TLC, this check keeps its download at `node_modules/.cache/verify-run-handoff/tla2tools-1.7.4.jar`.
+For any TLC result, use the pstack `/statechart` skill (`/pstack:statechart` in Claude Code) with `RunHandoff.tla`, the matching `.cfg`, and `view.ts` as its view. It tells each broken promise as its shortest path in plain words. It draws the whole chart only for small models; to see a chart, reduce the bounds in a copy. If it cannot find TLC, this check keeps its download at `node_modules/.cache/verify-run-handoff/tla2tools-1.7.4.jar`.
 
-| Event                            | Meaning                                                                                                                                                                                                              |
-| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Ask s kind b`                   | Pi sends request `s`: a `user` instruction, the `results` of batch `b`, or those results followed by a steering message (`steer`) or by a changed tool list (`tools`). A repeated `Ask` can be Pi's automatic retry. |
-| `HookPasses s`, `HookFails s`    | `onPayload` accepts request `s`, or times out                                                                                                                                                                        |
-| `Launch s`                       | the end of `newChain().run`: a Run starts or is refused                                                                                                                                                              |
-| `RunParks r due`                 | Run `r` hands a batch to Pi; `due` means that the rollover threshold is reached                                                                                                                                      |
-| `RunFails r sdk`                 | Run `r` ends by itself (`stopped`), or `wait()` rejects while the Run may go on (`running`)                                                                                                                          |
-| `LateCall r`                     | a parked Run repeats a tool call, so the bridge stops it                                                                                                                                                             |
-| `CleanupEnds r outcome`          | cancellation and disposal of Run `r` end                                                                                                                                                                             |
-| `AbortRequest s`, `AbortTools r` | the user aborts a request, or aborts while Pi executes the tools of Run `r`                                                                                                                                          |
+| Event                            | Meaning                                                                                                                                                                                                  |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Ask s kind b`, `Retry s kind b` | Pi sends request `s`: a new prompt (`user`), the `results` of batch `b`, or those results followed by a steering message (`steer`) or by a changed tool list (`tools`). `Retry` is Pi's automatic retry. |
+| `HookPasses s`, `HookFails s`    | `onPayload` accepts request `s`, or times out                                                                                                                                                            |
+| `Launch s`                       | the end of `newChain().run`: a Run starts or is refused                                                                                                                                                  |
+| `RunParks r due`                 | Run `r` hands a batch to Pi; `due` means that the rollover threshold is reached                                                                                                                          |
+| `RunFails r sdk`                 | Run `r` ends by itself (`stopped`), or `wait()` rejects while the Run may go on (`running`)                                                                                                              |
+| `LateCall r`                     | a parked Run repeats a tool call, so the bridge stops it                                                                                                                                                 |
+| `CleanupEnds r outcome`          | cancellation and disposal of Run `r` end                                                                                                                                                                 |
+| `AbortRequest s`, `AbortTools r` | the user aborts a request, or aborts while Pi executes the tools of Run `r`                                                                                                                              |
 
 ## Change the model with the code
 
@@ -79,30 +79,28 @@ For any TLC result, use the pstack `/statechart` skill (`/pstack:statechart` in 
 
 ## Promises
 
-| Name in the model           | In plain words                                                                                                                                                                                 |
-| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ResultsUsedOnce`           | The bridge itself uses the results of a batch once: it returns them to their Run, or starts one replacement with them. A later instruction from the user can still send them again as history. |
-| `OneOpenRun`                | The loop never has two Runs open that can park. A Run counts as closed when the bridge has finished its cleanup, even if the stop is unconfirmed.                                              |
-| `OpenRunIsReachable`        | The next request or session event can stop any open Run that can park.                                                                                                                         |
-| `NoStuckRequest`            | A request never waits for a Run that has already ended.                                                                                                                                        |
-| `ReplacementWaitsForStop`   | Steering, a tool update, a rollover or compaction replaces a Run only after a confirmed stop.                                                                                                  |
-| `LostResultsStartNothing`   | Tool results whose Run is gone start nothing, with or without a tool update, unless an instruction from the user follows them.                                                                 |
-| `ClearedRequestNeverStarts` | A request that waits while the session changes does not start a Run afterwards.                                                                                                                |
+| Name in the model               | In plain words                                                                                                                                                                                 |
+| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ResultsUsedOnce`               | The bridge itself uses the results of a batch once: it returns them to their Run, or starts one replacement with them. A later instruction from the user can still send them again as history. |
+| `OneOpenRun`                    | The loop never has two Runs open that can park. A Run counts as closed when the bridge has finished its cleanup, even if the stop is unconfirmed.                                              |
+| `OpenRunIsReachable`            | The next request or session event can stop any open Run that can park.                                                                                                                         |
+| `NoStuckRequest`                | A request never waits for a Run that has already ended.                                                                                                                                        |
+| `ReplacementWaitsForStop`       | Steering, a tool update, a rollover or compaction replaces a Run only after a confirmed stop.                                                                                                  |
+| `LostResultsStartNothing`       | Tool results whose Run is gone start nothing, with or without a tool update, unless an instruction from the user follows them.                                                                 |
+| `SteeringAfterLossWaitsForStop` | Steering with the results of the last Run does not start a Run while that one may still work, even after its cleanup.                                                                          |
+| `RetryWaitsForStop`             | A request that Pi repeats by itself does not start a Run while the Run of the failed attempt may still work.                                                                                   |
+| `ClearedRequestNeverStarts`     | A request that waits while the session changes does not start a Run afterwards.                                                                                                                |
 
 ## Known findings
 
-These two have one cause. Once a Run has closed, `prepare` no longer knows whether its stop was confirmed, so a new Run can start while the SDK still reports the old one as `running`:
+None at the moment.
 
-- **`SteeringAfterLossWaitsForStop`** (`FindingSteering.cfg`): a Run is lost while Pi executes tools, its cancellation fails, and steering arrives after the cleanup.
-- **`RetryWaitsForStop`** (`FindingRetry.cfg`): `onPayload` times out on a steering request, the cancellation of the old Run fails, and Pi retries because the error says "timed out".
-
-The old Run can no longer make Pi execute tools, because its tool calls are rejected. It may still use tokens. `docs/architecture.md` documents a new Run after cleanup, but not the unconfirmed case. A new instruction from the user after an unconfirmed stop also starts a Run. That is documented, so no promise covers it.
-
-When you fix one, move its promise to `Promises.cfg` and `PromisesEvents.cfg` and to the table above, and remove its `.cfg` file and its entry in `check.mjs`.
+To record one, write its promise in `RunHandoff.tla` and put it alone in a small `Finding….cfg`. Add that file to `FINDINGS` in `check.mjs`, and describe here how it happens and what it costs. When you fix one, move its promise to `Promises.cfg` and `PromisesEvents.cfg` and to the table above, and remove its `.cfg` file and its entry in `check.mjs`.
 
 ## What a pass does not cover
 
 - **Bounds.** 3 Runs, 2 batches, 2 requests in flight and 1 rollover. `Promises.cfg`: 4 requests and 1 other event. `PromisesEvents.cfg`: 3 requests and 4 other events. An abort, a hook failure, a session event, and the start and the end of a compaction each count as one event. Replay: 2 Runs, 3 requests and 2 events; it takes every different situation at least once, not every path.
+- **Allowed on purpose.** After an unconfirmed stop, a new prompt from the user or an extension starts a Run, possibly beside the old one. So does a request without tools that does not follow tool results, such as a summary for a bug report. Pi's `before_agent_start` event tells a new prompt from steering and retries. After that prompt the old Run is forgotten, so older steering that arrives still later is not refused. Pi sends one request at a time, so only the user can cause that, by going back in the session tree.
 - **Assumption.** Promise callbacks finish before the next outside event. Two events in the same tick are not covered.
-- **Left out.** Which events make a tool batch complete (`batch-state.ts`), history, credential and tool comparison, late calls that wait for the next batch, tool limits, SDK summaries, text Agent reuse, usage accounting, `PARK_TOOL=0` and `1`, more than one session, an instruction or steering message that is itself followed by a tool update, a replacement that has no tools left (it runs outside the loop, like any request without tools), and the cleanup after a normal answer. The model starts a Run in one step. In the code, an abort while the Agent or the send is still pending counts as closed at once, and the late Run is cancelled when it appears, possibly beside the next Run.
+- **Left out.** Which events make a tool batch complete (`batch-state.ts`), history, credential and tool comparison, late calls that wait for the next batch, tool limits, SDK summaries, text Agent reuse, usage accounting, `PARK_TOOL=0` and `1`, more than one session, an instruction or steering message that is itself followed by a tool update, a new prompt directly after tool results or after a summary of them (both are tested in `tests/park-loop.test.ts`), a replacement that has no tools left (it runs outside the loop, like any request without tools), and the cleanup after a normal answer. The model starts a Run in one step. In the code, an abort while the Agent or the send is still pending counts as closed at once, and the late Run is cancelled when it appears, possibly beside the next Run.
 - **The Cursor service.** The SDK is fake. Whether a cancelled Run really stops is not checked.

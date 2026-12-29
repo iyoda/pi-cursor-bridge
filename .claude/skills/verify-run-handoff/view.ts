@@ -60,9 +60,9 @@ export function step(_action: string, from: Vars, to: Vars) {
   const { 1: event, 3: detail } = to.last;
   switch (event) {
     case "Ask":
-      return from.retry.kind === "none"
-        ? asks[String(detail)]
-        : `${asks[String(detail)]}, perhaps as a retry`;
+      return asks[String(detail)];
+    case "Retry":
+      return `${asks[String(detail)]}, as an automatic retry`;
     case "HookPasses":
       return "the request passes the payload hook";
     case "HookFails":
