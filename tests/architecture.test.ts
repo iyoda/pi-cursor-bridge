@@ -1,54 +1,42 @@
 import { join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import ts from "typescript";
-import { expect, it } from "vitest";
+import { SyntaxKind } from "typescript/ast";
+import {
+  isImportDeclaration,
+  isInterfaceDeclaration,
+  isStringLiteralLikeNode,
+  isTypeAliasDeclaration,
+} from "typescript/ast/is";
+import { API } from "typescript/sync";
+import { afterAll, expect, it } from "vitest";
 
 const root = fileURLToPath(new URL("../src/", import.meta.url));
-const config = ts.getParsedCommandLineOfConfigFile(
-  join(root, "../tsconfig.json"),
-  {},
-  {
-    ...ts.sys,
-    onUnRecoverableConfigFileDiagnostic(error) {
-      throw new Error(ts.flattenDiagnosticMessageText(error.messageText, "\n"));
-    },
-  },
-);
-if (!config || config.errors.length)
+const api = new API();
+afterAll(() => api.close());
+const config = api.parseConfigFile(join(root, "../tsconfig.json"));
+if (config.errors.length)
   throw new Error("Cannot load tsconfig.json for the dependency check");
 
 const options = { ...config.options, types: [], noLib: true };
 
 function sourceGraph(directory: string, rootNames: string[]) {
-  const host = ts.createCompilerHost(options);
+  const program = api.createProgram(rootNames, options);
   const graph = new Map<string, string[]>();
   const key = (file: string) => relative(directory, file).split(sep).join("/");
-  host.resolveModuleNameLiterals = (imports, file, ref, opts, source) => {
-    const deps: string[] = [];
-    graph.set(key(file), deps);
-    return imports.map((spec) => {
-      const mode = ts.getModeForUsageLocation(source, spec, opts);
-      const result = ts.resolveModuleName(
-        spec.text,
-        file,
-        opts,
-        host,
-        undefined,
-        ref,
-        mode,
-      );
-      const target = result.resolvedModule;
-      if (!target || target.isExternalLibraryImport) {
-        if (!target && spec.text.startsWith("."))
-          throw new Error(`Unresolved ${spec.text} in ${key(file)}`);
-        deps.push(target?.packageId?.name ?? spec.text);
-        return { resolvedModule: undefined };
-      }
-      deps.push(key(target.resolvedFileName));
-      return result;
+  for (const file of program.getSourceFileNames()) {
+    const source = program.getSourceFile(file)!;
+    if (program.isSourceFileFromExternalLibrary(source)) continue;
+    const specs = [...source.imports, ...source.moduleAugmentations];
+    const deps = specs.filter(isStringLiteralLikeNode).map((spec) => {
+      const target = program.getResolvedModuleFromModuleSpecifier(spec, file);
+      if (target && !target.isExternalLibraryImport)
+        return key(target.resolvedFileName);
+      if (!target && spec.text.startsWith("."))
+        throw new Error(`Unresolved ${spec.text} in ${key(file)}`);
+      return target?.packageId?.name ?? spec.text;
     });
-  };
-  const program = ts.createProgram({ rootNames, options, host });
+    graph.set(key(file), deps);
+  }
   return { graph, program };
 }
 
@@ -111,9 +99,10 @@ it("keeps the Run contract type-only and its consumers independent", () => {
   const file = program.getSourceFile(join(root, contract))!;
   for (const node of file.statements) {
     expect(
-      ts.isInterfaceDeclaration(node) ||
-        ts.isTypeAliasDeclaration(node) ||
-        (ts.isImportDeclaration(node) && node.importClause?.isTypeOnly),
+      isInterfaceDeclaration(node) ||
+        isTypeAliasDeclaration(node) ||
+        (isImportDeclaration(node) &&
+          node.importClause?.phaseModifier === SyntaxKind.TypeKeyword),
       node.getText(file),
     ).toBe(true);
   }
