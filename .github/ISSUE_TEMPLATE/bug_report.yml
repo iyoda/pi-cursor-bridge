@@ -22,7 +22,7 @@ body:
     attributes:
       label: Environment
       description: Versions of Node, Pi, this package, and the Cursor SDK
-      placeholder: Node 22.19.0 / Pi 1.12.0 / pi-cursor-bridge 0.2.9 / @cursor/sdk 1.7.0
+      placeholder: Node 22.19.0 / Pi 1.12.0 / pi-cursor-bridge 0.2.10 / @cursor/sdk 1.7.0
     validations:
       required: true
   - type: textarea

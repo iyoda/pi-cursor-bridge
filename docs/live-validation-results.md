@@ -4,7 +4,7 @@ These are point-in-time observations, not release guarantees. For today’s defa
 
 ## Coverage of the current `multi` path
 
-No new live inference was run for 0.2.7, 0.2.8 or 0.2.9. After 0.2.9, three probes checked [hidden helper calls](#hidden-helper-calls-in-tool-counts) in parallel batches of three to five on Grok. The other observations below predate at least some of the current defaults. They are not an end-to-end validation of those defaults together.
+No new live inference was run for 0.2.7, 0.2.8 or 0.2.9. For 0.2.10, three probes checked [hidden helper calls](#hidden-helper-calls-in-tool-counts) in parallel batches of three to five on Grok. The other observations below predate at least some of the current defaults. They are not an end-to-end validation of those defaults together.
 
 | Scenario                            | Earlier live evidence                                                                                    | Offline coverage and remaining limits                                                                                                                                                                                                          |
 | ----------------------------------- | -------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

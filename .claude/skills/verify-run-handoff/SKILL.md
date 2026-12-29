@@ -24,10 +24,10 @@ While Pi executes tools, the bridge keeps the Cursor Run open ("parked"). This c
 | `src/tool-capture.ts`  | `resume`: every call of the batch gets its own result → `batches[b].delivered`                                                                                                                                                                                           |
 | `src/index.ts`         | which Pi events call `clear`, `beginPrompt`, `beforeCompact` and `afterCompact` → `Ask`, `SessionEvent`, `CompactionStarts`, `CompactionEnds`. The replay loads the extension and fires these events.                                                                    |
 
-**Last confirmed against the code at `cb77c0a521c024abbb71d554ae0252f0d22fc312`.** List later changes with:
+**Last confirmed against the code at `50a6afa67db465cd8337d4e6da26bd5123a9c762`.** List later changes with:
 
 ```sh
-git diff cb77c0a521c024abbb71d554ae0252f0d22fc312 -- src/park-loop.ts src/cursor-run.ts src/bridge.ts src/agent-owner.ts src/summary-watch.ts src/provider.ts src/tool-capture.ts src/index.ts
+git diff 50a6afa67db465cd8337d4e6da26bd5123a9c762 -- src/park-loop.ts src/cursor-run.ts src/bridge.ts src/agent-owner.ts src/summary-watch.ts src/provider.ts src/tool-capture.ts src/index.ts
 ```
 
 Move this commit forward only after you have read that diff, the model describes the new code, and the check and its self-test pass. For an uncommitted change, leave it and say so in your report.
