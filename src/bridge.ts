@@ -233,7 +233,7 @@ function agentOptions(
   return {
     apiKey,
     model,
-    tools: tools.length ? ["mcp"] : [],
+    tools: tools.length ? ["mcp_tool_call"] : [],
     mcpServers: {},
     agents: {},
     local: {

@@ -77,7 +77,7 @@ it.each<
         grok: true,
         splitUsage: true,
         deps: {
-          savings: { trimToolResults: true, compactToolDefinitions: true },
+          savings: { trimToolResults: true },
         },
         session: {
           thinkingLevel: "high",
@@ -90,6 +90,13 @@ it.each<
         expect(session.model!.contextWindow).toBe(contextWindow);
         expect(sdk.count("send")).toBe(2);
         const { prompt } = sdk.turns[1]!;
+        expect(JSON.parse(prompt.split("\n", 1)[0]!).tools).toMatchObject([
+          {
+            name: "observe",
+            description: expect.any(String),
+            parameters: { properties: { n: { type: "integer" } } },
+          },
+        ]);
         expect(Buffer.byteLength(prompt)).toBeGreaterThan(249000);
         for (const n of range(29))
           expect(prompt.includes(observation(n))).toBe(true);

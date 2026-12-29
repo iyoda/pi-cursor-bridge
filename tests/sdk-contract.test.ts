@@ -1,5 +1,8 @@
-import { readFileSync, readdirSync } from "node:fs";
-import { expect, it } from "vitest";
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Agent, JsonlLocalAgentStore } from "@cursor/sdk";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { z } from "zod";
 import { createBatchState } from "../src/batch-state.js";
 import { trail } from "./kit.js";
@@ -26,6 +29,31 @@ it("requires a reviewed event fixture set for the exact SDK pin, lock and instal
   expect(readdirSync(new URL(`${root}${sdk}/`, import.meta.url))).toEqual(
     expect.arrayContaining(Object.keys(scenarios)),
   );
+});
+
+it("resolves mcp_tool_call to that tool alone", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "sdk-contract-"));
+  onTestFinished(() => rmSync(cwd, { recursive: true, force: true }));
+  onTestFinished(() => void vi.unstubAllGlobals());
+  const fetch = vi.fn().mockRejectedValue(new Error("network disabled"));
+  vi.stubGlobal("fetch", fetch);
+  const create = (tool: string) =>
+    Agent.create({
+      apiKey: "test",
+      tools: [tool],
+      local: {
+        cwd,
+        settingSources: [],
+        store: new JsonlLocalAgentStore(join(cwd, "state")),
+      },
+    });
+  const agent = await create("mcp_tool_call");
+  onTestFinished(() => agent[Symbol.asyncDispose]());
+  expect(agent).toMatchObject({
+    options: { allowedProtoTools: ["mcp_tool_call"] },
+  });
+  await expect(create("unknown_tool")).rejects.toThrow("Unknown tool name");
+  expect(fetch).not.toHaveBeenCalled();
 });
 
 const fixture = z.strictObject({

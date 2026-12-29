@@ -671,7 +671,7 @@ describe("tool handoff", () => {
         /a\.ts|network error/,
       );
       expect(sdk.agents[0]).toMatchObject({
-        tools: ["mcp"],
+        tools: ["mcp_tool_call"],
         local: { customTools: { read: { inputSchema: { type: "object" } } } },
       });
       expect(await removed(sdk)).toBe(true);
