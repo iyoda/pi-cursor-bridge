@@ -238,7 +238,7 @@ export async function runCompletion(
         deps.createAgent({
           apiKey: request.apiKey,
           model: request.model,
-          tools: request.tools.length ? ["mcp"] : [],
+          tools: request.tools.length ? ["mcp_tool_call"] : [],
           mcpServers: {},
           agents: {},
           local: {
