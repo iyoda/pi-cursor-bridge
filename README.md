@@ -227,7 +227,7 @@ The bridge withholds incomplete or conflicting batches rather than inferring ope
 
 ### Steering and tool updates
 
-If Pi appends a steering message or tool declaration change after a complete batch, the bridge checks the original transcript, credentials, model, instructions, tools and call IDs. It cancels the old Run and waits for confirmed cancellation and cleanup **before** starting a fresh Run with Pi’s updated history and available tools. The old callbacks do not receive the results. A normal follow-up queued for after the answer does not interrupt the Run. A replacement can increase usage and the model may request further operations. If the replacement send fails ambiguously, the bridge suppresses automatic replay.
+If Pi appends a steering message or tool declaration change after a complete batch, the bridge checks the original transcript, credentials, model, instructions, tools and call IDs. It cancels the old Run and waits for confirmed cancellation and cleanup **before** starting a fresh Run with Pi’s updated history and available tools. If cancellation cannot be confirmed, the steering stops with an error, and so do automatic retries and queued follow-ups. Those messages stay in the history but are not sent again automatically. A new instruction after that error starts a fresh Run, even though the old Run may still use tokens. The old callbacks do not receive the results. A normal follow-up queued for after the answer does not interrupt the Run. A replacement can increase usage and the model may request further operations. If the replacement send fails ambiguously, the bridge suppresses automatic replay.
 
 ### If continuation is interrupted
 
@@ -251,7 +251,7 @@ If a batch waited, `wait-end` describes what ended the last wait: `deadline` (ti
 
 In `multi`, a new tool request that arrives while Pi is executing normally waits. The bridge returns the current results first, then hands the request to Pi as the next batch. It stops instead if the request repeats an ID, cannot be matched or exceeds a limit. The `late-…` and `capacity` reasons then include the counts and events described above. `late` lists the events that arrived after the last handoff.
 
-Outside `parked/…`, `identity`, `history`, `handoff` and `batch` indicate mismatches in the request, prior transcript, assistant call or results. `no-owner` means no matching Run or failure record remains.
+Outside `parked/…`, `identity`, `history`, `handoff` and `batch` indicate mismatches in the request, prior transcript, assistant call or results. `no-owner` means no matching Run or failure record remains. `unconfirmed` means that the bridge could not confirm that the previous Run stopped, so it did not start another one.
 
 **Cursor SDK internal summaries are not Pi compaction.** Before the first tool handoff or while callbacks are outstanding, an SDK summary still invalidates the parked Run. After verified results have been delivered, a successful SDK summary can finish the same Run with a final text answer only. A failed, fallback or unfinished summary, new tool activity or an unverified observer stops continuation. No new Agent is started for this recovery, and the summarized Agent is discarded.
 
@@ -264,7 +264,7 @@ A replacement failure after dispatch includes **reason / stage / category**. For
 
 **Automatic threshold compaction:** Pi can compact between executing tools and returning their results. After confirmed cancellation and successful compaction, the bridge can start one fresh Run using Pi's compacted history if the session, model, credential, instructions, tools and complete pending batch still match. It does not invoke Pi tools again or deliver results to the discarded Run. The new model request can still ask for another operation. This exception does not apply to manual compaction or overflow recovery.
 
-If Pi returns a tool result but the matching Run is gone (for example, after a restart), an otherwise eligible continuation stops with `automatic replay suppressed`. The bridge does not start a new Run for that result. Check Pi's history and any external effects, then send a **new instruction** describing what is already done. To use replay for a future task, start Pi with `PI_CURSOR_SDK_PARK_TOOL=0` before the first call. This does not undo an operation.
+If Pi returns a tool result but the matching Run is gone (for example, after a restart), an otherwise eligible continuation stops with `automatic replay suppressed`. The bridge does not start a new Run for that result, even if the instructions, the tools or the Cursor model changed in the meantime, unless no tools remain and the previous Run is known to have stopped. Results of tools that another provider requested do start a Run. Check Pi's history and any external effects, then send a **new instruction** describing what is already done. To use replay for a future task, start Pi with `PI_CURSOR_SDK_PARK_TOOL=0` before the first call. This does not undo an operation.
 
 ## Text-only Agent reuse
 

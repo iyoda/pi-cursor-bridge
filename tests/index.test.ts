@@ -686,3 +686,28 @@ describe("cursor-sdk-refresh", () => {
     ]);
   });
 });
+
+it("starts a Run beside one that may still work only after Pi announces a new prompt", async () => {
+  const sdk = stubSdk({
+    cancel() {},
+    wait: (turn) =>
+      turn.n ? Promise.resolve() : turn.play("start:0/call:0/&/finish"),
+  });
+  const { provider, fire } = loadExtension({ PARK_TOOL: "multi" });
+  const ask = () =>
+    provider.streamSimple!(
+      model,
+      normalizeContext({
+        messages: [user("Observe")],
+        tools: [tool("observe")],
+      }),
+      { apiKey: "fake", sessionId: "session" },
+    ).result();
+  expect((await ask()).stopReason).toBe("toolUse");
+  await fire("agent_end");
+  expect((await ask()).errorMessage).toContain("(unconfirmed)");
+  expect(sdk.count("send")).toBe(1);
+  await fire("before_agent_start");
+  expect((await ask()).stopReason).toBe("stop");
+  expect(sdk.count("send")).toBe(2);
+});

@@ -5,7 +5,9 @@ import { describe, expect, it, vi } from "vitest";
 import {
   fakeSdk,
   gate,
+  never,
   openChat,
+  piRetries,
   range,
   tokens,
   tool,
@@ -235,6 +237,9 @@ describe("mismatched continuations", () => {
   it.each([
     ["nothing", "(parked/idle)", 101],
     ["tools", "(parked/idle)", 101],
+    ["instructions", "(parked/idle)", 101],
+    ["instructions before steering", "(parked/idle)", 101],
+    ["instructions after steering", "(parked/idle)", 101],
     ["history", "(history)", 0],
     ["result", "(batch)", 0],
     ["credential", "(identity)", 0],
@@ -244,16 +249,15 @@ describe("mismatched continuations", () => {
       const cleaning = gate();
       const pi = await park({ dispose: cleaning.pass }, { timeoutMs: 100 });
       await cleaning.reached;
-      const added =
-        edit === "tools"
-          ? {
-              role: "system" as const,
-              content: "",
-              timestamp: 0,
-              toolsAdded: [tool("extra")],
-            }
-          : user("adjust");
-      const steered = resume(pi, edit, undefined, added);
+      const patch = { role: "system" as const, content: "new", timestamp: 0 };
+      const updates: Record<string, Ask[0]> = {
+        tools: [{ ...patch, content: "", toolsAdded: [tool("extra")] }],
+        instructions: [patch],
+        "instructions before steering": [patch, user("adjust")],
+        "instructions after steering": [user("adjust"), patch],
+      };
+      const added = updates[edit] ?? [user("adjust")];
+      const steered = resume(pi, edit, undefined, ...added);
       const repeated = resume(pi, "nothing", undefined, user("adjust"));
       await nextTurn();
       cleaning.open();
@@ -301,6 +305,261 @@ describe("mismatched continuations", () => {
       expect(pi.sdk.log).toEqual(interrupted);
     },
   );
+
+  const added = { role: "system" as const, content: "", timestamp: 0 };
+  const extra = { ...added, toolsAdded: [tool("extra")] };
+  const removed = { ...added, toolsRemoved: [{ name: "test" }] };
+  it.each<[string, Ask[0][number], string, number]>([
+    ["added tools", extra, "nothing", 101],
+    ["removed tools", removed, "nothing", 101],
+    ["changed instructions", { ...added, content: "new" }, "nothing", 101],
+    ["added tools and a changed history", extra, "history", 0],
+  ])(
+    "starts nothing for results with %s after the lost Run is cleaned up",
+    async (_, update, edit, totalTokens) => {
+      const pi = await park(undefined, { timeoutMs: 100 });
+      await vi.waitFor(() => expect(pi.usages).toHaveLength(1));
+      const reply = await resume(pi, edit, undefined, update);
+      expect(reply.stopReason).toBe("error");
+      expect(reply.errorMessage).toContain(
+        edit === "history" ? "(history)" : "(parked/idle)",
+      );
+      expect(reply.usage.totalTokens).toBe(totalTokens);
+      expect(await resume(pi, "nothing", undefined, update)).toMatchObject({
+        stopReason: "error",
+        errorMessage: expect.stringContaining("(no-owner)"),
+        usage: { totalTokens: 0 },
+      });
+      expect(pi.received).toEqual([]);
+      expect(pi.sdk.log).toEqual(interrupted);
+    },
+  );
+
+  it("starts nothing for results with added tools when no Run is known", async () => {
+    const pi = await park();
+    await pi.parkLoop.clear();
+    const reply = await resume(pi, "nothing", undefined, extra);
+    expect(reply.stopReason).toBe("error");
+    expect(reply.errorMessage).toContain("(no-owner)");
+    expect(pi.sdk.log).toEqual(interrupted);
+  });
+
+  it.each([{}, single])(
+    "continues an instruction that is followed by added tools, with %j",
+    async (settings) => {
+      const pi = open(oneCall, settings);
+      const asked = [...pi.messages, extra];
+      const first = await pi.ask(asked);
+      expect(first.stopReason).toBe("toolUse");
+      expect(pi.sdk.log).toEqual(["send"]);
+      expect(await pi.ask([...asked, first, result(0)])).toMatchObject({
+        stopReason: "stop",
+      });
+      expect(pi.answered()).toEqual([0]);
+      expect(pi.sdk.log).toEqual(finished);
+    },
+  );
+
+  it.each<[string, ...Ask[0]]>([
+    ["nothing"],
+    ["changed instructions", { ...added, content: "new" }],
+    ["added tools", extra],
+  ])(
+    "continues the tool results of another provider, followed by %s",
+    async (_, ...update) => {
+      const { first } = await park();
+      const pi = open(oneCall, single);
+      const history: Ask[0] = [
+        ...pi.messages,
+        { ...first, provider: "other", model: "other" },
+        result(0),
+        ...update,
+      ];
+      const reply = await pi.ask(history);
+      expect(reply.stopReason).toBe("toolUse");
+      expect(await pi.ask([...history, reply, result(0)])).toMatchObject({
+        stopReason: "stop",
+      });
+      expect(pi.answered()).toEqual([0]);
+      expect(pi.sdk.log).toEqual(finished);
+    },
+  );
+
+  it.each<[string, (first: AssistantMessage) => Ask[0]]>([
+    ["no reply", () => []],
+    ["a reply without tools", (first) => [{ ...first, content: [] }]],
+    [
+      "a request for another call",
+      (first) => [
+        {
+          ...first,
+          content: callsOf(first).map((call) => ({ ...call, id: "x" })),
+        },
+      ],
+    ],
+    [
+      "a request for another tool",
+      (first) => [
+        {
+          ...first,
+          content: callsOf(first).map((call) => ({ ...call, name: "test" })),
+        },
+      ],
+    ],
+  ])(
+    "starts nothing for results that follow %s of another provider",
+    async (_, reply) => {
+      const pi = await park();
+      await pi.parkLoop.clear();
+      const caller = reply({ ...pi.first, provider: "other", model: "other" });
+      for (const update of [[], [extra]]) {
+        const history = [...pi.messages, ...caller, result(0), ...update];
+        const refused = await pi.ask(history);
+        expect(refused.stopReason).toBe("error");
+        expect(refused.errorMessage).toContain("(no-owner)");
+      }
+      expect(pi.sdk.log).toEqual(interrupted);
+    },
+  );
+
+  const adjusted = (pi: Parked): Ask[0] => [
+    ...pi.messages,
+    pi.first,
+    result(0),
+    user("adjust"),
+  ];
+  const unstopped: [string, Script][] = [
+    ["ignored", { cancel() {} }],
+    ["rejected", { cancel: () => Promise.reject(Error("cancel failed")) }],
+  ];
+  it.each(unstopped)(
+    "waits for a new instruction after a lost Run whose cancellation is %s",
+    async (_, script) => {
+      const pi = await park(script, { timeoutMs: 100 });
+      await vi.waitFor(() => expect(pi.usages).toHaveLength(1));
+      const steered = adjusted(pi);
+      const reply = await pi.ask(steered);
+      expect(reply.errorMessage).toContain("(parked/idle)");
+      expect(reply.usage.totalTokens).toBe(101);
+      expect(await pi.ask(steered, { toolChoice: "none" })).toMatchObject({
+        stopReason: "error",
+        errorMessage: expect.stringContaining("(unconfirmed)"),
+        usage: { totalTokens: 0 },
+      });
+      expect(pi.sdk.log).toEqual(interrupted);
+      pi.parkLoop.beginPrompt();
+      expect(await pi.ask([...steered, reply, user("continue")])).toMatchObject(
+        { stopReason: "stop" },
+      );
+      expect(pi.received).toEqual([]);
+      expect(pi.sdk.log).toEqual([...interrupted, ...finished]);
+    },
+  );
+
+  it.each(unstopped)(
+    "does not repeat steering after a hook timeout when the cancellation is %s",
+    async (_, script) => {
+      const pi = await park(script);
+      const steered = adjusted(pi);
+      const reply = await pi.ask(steered, { timeoutMs: 20, onPayload: never });
+      expect(piRetries(reply.errorMessage)).toBe(true);
+      await pi.parkLoop.clear();
+      const repeated = await pi.ask(steered);
+      expect(repeated.stopReason).toBe("error");
+      expect(repeated.errorMessage).toContain("(unconfirmed)");
+      expect(piRetries(repeated.errorMessage)).toBe(false);
+      expect(pi.sdk.log).toEqual(interrupted);
+    },
+  );
+
+  it("does not start steering with changed instructions beside a Run that may still work", async () => {
+    const pi = await park({ cancel() {} });
+    await pi.parkLoop.clear();
+    const steered = adjusted(pi).toSpliced(3, 0, { ...added, content: "new" });
+    const reply = await pi.ask(steered);
+    expect(reply.errorMessage).toContain("(unconfirmed)");
+    expect(pi.sdk.log).toEqual(interrupted);
+  });
+
+  it.each(["manual", "threshold"])(
+    "does not start steering after %s compaction could not stop the Run",
+    async (reason) => {
+      const pi = await park({ cancel() {} });
+      await pi.parkLoop.beforeCompact({ reason });
+      await pi.parkLoop.afterCompact({ reason });
+      const reply = await pi.ask(adjusted(pi));
+      expect(reply.errorMessage).toContain("(unconfirmed)");
+      expect(pi.sdk.log).toEqual(interrupted);
+    },
+  );
+
+  it("answers a request without tools while an unstopped Run is remembered", async () => {
+    const pi = await park({ cancel() {} });
+    await pi.parkLoop.clear();
+    const alone = [user("summarize")];
+    const refused = await pi.ask(alone, { toolChoice: "none" });
+    expect(refused.errorMessage).toContain("(unconfirmed)");
+    expect((await pi.ask(alone, {}, { tools: [] })).stopReason).toBe("stop");
+    for (const messages of [adjusted(pi), adjusted(pi).slice(0, -1)]) {
+      const steered = await pi.ask(messages, {}, { tools: [] });
+      expect(steered.errorMessage).toContain("(unconfirmed)");
+    }
+    expect(pi.sdk.log).toEqual([...interrupted, ...finished]);
+  });
+
+  it("does not start steering while a send that was aborted may still arrive", async () => {
+    const sending = gate();
+    const pi = await park({ send: (turn) => turn.n && sending.pass() });
+    const controller = new AbortController();
+    const reply = pi.ask(adjusted(pi), { signal: controller.signal });
+    await sending.reached;
+    controller.abort();
+    expect((await reply).stopReason).toBe("aborted");
+    const repeated = await pi.ask(adjusted(pi));
+    expect(repeated.errorMessage).toContain("(unconfirmed)");
+    expect(pi.sdk.count("send")).toBe(2);
+    sending.open();
+    await vi.waitFor(() => expect(pi.sdk.count("cancel")).toBe(2));
+  });
+
+  it.each<[string, (pi: Parked) => Ask[0]]>([
+    ["directly after the tool results", adjusted],
+    [
+      "after a summary of the tool results",
+      () => [user("checkpoint"), user("adjust")],
+    ],
+    [
+      "after the results of another provider's tools",
+      (pi) => adjusted({ ...pi, first: { ...pi.first, provider: "other" } }),
+    ],
+    [
+      "after an answer",
+      (pi) => [...pi.messages, { ...pi.first, content: [] }, user("next")],
+    ],
+  ])(
+    "starts a Run beside an unstopped one only for a new prompt, %s",
+    async (_, history) => {
+      const pi = await park({ cancel() {} });
+      await pi.parkLoop.beforeCompact({ reason: "threshold" });
+      const steered = await pi.ask(history(pi));
+      expect(steered.errorMessage).toContain("(unconfirmed)");
+      expect(pi.sdk.log).toEqual(interrupted);
+      pi.parkLoop.beginPrompt();
+      expect((await pi.ask(history(pi))).stopReason).toBe("stop");
+      expect(pi.sdk.log).toEqual([...interrupted, ...finished]);
+    },
+  );
+
+  it.each<[string, Script, Ask[1]?]>([
+    ["only the disposal failed", broken.cleanup!],
+    ["another session sends it", { cancel() {} }, { sessionId: "other" }],
+  ])("starts a new Run for steering when %s", async (_, script, options) => {
+    const pi = await park(script);
+    await pi.parkLoop.clear();
+    const reply = await pi.ask(adjusted(pi), options);
+    expect(reply.stopReason).toBe("stop");
+    expect(pi.sdk.log).toEqual([...interrupted, ...finished]);
+  });
 
   it("starts a new Run for steering that arrives after a lost Run is cleaned up", async () => {
     const pi = await park(undefined, { timeoutMs: 100 });

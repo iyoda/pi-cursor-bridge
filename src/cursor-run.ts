@@ -25,6 +25,7 @@ export function openRun(
   let waiting = false;
   let closed = false;
   let cancelled = false;
+  let unstopped = false;
   let ending: RunEnding | undefined;
   let loss: Error | undefined;
   let usage: TokenUsage | undefined;
@@ -83,6 +84,9 @@ export function openRun(
     confirmCancellation() {
       cancelled = true;
     },
+    recordUnstopped() {
+      unstopped = true;
+    },
     pause(calls, text, due) {
       controller.signal.throwIfAborted();
       waiting = true;
@@ -124,6 +128,9 @@ export function openRun(
     },
     get closed() {
       return closed;
+    },
+    get unstopped() {
+      return unstopped;
     },
     takeUsage,
     async stop() {

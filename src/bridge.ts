@@ -386,6 +386,9 @@ export async function runCompletion(
       reported ?? (park ? sumModelCallUsage(modelCalls) : undefined);
     if (observed) park!.recordUsage(observed);
     recordFailure(observed, reported ? "sdk-run" : "sdk-model-calls");
+    const running = cancelFailed || (!finished && run?.status === "running");
+    const sending = cleanupDeferred && agent && !run;
+    if (running || sending) park?.recordUnstopped();
     if (diagnostic)
       return new RecoveryFailure(
         recovery ?? "continuation",
@@ -405,11 +408,7 @@ export async function runCompletion(
         "Reused Cursor send did not complete; automatic replay was suppressed.",
         { cause: failure },
       );
-    if (
-      cancelFailed ||
-      (!finished && run?.status === "running") ||
-      (cleanupDeferred && agent && !run && timedOut())
-    )
+    if (running || (sending && timedOut()))
       // Pi can retry on the original error text even without a retry marker.
       return new Error("SDK run termination could not be confirmed.", {
         cause: failure,

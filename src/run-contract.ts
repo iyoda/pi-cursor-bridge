@@ -65,6 +65,7 @@ export interface CursorRun {
   readonly loss?: Error;
   readonly open: boolean;
   readonly closed: boolean;
+  readonly unstopped: boolean;
   resume(
     results: SDKCustomToolResult[],
     next: CompletionRequest,
@@ -89,6 +90,7 @@ export interface ParkClient {
   failPending(reason: RunLoss, usage?: TokenUsage): void;
   recordUsage(usage: TokenUsage): void;
   confirmCancellation(): void;
+  recordUnstopped(): void;
 }
 
 type DeltaHandler = NonNullable<Parameters<SDKAgent["send"]>[1]>["onDelta"];

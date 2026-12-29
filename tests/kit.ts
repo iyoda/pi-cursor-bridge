@@ -467,6 +467,7 @@ export async function observeWithPi(
         extension: (pi) => {
           if (splitUsage) stage = registerContextUsage(pi);
           extend?.(pi);
+          pi.on("before_agent_start", parkLoop.beginPrompt);
           pi.on("agent_end", parkLoop.clear);
         },
         customTools: [
@@ -493,8 +494,8 @@ export async function observeWithPi(
       prepare?.(session);
       await session.prompt("Observe");
       expect(premature).toEqual([]);
-      const last = session.messages.at(-1)!;
-      if (last.role !== "assistant") throw Error("Missing Pi response");
+      const last = session.messages.findLast((m) => m.role === "assistant");
+      if (last?.role !== "assistant") throw Error("Missing Pi response");
       await check({ ...started, sdk, last, executed, usages, traces });
     },
   );
