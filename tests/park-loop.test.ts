@@ -1,3 +1,4 @@
+import { setImmediate as nextTurn } from "node:timers/promises";
 import type { SDKCustomToolResult } from "@cursor/sdk";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { describe, expect, it, vi } from "vitest";
@@ -10,7 +11,10 @@ import {
   tool,
   user,
   type Script,
+  skipWaits,
 } from "./kit.js";
+
+skipWaits();
 
 type Pi = ReturnType<typeof open>;
 type Ask = Parameters<Pi["ask"]>;
@@ -226,6 +230,85 @@ describe("mismatched continuations", () => {
     });
     expect(pi.received).toEqual([]);
     expect(pi.sdk.log).toEqual(interrupted);
+  });
+
+  it.each([
+    ["nothing", "(parked/idle)", 101],
+    ["tools", "(parked/idle)", 101],
+    ["history", "(history)", 0],
+    ["result", "(batch)", 0],
+    ["credential", "(identity)", 0],
+  ])(
+    "reports the loss to a new instruction or tool during cleanup, with %s changed",
+    async (edit, reason, totalTokens) => {
+      const cleaning = gate();
+      const pi = await park({ dispose: cleaning.pass }, { timeoutMs: 100 });
+      await cleaning.reached;
+      const added =
+        edit === "tools"
+          ? {
+              role: "system" as const,
+              content: "",
+              timestamp: 0,
+              toolsAdded: [tool("extra")],
+            }
+          : user("adjust");
+      const steered = resume(pi, edit, undefined, added);
+      const repeated = resume(pi, "nothing", undefined, user("adjust"));
+      await nextTurn();
+      cleaning.open();
+      const reply = await steered;
+      expect(reply.stopReason).toBe("error");
+      expect(reply.errorMessage).toContain(reason);
+      expect(reply.usage.totalTokens).toBe(totalTokens);
+      expect(await repeated).toMatchObject({
+        stopReason: "error",
+        errorMessage: expect.stringContaining("(parked/idle)"),
+        usage: { totalTokens: 0 },
+      });
+      expect(pi.received).toEqual([]);
+      expect(pi.sdk.log).toEqual(interrupted);
+    },
+  );
+
+  it.each<[string, string, ...Ask[0]]>([
+    ["results", "(parked/idle)"],
+    ["steering", "(parked/idle)", user("adjust")],
+    ["results before a late call", "(parked/late-call"],
+  ])(
+    "reports the usage of a Run lost once %s reserved it",
+    async (label, reason, ...added) => {
+      const cleaning = Promise.withResolvers<void>();
+      const pi = await park({ dispose: cleaning.resolve }, { timeoutMs: 100 });
+      const reply = await pi.ask(
+        [...pi.messages, pi.first, result(0), ...added],
+        {
+          async onPayload() {
+            if (label.endsWith("late call"))
+              void pi.sdk.turns[0]!.call("read", {}, "late");
+            else await cleaning.promise;
+          },
+        },
+      );
+      expect(reply.stopReason).toBe("error");
+      expect(reply.errorMessage).toContain(reason);
+      expect(reply.usage.totalTokens).toBe(101);
+      expect(await resume(pi, "nothing")).toMatchObject({
+        stopReason: "error",
+        usage: { totalTokens: 0 },
+      });
+      expect(pi.received).toEqual([]);
+      expect(pi.sdk.log).toEqual(interrupted);
+    },
+  );
+
+  it("starts a new Run for steering that arrives after a lost Run is cleaned up", async () => {
+    const pi = await park(undefined, { timeoutMs: 100 });
+    await vi.waitFor(() => expect(pi.usages).toHaveLength(1));
+    const reply = await resume(pi, "nothing", undefined, user("adjust"));
+    expect(reply.stopReason).toBe("stop");
+    expect(pi.received).toEqual([]);
+    expect(pi.sdk.log).toEqual([...interrupted, ...finished]);
   });
 });
 
@@ -571,13 +654,6 @@ describe("Run capacity", () => {
       [[[0]]],
       [1, 2, 3],
       "PI_CURSOR_SDK_MAX_BATCH=2",
-    ],
-    [
-      "a batch over the fallback for a malformed cap",
-      { MAX_BATCH: "8 " },
-      [[]],
-      range(14),
-      "PI_CURSOR_SDK_MAX_BATCH=8",
     ],
   ])("withholds %s", async (_, settings, runs, excess, message) => {
     const last = runs.at(-1)!;

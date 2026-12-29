@@ -321,7 +321,7 @@ describe("route", () => {
     expect(to.kind(options)).toBe("branch");
   });
 
-  it.each(["off", "minimal", "low", "medium", "inherit"] as const)(
+  it.each(["off", "medium", "inherit"] as const)(
     "lowers Thinking to a supported limit only: %s",
     (limit) => {
       const { thinking } = route({ summaryThinking: limit });

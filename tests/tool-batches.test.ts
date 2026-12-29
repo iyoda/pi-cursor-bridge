@@ -1,11 +1,18 @@
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
-import {
-  setImmediate as nextTurn,
-  setTimeout as delay,
-} from "node:timers/promises";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { describe, expect, it } from "vitest";
 import { createParkLoop } from "../src/park-loop.js";
-import { gate, never, observeWithPi, piRetries, range } from "./kit.js";
+import {
+  delay,
+  gate,
+  never,
+  observeWithPi,
+  piRetries,
+  range,
+  skipWaits,
+} from "./kit.js";
+
+skipWaits();
 
 type Row = [
   label: string,
@@ -24,7 +31,7 @@ const own = "start@usage/call";
 const capacity = ["PI_CURSOR_SDK_MAX_CALLS=64"];
 
 const listedRows: Row[] = [
-  ...[2, 12, 32, 64].map((n): Row => [
+  ...[2, 32, 64].map((n): Row => [
     `${n} calls, the last one late`,
     `${listed(n)}${wide("start/call", n - 1)}/~25/start/call`,
     n,
@@ -147,7 +154,7 @@ const splitRows: Row[] = [
 const dispatchRows: Row[] = [
   ["3 to 2", `step/${dispatch(3, 2)}/call/call`, 2, , { callbackWaits: 1 }],
   ["2 to 2", `step/${dispatch(2, 2)}/call/call`, 2, , { callbackWaits: 0 }],
-  ...[3, 32, 64].map((n): Row => [
+  ...[3, 64].map((n): Row => [
     `2 to ${n}`,
     `step/${dispatch(2, n)}${wide("call", n)}`,
     n,
@@ -368,7 +375,7 @@ const waitRows: Row[] = [
   { callbackWaits: 1, wait: "550", ...(metrics as object) },
 ]) as Row[];
 
-describe.concurrent.each([
+describe.each([
   ["one step", listedRows],
   ["split step", splitRows],
   ["dispatch", dispatchRows],

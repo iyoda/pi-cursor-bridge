@@ -8,7 +8,10 @@ import {
   range,
   tokens,
   type Turn,
+  skipWaits,
 } from "./kit.js";
+
+skipWaits();
 
 const secret = "PRIVATE 503 ECONNRESET id-";
 const fails =

@@ -8,7 +8,11 @@ import {
   isRetryableAssistantError,
   type AssistantMessage,
 } from "@earendil-works/pi-ai";
-import type { RecoveryDiagnostic, RecoveryReason } from "./run-contract.js";
+import type {
+  RecoveryDiagnostic,
+  RecoveryReason,
+  RunEnding,
+} from "./run-contract.js";
 
 const CODE = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
 const PREFIX = /^\[([A-Za-z][A-Za-z0-9_]{0,63})\]\s*/;
@@ -306,3 +310,22 @@ export class RecoveryFailure extends Error {
     );
   }
 }
+
+type Interruption =
+  | `parked/${RunEnding["reason"]}${"" | `; ${string}`}`
+  | "no-owner"
+  | "session"
+  | "identity"
+  | "history"
+  | "handoff"
+  | "batch"
+  | "inactive"
+  | "disabled"
+  | "restart"
+  | "checkpoint"
+  | "unconfirmed"
+  | "lifecycle";
+export const interrupted = (reason: Interruption = "lifecycle") =>
+  new Error(
+    `Cursor tool continuation invalidated (${reason}); automatic replay suppressed. Check completed tools and send a new instruction to continue.`,
+  );

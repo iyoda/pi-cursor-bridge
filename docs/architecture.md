@@ -15,7 +15,9 @@ The extension depends on the provider, not the reverse. Keep `pi-coding-agent` i
 
 ### Source boundaries
 
-- `src/run-contract.ts` contains types only. The provider, adapter and parked loop share `CompletionRequest`, `CompletionResult`, `CapturedCall` and `ParkClient` through it. The adapter and loop do not import each other, even for types. Recording a Run's usage and confirming cancellation are independent operations on this interface.
+- `src/run-contract.ts` contains types only. The provider, adapter and parked loop share `CompletionRequest`, `CompletionResult` and `CapturedCall` through it. It also declares `CursorRun`, which the parked loop uses, and `ParkClient`, which the adapter uses. The adapter and loop do not import each other, even for types.
+- `src/cursor-run.ts` turns one SDK Run into a `CursorRun`: the first reply, `resume` with a batch of results, `stop`, and the first cause that ended the Run. It alone owns that cause, the Run's unreported usage and its abort signal. `ParkClient` connects it to `src/bridge.ts` and `src/tool-capture.ts`; the parked loop never sees it. Recording a Run's usage and confirming cancellation are independent operations on that interface.
+- `src/park-loop.ts` keeps Pi's side: the identity, history and batch that the next request must match, and whether a request has claimed the Run. The provider passes it the function that opens a Run.
 - `src/usage.ts` reconciles SDK calls, converts token buckets, and calculates a proposed split without reading a Pi session. The provider accepts an optional `StageUsage` callback. Only `src/context-usage.ts` binds it to the extension API, commits the split, and shows the display-only history estimate. A standalone provider still emits full usage.
 - `src/compaction.ts` classifies Pi compaction and branch summaries and builds text-only prompts. It depends on Pi AI, not the coding-agent host. `src/index.ts` binds the lifecycle handlers.
 - `src/index.ts` composes the extension. `src/registration.ts`, `src/context-usage.ts`, `src/loop-guard.ts` and `src/trace-sink.ts` stay on the host side. The package still exports only the extension, not a standalone provider.
@@ -75,7 +77,7 @@ The bridge stops at once with `late-call`, `late-marker` or `late-batch` if an I
 
 **SDK error evidence:** `failures.ts` reads a structured code or a leading bracketed code, normalizing case for comparison without changing the SDK object. Structured codes win conflicts. Match only known service headings near the start of the message. A generic resource code can itself produce a `RateLimitError`; without independent limit evidence, an unidentified resource failure is `resource-exhausted`, not a personal quota diagnosis. The local `high-load` and `provider-connection` labels do not change the cancellation or replay rules.
 
-**Recovery errors:** `failures.ts` classifies progress before cleanup. Pi receives the replacement reason and fixed stage/category labels. Only a rejection from the bridge's own batch check can add `failure.batch`. It snapshots the bounded reason, counts and event trail before cleanup, whether capture or terminal won the race, and whether this batch entered the callback wait. It never copies an SDK error message or payload. The wait flag resets on resume; unlike `performance.callbackWaits` it is not cumulative. `park-loop.ts` preserves that diagnosis through a resumed callback. Caller cancellation and lifecycle invalidation remain separate. Pi must not retry a dispatched replacement automatically.
+**Recovery errors:** `failures.ts` classifies progress before cleanup. Pi receives the replacement reason and fixed stage/category labels. Only a rejection from the bridge's own batch check can add `failure.batch`. It snapshots the bounded reason, counts and event trail before cleanup, whether capture or terminal won the race, and whether this batch entered the callback wait. It never copies an SDK error message or payload. The wait flag resets on resume; unlike `performance.callbackWaits` it is not cumulative. `cursor-run.ts` preserves that diagnosis through a resumed callback. Caller cancellation and lifecycle invalidation remain separate. Pi must not retry a dispatched replacement automatically.
 
 **Run capacity:** `config.ts` parses explicit settings once. `run-capacity.ts` derives the automatic threshold and evaluates hard limits separately from rollover. In `multi`, `tool-capture.ts` counts unique callback IDs across all batches in one Run. For admission, add the larger of the announced and actual batch widths to the count **before** the batch. Never charge both a notification and its callback. A callback exceeding `maxCalls` (64 by default) or an explicit `maxBatch` invalidates the entire pending batch before handoff. There is no default batch reservation or count instruction in the prompt. Paired explicit caps retain the legacy reservation unless a valid threshold overrides it. At pause, `uniqueCalls >= rolloverAt` (32 by default) signals that the Run should be replaced, not that the batch is invalid. `park-loop.ts` validates all results by ID and name and uses the verified replacement path before waking any callback, never after a failed handoff. A bounded counter follows the owner through replacements and threshold checkpoints. Steering, tool changes and compaction take precedence without spending or resetting the capacity budget. Exhaustion disables capacity switches, not the hard limits. A new user chain starts with a new budget.
 
@@ -84,6 +86,51 @@ The bridge stops at once with `late-call`, `late-marker` or `late-batch` if an I
 Since 0.2.1, a successful Pi threshold compaction can authorize one fresh Run, not a callback on the old Run. This requires confirmation that the compaction interruption won the race with SDK termination and cleanup succeeded. The next request must match the original identity and complete pending batch. Ordinary history changes, manual compaction and overflow recovery do not authorize this transition.
 
 ### State transitions
+
+The outer boxes show Pi and the inner boxes the Cursor SDK Run, for one session in `multi` mode:
+
+```mermaid
+---
+title: "Pi and the Cursor SDK Run"
+---
+stateDiagram-v2
+  state "Pi waits for input" as s0 {
+    s1: No Run
+  }
+  state "Pi waits for a reply" as s2 {
+    s3: Run writes text
+    s4: Run requests tools
+  }
+  state "Pi shows an error" as s5 {
+    s6: Run stopped
+  }
+  state "Pi executes tools" as s7 {
+    s8: Run waits for results
+    s9: Run waits, next request held
+    s10: Run lost
+    [*] --> s8
+  }
+  [*] --> s1
+  s1 --> s3: user sends
+  s3 --> s6: Run fails
+  s3 --> s1: answer finished
+  s3 --> s4: model requests a tool
+  s6 --> s3: user sends
+  s4 --> s6: Run fails or batch incomplete
+  s4 --> s7: hand off [batch complete]
+  s8 --> s3: replace the Run or return results
+  s8 --> s6: results or replacement rejected
+  s8 --> s9: model requests a tool
+  s8 --> s10: Run fails
+  s9 --> s3: replace the Run
+  s9 --> s6: results or replacement rejected
+  s9 --> s10: Run fails
+  s9 --> s4: return results
+  s10 --> s6: return results or steer during cleanup
+  s10 --> s3: steer after cleanup
+```
+
+The chart leaves out user aborts, which lead from every reply or tool state back to waiting for input. A Run is replaced after steering, a tool change, a rollover or a threshold compaction. Pi's automatic retries, the event order within a batch and SDK summaries are not shown.
 
 `prepare` selects one transition. It must not send, execute, or wake a callback. A ticket runs only after Pi’s payload hook accepts the request.
 
@@ -94,13 +141,13 @@ Since 0.2.1, a successful Pi threshold compaction can authorize one fresh Run, n
 | `compaction` | `prepare` removes the one-use snapshot on the first request after successful threshold compaction, even on mismatch. Summary requests during compaction cannot consume it. A verified batch enters `newChain` with the saved budget. |
 | `newChain`   | New eligible user instruction or verified replacement. Recheck generation, signals and exclusive ownership before dispatch. No active tools means no parked callbacks.                                                               |
 
-**Loss during Pi execution:** Before cleanup starts, a failed Run with outstanding, unreserved results may leave one failure receipt: request, projected history and handoff hashes, batch width, fixed reason and observed usage. The next matching Pi tool-result request receives that usage on its error exactly once, even if disposal already finished. A mismatch or lifecycle clear discards the receipt. Unlike a compaction checkpoint it cannot start a Run, deliver results or authorize replay. `tests/park-loss.test.ts` exercises the actual Pi loop with synthetic batches of 6, 6, 6 and 1 and an interruption during the final tool.
+**Loss during Pi execution:** Before cleanup starts, a failed Run with outstanding results records its fixed reason and observed usage. If no request has reserved those results, the parked loop keeps that Run as one failure receipt, with the request, projected history and handoff hashes and the batch width. The next matching Pi tool-result request receives that usage on its error exactly once, even if disposal already finished. Steering or a tool update that arrives before cleanup ends gets the same error instead of a replacement; once cleanup has ended, it starts a new Run, and the usage of the lost Run is not reported. A mismatch or lifecycle clear discards the receipt. Unlike a compaction checkpoint it cannot start a Run, deliver results or authorize replay. `tests/park-loss.test.ts` exercises the actual Pi loop with synthetic batches of 6, 6, 6 and 1 and an interruption during the final tool.
 
 A lost parked callback cannot be reconstructed from a tool result alone. Stop on uncertainty; a new user instruction may start another chain. [User recovery instructions](../README.md#if-continuation-is-interrupted).
 
 ### Usage and idle deadlines
 
-Each completed Run contributes its SDK total, not that total plus the model-call events. A failed or cancelled parked Run records observed model calls keyed by ID **within that Run**. `park-loop.ts` gives this snapshot a single consumer: the waiting Pi reply on failure, a validated restart request, a one-use compaction checkpoint, or the matching failed Pi reply via a one-use failure receipt when the Run is lost during tool execution. A prior `toolUse` reply is not mutated. A restart request receives the sum once even if cancellation cannot be confirmed, but only confirmed cancellation and successful cleanup permit a replacement. Recording usage never constitutes cancellation proof. A checkpoint carries numeric usage, never the old callback. There is no estimate for a missing parked report. Attempt metrics stay local to their SDK send; observed calls can be incomplete and are not billed cost.
+Each completed Run contributes its SDK total, not that total plus the model-call events. A failed or cancelled parked Run records observed model calls keyed by ID **within that Run**. `cursor-run.ts` holds this snapshot for a single consumer. It reports it to the waiting Pi reply on failure. Otherwise `park-loop.ts` lets one of these take it: a request that had already reserved the Run when it was lost, a validated restart request, a one-use compaction checkpoint, or the matching failed Pi reply via a one-use failure receipt when the Run is lost during tool execution. A prior `toolUse` reply is not mutated. A restart request receives the sum once even if cancellation cannot be confirmed, but only confirmed cancellation and successful cleanup permit a replacement. Recording usage never constitutes cancellation proof. A checkpoint carries numeric usage, never the old callback. There is no estimate for a missing parked report. Attempt metrics stay local to their SDK send; observed calls can be incomplete and are not billed cost.
 
 The provider bounds `onPayload` and clears its timer before dispatch. `runCompletion` owns the SDK idle deadline from acquisition through parked waits, refreshing on forwarded deltas, summaries and resume. The provider waits on the bridge signal for stream hooks, without a second SDK timer. The Run keeps its original timeout while parked. The bridge clears the clock before bounded cleanup. Idle text-Agent retention is a separate timer.
 

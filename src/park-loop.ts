@@ -1,4 +1,4 @@
-import type { SDKCustomToolResult, TokenUsage } from "@cursor/sdk";
+import type { TokenUsage } from "@cursor/sdk";
 import {
   getCurrentSystemPrompt,
   getCurrentTools,
@@ -7,16 +7,15 @@ import {
   type ToolResultMessage,
   type TranscriptContext,
 } from "@earendil-works/pi-ai";
-import { IncompleteBatchError } from "./batch-state.js";
 import { DEFAULT_CONFIG } from "./config.js";
-import { RecoveryFailure, recoveryCategory } from "./failures.js";
+import { interrupted } from "./failures.js";
 import { hash, openTranscript, type Replay } from "./prompt.js";
 import type {
   CapturedCall,
+  Complete,
   CompletionRequest,
   CompletionResult,
-  LossReason,
-  ParkClient,
+  CursorRun,
   RecoveryReason,
 } from "./run-contract.js";
 
@@ -31,37 +30,10 @@ type Input = {
   allowRestart: boolean;
   onLostUsage?: (usage: TokenUsage) => void;
 };
-type Complete = (request: CompletionRequest) => Promise<CompletionResult>;
-
-type Interruption =
-  | `parked/${LossReason}${"" | `; ${string}`}`
-  | "no-owner"
-  | "session"
-  | "identity"
-  | "history"
-  | "handoff"
-  | "batch"
-  | "inactive"
-  | "disabled"
-  | "restart"
-  | "checkpoint"
-  | "unconfirmed"
-  | "lifecycle";
-const interrupted = (reason: Interruption = "lifecycle") =>
-  new Error(
-    `Cursor tool continuation invalidated (${reason}); automatic replay suppressed. Check completed tools and send a new instruction to continue.`,
-  );
 
 type Handoff = {
   calls: Pick<CapturedCall, "id" | "name">[];
   hash: string;
-};
-type LostTurn = {
-  key: string;
-  history: string;
-  handoff: Handoff;
-  error: Error;
-  usage?: TokenUsage;
 };
 type Checkpoint = {
   sessionId: string;
@@ -171,281 +143,167 @@ function matchBatch(
   return batch;
 }
 
-function rejectLostTurn(input: Input, key: string, lost: LostTurn): never {
-  if (lost.key !== key) throw interrupted("identity");
-  const width = lost.handoff.calls.length + 1;
-  if (hash(input.replay.transcript.slice(0, -width)) !== lost.history)
-    throw interrupted("history");
-  if (!matchBatch(input, lost.handoff)) throw interrupted("batch");
-  if (lost.usage) input.onLostUsage?.(lost.usage);
-  throw lost.error;
+type Chain = {
+  readonly sessionId: string;
+  readonly key: string;
+  readonly rollovers: number;
+  readonly run: CursorRun;
+  history: string;
+  signal?: AbortSignal;
+  batch?: Handoff & { rolloverDue: boolean };
+  claimed: boolean;
+  lossSettled: boolean;
+};
+type Launch = {
+  complete: Complete;
+  openRun(
+    request: CompletionRequest,
+    multi: boolean,
+    complete: Complete,
+  ): CursorRun;
+};
+
+function receive(chain: Chain, reply: CompletionResult) {
+  const { calls, text = "", rolloverDue = false } = reply;
+  if (calls.length) {
+    chain.claimed = false;
+    chain.batch = {
+      calls: calls.map(({ id, name }) => ({ id, name })),
+      hash: hashReply(text, calls),
+      rolloverDue,
+    };
+  }
+  return reply;
 }
 
-function start({
-  sessionId,
-  key,
-  history,
-  rollovers,
-  multi,
-  request,
-  complete,
-  release,
-  reportLoss,
-}: {
-  sessionId: string;
-  key: string;
-  history: string;
-  rollovers: number;
-  multi: boolean;
-  request: CompletionRequest;
-  complete: Complete;
-  release(): void;
-  reportLoss(turn: LostTurn): void;
-}) {
-  const controller = new AbortController();
-  let turn = Promise.withResolvers<CompletionResult>();
-  let result = Promise.withResolvers<SDKCustomToolResult[]>();
-  let target = request;
-  let handoff: Handoff | undefined;
-  let claim: "restart" | "handoff" | undefined;
-  let rolloverDue = false;
-  let cancelled = false;
-  let limitError: Error | undefined;
-  let loss: LossReason | undefined;
-  let lossDetail: "" | `; ${string}` = "";
-  const lossError = (reason: LossReason) =>
-    interrupted(`parked/${reason}${lossDetail}`);
-  let observedUsage: TokenUsage | undefined;
-  function takeUsage() {
-    const value = observedUsage;
-    observedUsage = undefined;
-    return value;
-  }
-  const abort = () => controller.abort(target.signal?.reason);
-  function serve(next: CompletionRequest) {
-    target.signal?.removeEventListener("abort", abort);
-    target = next;
-    target.signal?.addEventListener("abort", abort, { once: true });
-  }
-  serve(request);
-  const park: ParkClient = {
-    multi,
-    invalidate(limit, reason, detail) {
-      if (controller.signal.aborted) return;
-      if (!limit) park.invalidation = reason;
-      if (detail && !loss) lossDetail = `; ${detail}`;
-      loss ??= limit ? "capacity" : reason;
-      if (limit) {
-        const { setting, maximum } = limit;
-        const scope = setting === "MAX_BATCH" ? "batch" : "Run";
-        limitError = new Error(
-          `Cursor tool limit exceeded (PI_CURSOR_SDK_${setting}=${maximum}, at least ${maximum + 1} requested in this ${scope}); batch withheld, automatic replay suppressed. Check completed tools before continuing.`,
-        );
-      }
-      controller.abort(limitError ?? interrupted());
-    },
-    failPending(reason, usage) {
-      if (
-        !handoff ||
-        target.signal?.aborted ||
-        (controller.signal.aborted && !loss)
-      )
-        return;
-      loss ??= reason;
-      if (!claim)
-        reportLoss({ key, history, handoff, error: lossError(loss), usage });
-    },
-    get limitExceeded() {
-      return !!limitError;
-    },
-    recordUsage(usage) {
-      observedUsage = usage;
-    },
-    confirmCancellation() {
-      cancelled = true;
-    },
-    pause(calls, text, due) {
-      rolloverDue = multi && due;
-      controller.signal.throwIfAborted();
-      claim = undefined;
-      handoff = {
-        calls: calls.map(({ id, name }) => ({ id, name })),
-        hash: hashReply(text, calls),
-      };
-      turn.resolve({ calls: [...calls], text });
-      return result.promise;
-    },
-  };
-  const final = Promise.resolve()
-    .then(() =>
-      complete({
-        ...request,
-        signal: controller.signal,
-        park,
-        onDelta: (event, signal) => target.onDelta?.(event, signal),
-      }),
+function rejectLoss(
+  input: Input,
+  { key, history, batch, run, loss }: Chain & { batch: Handoff; loss: Error },
+  change?: Change,
+): never {
+  if (key !== (change?.key ?? requestKey(input))) throw interrupted("identity");
+  const width = batch.calls.length + 1 + (change?.users ?? 0);
+  if (hash(input.replay.transcript.slice(0, -width)) !== history)
+    throw interrupted("history");
+  if (!matchBatch(input, batch, change?.prefix)) throw interrupted("batch");
+  const usage = run.takeUsage();
+  if (usage) input.onLostUsage?.(usage);
+  throw loss;
+}
+
+async function reportFailure(
+  run: CursorRun,
+  failure: Error,
+  { onRunUsage }: CompletionRequest,
+): Promise<never> {
+  await run.stop();
+  const usage = run.takeUsage();
+  if (usage) onRunUsage?.(usage);
+  throw failure;
+}
+
+function continueRun(input: Input, key: string, chain: Chain) {
+  const { run, batch } = chain;
+  if (run.failure) throw run.failure;
+  if (chain.claimed || !run.open || !batch) throw interrupted("inactive");
+  if (chain.key !== key) throw interrupted("identity");
+  if (!input.enabled) throw interrupted("disabled");
+  const offset = -(batch.calls.length + 1);
+  const transcript = openTranscript(input.replay.transcript.slice(0, offset));
+  if (transcript.digest() !== chain.history) throw interrupted("history");
+  const results = matchBatch(input, batch);
+  if (!results) {
+    const assistant = input.context.messages.at(offset);
+    if (
+      assistant?.role !== "assistant" ||
+      handoffHash(assistant) !== batch.hash
     )
-    .finally(() => {
-      handoff = undefined;
-      target.signal?.removeEventListener("abort", abort);
-      release();
-    });
-  function replyFor(consumer: CompletionRequest) {
-    return Promise.race([turn.promise, final]).catch((error: unknown) => {
-      const usage = takeUsage();
-      if (usage) consumer.onRunUsage?.(usage);
-      throw error;
-    });
+      throw interrupted("handoff");
+    throw interrupted("batch");
   }
-  async function stop() {
-    park.invalidate();
-    await final.catch(() => {});
-  }
+  if (input.note)
+    results.at(-1)!.result.content.push({ type: "text", text: input.note });
+  const delta = JSON.stringify(
+    results.length === 1 ? results[0]!.result : results,
+  );
+  const history = transcript
+    .append(input.replay.transcript.slice(offset))
+    .digest();
+  chain.claimed = true;
   return {
-    initial: replyFor(request),
-    sessionId,
-    stop,
-    rollovers,
-    get rolloverDue() {
-      return rolloverDue;
-    },
-    reserveRestart(input: Input, nextKey: string, change: Change) {
+    delta,
+    recovery: undefined,
+    stop: run.stop,
+    async run(next: CompletionRequest) {
+      if (run.failure) return reportFailure(run, run.failure, next);
       if (
-        claim ||
-        loss ||
-        controller.signal.aborted ||
-        !handoff ||
-        !input.allowRestart ||
-        key !== (change?.key ?? nextKey)
+        !run.open ||
+        next.signal?.aborted ||
+        next.prompt !== delta ||
+        !chain.batch
       )
-        return;
-      const added = handoff.calls.length + 1 + (change?.users ?? 0);
-      if (
-        hash(input.replay.transcript.slice(0, -added)) !== history ||
-        !matchBatch(input, handoff, change?.prefix)
-      )
-        return;
-      claim = "restart";
-      return {
-        signal: target.signal,
-        async cancel() {
-          if (loss) throw lossError(loss);
-          if (controller.signal.aborted || !handoff) throw interrupted();
-          await stop();
-          return { confirmed: cancelled, usage: takeUsage() };
-        },
-        stop,
-      };
-    },
-    async checkpoint(): Promise<Checkpoint | undefined> {
-      const { signal } = target;
-      const snapshot =
-        handoff && !claim && !loss && !controller.signal.aborted
-          ? { sessionId, key, handoff, signal, rollovers }
-          : undefined;
-      await stop();
-      return cancelled && snapshot
-        ? { ...snapshot, usage: takeUsage() }
-        : undefined;
-    },
-    match(input: Input, nextKey: string) {
-      if (loss) throw lossError(loss);
-      if (claim || controller.signal.aborted || !handoff)
-        throw interrupted("inactive");
-      if (key !== nextKey) throw interrupted("identity");
-      if (!input.enabled) throw interrupted("disabled");
-      const offset = -(handoff.calls.length + 1);
-      const transcript = openTranscript(
-        input.replay.transcript.slice(0, offset),
+        throw interrupted();
+      chain.batch = undefined;
+      chain.history = history;
+      chain.signal = next.signal;
+      return receive(
+        chain,
+        await run.resume(
+          results.map(({ result }) => result),
+          next,
+        ),
       );
-      if (transcript.digest() !== history) throw interrupted("history");
-      const batch = matchBatch(input, handoff);
-      if (!batch) {
-        const assistant = input.context.messages.at(offset);
-        if (
-          assistant?.role !== "assistant" ||
-          handoffHash(assistant) !== handoff.hash
-        )
-          throw interrupted("handoff");
-        throw interrupted("batch");
-      }
-      if (input.note)
-        batch.at(-1)!.result.content.push({ type: "text", text: input.note });
-      const delta = JSON.stringify(
-        batch.length === 1 ? batch[0]!.result : batch,
-      );
-      const nextHistory = transcript
-        .append(input.replay.transcript.slice(offset))
-        .digest();
-      claim = "handoff";
-      return {
-        delta,
-        recovery: undefined,
-        stop,
-        async run(next: CompletionRequest) {
-          if (loss) throw lossError(loss);
-          if (
-            controller.signal.aborted ||
-            next.signal?.aborted ||
-            next.prompt !== delta ||
-            !handoff
-          )
-            throw interrupted();
-          handoff = undefined;
-          serve(next);
-          history = nextHistory;
-          const parked = result;
-          result = Promise.withResolvers();
-          turn = Promise.withResolvers();
-          const reply = replyFor(next);
-          parked.resolve(batch.map((e) => e.result));
-          try {
-            return await reply;
-          } catch (error) {
-            if (limitError) throw limitError;
-            if (
-              error instanceof RecoveryFailure ||
-              error instanceof IncompleteBatchError
-            )
-              throw error;
-            if (loss) throw lossError(loss);
-            const category = recoveryCategory(error);
-            throw new RecoveryFailure(
-              "continuation",
-              { stage: "awaiting-output", category },
-              error,
-            );
-          }
-        },
-      };
     },
   };
 }
-type Owner = ReturnType<typeof start>;
 
 export function createParkLoop(
   multi = false,
   maxRollovers = DEFAULT_CONFIG.maxRollovers,
 ) {
-  let active: Owner | undefined;
+  let chain: Chain | undefined;
   let epoch = 0;
-  let lost: LostTurn | undefined;
-  let compacting: Checkpoint | undefined;
-  let compacted: Checkpoint | undefined;
+  let checkpoint: (Checkpoint & { ready: boolean }) | undefined;
+  const live = () => (chain?.run.closed ? undefined : chain);
+
   async function clear() {
-    lost = compacting = compacted = undefined;
+    const owner = chain;
+    if (owner) owner.lossSettled = true;
+    checkpoint = undefined;
     epoch++;
-    await active?.stop();
+    if (live()) await owner!.run.stop();
+    if (chain === owner) chain = undefined;
   }
-  function restart(input: Input, owner: Owner, key: string, change: Change) {
+  function takeLoss() {
+    const loss = chain?.run.loss;
+    if (!loss || !chain?.batch || chain.claimed || chain.lossSettled) return;
+    chain.lossSettled = true;
+    return { ...chain, batch: chain.batch, loss };
+  }
+  function restart(input: Input, owner: Chain, key: string, change: Change) {
     if (!change && !input.enabled) throw interrupted();
-    const reservation = owner.reserveRestart(input, key, change);
-    if (!reservation) throw interrupted("restart");
+    const { run, batch, history, rollovers, signal } = owner;
+    if (run.failure) throw run.failure;
+    if (
+      owner.claimed ||
+      !run.open ||
+      !batch ||
+      !input.allowRestart ||
+      owner.key !== (change?.key ?? key)
+    )
+      throw interrupted("restart");
+    const added = batch.calls.length + 1 + (change?.users ?? 0);
+    if (
+      hash(input.replay.transcript.slice(0, -added)) !== history ||
+      !matchBatch(input, batch, change?.prefix)
+    )
+      throw interrupted("restart");
+    owner.claimed = true;
     return newChain(input, key, {
       recovery: change?.reason ?? "rollover",
-      rollovers: owner.rollovers + (change ? 0 : 1),
-      signal: reservation.signal,
-      reservation,
+      rollovers: rollovers + (change ? 0 : 1),
+      signal,
+      retiring: run,
     });
   }
   function compaction(input: Input, key: string, snapshot: Checkpoint) {
@@ -466,56 +324,58 @@ export function createParkLoop(
       recovery: RecoveryReason;
       rollovers: number;
       signal?: AbortSignal;
-      reservation?: NonNullable<ReturnType<Owner["reserveRestart"]>>;
+      retiring?: CursorRun;
       usage?: TokenUsage;
     },
   ) {
     const { sessionId, replay } = input;
     if (!sessionId) throw interrupted();
-    let reservation = previous?.reservation;
+    let retiring = previous?.retiring;
     const history = hash(replay.transcript);
     const generation = epoch;
-    let owner: Owner | undefined;
+    let run: CursorRun | undefined;
     return {
       delta: undefined,
       recovery: previous?.recovery,
       async stop() {
-        await reservation?.stop();
-        await owner?.stop();
+        await retiring?.stop();
+        await run?.stop();
       },
-      async run(request: CompletionRequest, complete: Complete) {
-        const retirement = reservation && (await reservation.cancel());
-        reservation = undefined;
+      async run(request: CompletionRequest, { complete, openRun }: Launch) {
+        let usage = previous?.usage;
+        let confirmed = true;
+        if (retiring) {
+          if (retiring.failure)
+            return reportFailure(retiring, retiring.failure, request);
+          if (!retiring.open) throw interrupted();
+          confirmed = await retiring.stop();
+          usage = retiring.takeUsage();
+          retiring = undefined;
+        }
         if (
-          active ||
+          live() ||
           generation !== epoch ||
           request.signal?.aborted ||
           previous?.signal?.aborted
         )
           throw interrupted();
         epoch++;
-        const usage = retirement?.usage ?? previous?.usage;
         if (usage) request.onRunUsage?.(usage);
-        if (retirement && !retirement.confirmed)
-          throw interrupted("unconfirmed");
+        if (!confirmed) throw interrupted("unconfirmed");
         if (!request.tools.length) return complete(request);
-        owner = start({
+        run = openRun(request, multi, complete);
+        const next: Chain = {
           sessionId,
           key,
           history,
           rollovers: previous?.rollovers ?? 0,
-          multi,
-          request,
-          complete,
-          release() {
-            if (active === owner) active = undefined;
-          },
-          reportLoss(turn) {
-            if (active === owner && epoch === generation + 1) lost = turn;
-          },
-        });
-        active = owner;
-        return owner.initial;
+          run,
+          signal: request.signal,
+          claimed: false,
+          lossSettled: false,
+        };
+        chain = next;
+        return receive(next, await run.first);
       },
     };
   }
@@ -523,46 +383,69 @@ export function createParkLoop(
     multi,
     clear,
     async clearRequest(sessionId?: string) {
-      const owner = active ?? compacted ?? compacting;
+      const owner = live() ?? checkpoint;
       if (owner && sessionId && owner.sessionId !== sessionId) return;
       await clear();
     },
     async beforeCompact(event: { reason: string }) {
-      if (event.reason !== "threshold" || !active) return clear();
+      const owner = live();
+      if (event.reason !== "threshold" || !owner) return clear();
       const generation = ++epoch;
-      lost = compacting = compacted = undefined;
-      const snapshot = await active.checkpoint();
-      if (epoch === generation) compacting = snapshot;
+      checkpoint = undefined;
+      owner.lossSettled = true;
+      const { sessionId, key, batch, signal, rollovers, run } = owner;
+      const resumable =
+        batch && !owner.claimed && !run.failure && run.open ? batch : undefined;
+      const confirmed = await run.stop();
+      if (chain === owner) chain = undefined;
+      if (epoch === generation && confirmed && resumable)
+        checkpoint = {
+          sessionId,
+          key,
+          handoff: resumable,
+          signal,
+          rollovers,
+          usage: run.takeUsage(),
+          ready: false,
+        };
     },
     async afterCompact(event: { reason: string }) {
-      if (event.reason !== "threshold" || active || !compacting) return clear();
-      compacted = compacting;
-      compacting = undefined;
+      if (
+        event.reason !== "threshold" ||
+        live() ||
+        !checkpoint ||
+        checkpoint.ready
+      )
+        return clear();
+      checkpoint.ready = true;
     },
     prepare(input: Input) {
       const { sessionId, replay } = input;
+      const active = live();
       if (sessionId && active && active.sessionId !== sessionId)
         throw interrupted("session");
       const last = input.context.messages.at(-1)?.role;
-      const receipt = lost;
-      lost = undefined;
-      if (receipt && last === "toolResult")
-        rejectLostTurn(input, requestKey(input), receipt);
-      const snapshot = compacted;
-      compacted = undefined;
+      const change = active && splitTrailingSteerOrToolChange(input);
+      const lost = takeLoss();
+      if (lost && (change || last === "toolResult"))
+        rejectLoss(input, lost, change);
+      const snapshot = checkpoint?.ready ? checkpoint : undefined;
+      if (snapshot) checkpoint = undefined;
       if (
         !active &&
         !snapshot &&
         (!sessionId || !input.enabled || !replay.tools.length)
       )
         return;
-      compacting = undefined;
+      checkpoint = undefined;
       const key = requestKey(input);
       if (active) {
-        const change = splitTrailingSteerOrToolChange(input);
-        if (change || (active.rolloverDue && active.rollovers < maxRollovers))
+        if (
+          change ||
+          (active.batch?.rolloverDue && active.rollovers < maxRollovers)
+        )
           return restart(input, active, key, change);
-        return active.match(input, key);
+        return continueRun(input, key, active);
       }
       if (snapshot) return compaction(input, key, snapshot);
       if (last === "toolResult") throw interrupted("no-owner");

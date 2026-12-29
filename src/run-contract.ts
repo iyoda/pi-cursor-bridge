@@ -44,15 +44,35 @@ export interface RecoveryDiagnostic {
     | "stream-hook";
 }
 
-export type LossReason =
-  | Invalidation
-  | "capacity"
+export type RunLoss =
   | "idle"
   | "ended"
   | "cancelled"
   | `ended/${RecoveryDiagnostic["category"]}`
-  | `wait-rejected/${RecoveryDiagnostic["category"]}`
-  | "run-changed";
+  | `wait-rejected/${RecoveryDiagnostic["category"]}`;
+
+export type RunEnding =
+  | { by: "bridge"; reason: Invalidation; parked: Error }
+  | { by: "limit"; reason: "capacity"; parked: Error; limitError: Error }
+  | { by: "run"; reason: RunLoss; parked: Error };
+
+export type Complete = (
+  request: CompletionRequest,
+) => Promise<CompletionResult>;
+export interface CursorRun {
+  readonly first: Promise<CompletionResult>;
+  readonly failure?: Error;
+  readonly loss?: Error;
+  readonly open: boolean;
+  readonly closed: boolean;
+  resume(
+    results: SDKCustomToolResult[],
+    next: CompletionRequest,
+  ): Promise<CompletionResult>;
+  takeUsage(): TokenUsage | undefined;
+  stop(): Promise<boolean>;
+}
+
 export interface ParkClient {
   multi: boolean;
   pause(
@@ -60,14 +80,13 @@ export interface ParkClient {
     text: string,
     rolloverDue: boolean,
   ): Promise<SDKCustomToolResult[]>;
-  invalidation?: Invalidation;
+  readonly ending?: RunEnding;
   invalidate(
     limit?: CapacityLimit,
     reason?: Invalidation,
     detail?: string,
   ): void;
-  failPending(reason: LossReason, usage?: TokenUsage): void;
-  readonly limitExceeded: boolean;
+  failPending(reason: RunLoss, usage?: TokenUsage): void;
   recordUsage(usage: TokenUsage): void;
   confirmCancellation(): void;
 }
@@ -122,6 +141,7 @@ export interface CapturedCall {
 export interface CompletionResult {
   calls: CapturedCall[];
   stopReason?: "length";
+  rolloverDue?: boolean;
   text?: string;
   usage?: TokenUsage;
   lastCall?: Omit<TokenUsage, "totalTokens">;
