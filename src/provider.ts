@@ -1,6 +1,4 @@
 import {
-  RateLimitError,
-  type ModelListItem,
   type ModelSelection,
   type SdkLoginOptions,
   type SdkLoginResult,
@@ -12,7 +10,6 @@ import {
   type AssistantMessage,
   type AssistantMessageEvent,
   type Model,
-  type RefreshModelsContext,
   type SimpleStreamOptions,
   type TranscriptContext,
 } from "@earendil-works/pi-ai";
@@ -23,26 +20,11 @@ import {
   untilAborted,
   validateTimeout,
 } from "./async.js";
-import {
-  buildCatalog,
-  CatalogRefreshError,
-  catalogFromStored,
-  ensureAuto,
-  fallbackCatalog,
-  resolveSelection,
-  serializeSelections,
-  type Catalog,
-  type StoredCatalog,
-} from "./catalog.js";
+import { resolveSelection } from "./catalog.js";
 import type { createCompactionRoute } from "./compaction.js";
 import { openRun } from "./cursor-run.js";
-import {
-  formatFailure,
-  markRetryableTransportFailure,
-  rateLimitDetails,
-  resourceMessages,
-  sdkFailure,
-} from "./failures.js";
+import { markRetryableTransportFailure, redact } from "./failures.js";
+import { createModelCatalog, type CatalogSource } from "./model-catalog.js";
 import type { ParkLoop } from "./park-loop.js";
 import { buildPrompt } from "./prompt.js";
 import type {
@@ -56,7 +38,7 @@ import type { TextReuse } from "./text-reuse.js";
 import { sdkToolAliasNote } from "./tool-names.js";
 import { addUsage, emptyUsage, type StageUsage } from "./usage.js";
 
-export interface ProviderDependencies {
+export interface ProviderDependencies extends CatalogSource {
   useRunLimits?: boolean;
   compaction?: ReturnType<typeof createCompactionRoute>;
   stageUsage?: StageUsage;
@@ -70,22 +52,7 @@ export interface ProviderDependencies {
     stablePrefix?: boolean;
   };
   complete: Complete;
-  listModels(apiKey: string, signal: AbortSignal): Promise<ModelListItem[]>;
   login(options: SdkLoginOptions): Promise<SdkLoginResult>;
-  noteOmitted?(count: number, details: readonly string[]): void;
-}
-
-function redact(value: unknown, secret: string): string {
-  return formatFailure(value).split(secret).join("[REDACTED]");
-}
-
-function catalogDiagnostic(value: unknown, key: string, limit: number): string {
-  return redact(value, key)
-    .replace(
-      /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/gu,
-      " ",
-    )
-    .slice(0, limit);
 }
 
 function measurePrompt(json: string, notes: string): PromptBreakdown {
@@ -244,78 +211,7 @@ export function createCursorSdkProvider(
     model: string,
   ) => string,
 ) {
-  let catalog = fallbackCatalog();
-
-  async function refreshModels(context: RefreshModelsContext): Promise<void> {
-    if (!context.allowNetwork) {
-      const restored = catalogFromStored(context.stored);
-      if (restored)
-        await context.publish({
-          update: () => {
-            catalog = restored;
-          },
-        });
-      return;
-    }
-    const { credential } = context;
-    const apiKey =
-      credential?.type === "oauth" ? credential.access : credential?.key;
-    if (!apiKey) return;
-    context.signal.throwIfAborted();
-    let items: ModelListItem[];
-    try {
-      items = await deps.listModels(apiKey, context.signal);
-    } catch (error) {
-      context.signal.throwIfAborted();
-      if (error instanceof RateLimitError) {
-        const { issue } = sdkFailure(error, 2048);
-        const reason =
-          issue && issue !== "quota"
-            ? resourceMessages[issue]
-            : "Cursor model listing rate limited.";
-        const details = rateLimitDetails(error);
-        throw new CatalogRefreshError(
-          details ? `${reason} ${details}` : reason,
-        );
-      }
-      throw new Error("Cursor SDK model listing failed.");
-    }
-    context.signal.throwIfAborted();
-    let next: Catalog;
-    try {
-      next = buildCatalog(items);
-      if (!next.models.length) {
-        throw new Error(
-          next.skipped.join(" ") ||
-            "Cursor SDK returned an empty model catalog.",
-        );
-      }
-      ensureAuto(next);
-    } catch (error) {
-      const detail = catalogDiagnostic(error, apiKey, 1000);
-      throw new CatalogRefreshError(`Invalid Cursor model catalog: ${detail}`);
-    }
-    const persist: StoredCatalog = {
-      models: next.models,
-      checkedAt: Date.now(),
-      cursorSdkSelections: serializeSelections(next),
-      ...(!next.entries.has("auto") ? { cursorSdkAutoOmitted: true } : {}),
-    };
-    const published = await context.publish({
-      persist,
-      update: () => {
-        catalog = next;
-      },
-    });
-    if (published) {
-      deps.noteOmitted?.(
-        next.skipped.length,
-        next.skipped
-          .slice(0, 3)
-          .map((reason) => catalogDiagnostic(reason, apiKey, 160)),
-      );
-    }
-  }
+  const models = createModelCatalog(deps);
 
   function openTurn({
     model,
@@ -432,6 +328,7 @@ export function createCursorSdkProvider(
       const promptStartedAt = deps.measurePayload
         ? performance.now()
         : undefined;
+      const catalog = models.current();
       const selection = resolveSelection(
         catalog,
         model.id,
@@ -570,5 +467,9 @@ export function createCursorSdkProvider(
     return reply.stream;
   }
 
-  return { getModels: () => catalog.models, refreshModels, streamSimple };
+  return {
+    getModels: () => models.current().models,
+    refreshModels: models.refresh,
+    streamSimple,
+  };
 }

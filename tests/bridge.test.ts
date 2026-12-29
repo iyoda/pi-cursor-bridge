@@ -907,6 +907,22 @@ describe("without a marker", () => {
 describe("replacement failures", () => {
   skipWaits();
 
+  it("classifies the failure before cleanup, even if the user aborts during it", async () => {
+    const controller = new AbortController();
+    const sdk = hello({
+      wait: () => Promise.reject(new Error("Premature close")),
+      cancel(turn) {
+        controller.abort(user);
+        turn.status = "cancelled";
+      },
+    });
+    const { message } = await failure(
+      complete(sdk, { recovery: "compaction", signal: controller.signal }),
+    );
+    expect(message).toContain("compaction / streaming / transport");
+    expect(sdk.log).toEqual(["send", "cancel", "dispose"]);
+  });
+
   const secret = "PRIVATE: 503 rate limit; overloaded; trace id";
   it.each([
     ["dispatch", "transport", "ECONNRESET"],
