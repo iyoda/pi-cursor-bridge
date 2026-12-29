@@ -181,7 +181,26 @@ it.each<[string, string, string?]>([
   [
     "a dispatch listing other than its starts",
     "step/list:2/usage/end/step/mcp/list:3/list:1/call",
-    "listing-conflict 2/1/1 different yes",
+    "listing-conflict 3/1/1 different yes",
+  ],
+  [
+    "a dispatch listed after some of its starts",
+    "step/list:2/usage/end/step/mcp/mcp/list:3/missing/call/call/missing/extend/mcp/missing/call/ready",
+  ],
+  [
+    "a dispatch listing that is not a count",
+    "step/list:2/usage/end/step/mcp/mcp/list:2.5/call/call",
+    "listing-conflict 2/2/2 different yes",
+  ],
+  [
+    "a dispatch listing with fewer calls than its starts",
+    "step/list:3/usage/end/step/mcp/mcp/list:1/call/call",
+    "listing-conflict 3/2/2 different yes",
+  ],
+  [
+    "a dispatch listing without starts of its own",
+    "step/list:2/usage/end/step/mcp/mcp/list:3/call/call/call:c",
+    "missing-marker 3/2/3 different no",
   ],
   [
     "a repeated plan and its dispatch",

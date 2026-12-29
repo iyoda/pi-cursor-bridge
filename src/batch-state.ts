@@ -153,10 +153,11 @@ export function createBatchState({ events, late }: Trail = { events: [] }) {
       markerId &&
       completionId !== markerId &&
       !replacedPlans.has(markerId) &&
-      width > 0 &&
-      width === started.size &&
+      Number.isSafeInteger(width) &&
+      width >= started.size &&
       allStarts((tool) => tool?.type === "mcp")
     ) {
+      listedAfterStarts = width > started.size;
       plan = Math.max(plan ?? 0, listed!);
       listed = width;
       listingScope = "dispatch";
@@ -212,7 +213,10 @@ export function createBatchState({ events, late }: Trail = { events: [] }) {
     if (started.size > captured) return true;
     if (!listedAfterStarts || started.size >= (listed ?? 0)) return false;
     return (
-      extended || (phase === "open" && started.size === captured && paired())
+      extended ||
+      ((phase === "open" || listingScope === "dispatch") &&
+        started.size === captured &&
+        paired())
     );
   }
 
@@ -268,6 +272,11 @@ export function createBatchState({ events, late }: Trail = { events: [] }) {
   function issue(): BatchIssue | undefined {
     if (relisted && relisted !== listed) return "listing-conflict";
     if (conflict) return conflict;
+    if (
+      listingScope === "dispatch" &&
+      !allStarts((tool) => tool?.type === "mcp")
+    )
+      return "unverified-tools";
     if (replacedPlans.size && captured && listingScope !== "dispatch")
       return "step-boundary";
     if (listed !== undefined && Math.max(started.size, captured) > listed)

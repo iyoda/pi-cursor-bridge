@@ -1,0 +1,18 @@
+{
+  "source": "observed",
+  "steps": [
+    ["step", "ready"],
+    ["list:2", "missing"],
+    ["usage", "missing"],
+    ["end", "missing"],
+    ["step", "missing"],
+    ["mcp", "missing"],
+    ["mcp", "missing"],
+    ["list:3", "missing"],
+    ["call", "missing"],
+    ["call", "missing"]
+  ],
+  "announced": 3,
+  "handoff": 0,
+  "failure": "missing-callbacks"
+}

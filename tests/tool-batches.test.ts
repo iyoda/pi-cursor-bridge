@@ -221,6 +221,67 @@ const dispatchRows: Row[] = [
     ["missing-callbacks; listed=3, started=2, captured=2"],
   ],
   [
+    "2 to 3, listed after two starts",
+    `${split(2)}/mcp/mcp/list:3/call/call/~40/mcp/call`,
+    3,
+  ],
+  [
+    "3 to 3, listed after two starts",
+    `${split(3)}/mcp/mcp/list:3/call/call/~40/mcp/call`,
+    3,
+  ],
+  [
+    "2 to 3 with the third call after the ordinary wait",
+    `${split(2)}/mcp/mcp/list:3/call/call/~380/mcp/call`,
+    3,
+    ,
+    { callbackWaits: 1, end: "ready", wait: "" },
+  ],
+  [
+    "2, 2 again, then 3, listed after two starts",
+    `step/list:2/usage:a/end/${split(2)}/mcp/mcp/list:3/call/call/~40/mcp/call`,
+    3,
+  ],
+  [
+    "2 to 3 with a third call that never comes",
+    `${split(2)}/mcp/mcp/list:3/call/call`,
+    0,
+    [
+      "missing-callbacks; listed=3, started=2, captured=2; events=step/list:2/usage/usage/end/step/mcp/mcp/list:3/call/call; models=different, paired=yes; mcp-wait=yes; wait-end=deadline",
+    ],
+    { callbackWaits: 1, end: "deadline" },
+  ],
+  [
+    "2 to 3 with a wrong third call",
+    `${split(2)}/mcp/mcp/list:3/call/call/~40/mcp/call:2=7`,
+    0,
+    ["unverified-tools; listed=3, started=3, captured=3"],
+  ],
+  [
+    "2 to 3 with a shell start after the listing",
+    `${split(2)}/mcp/mcp/list:3/call/call/start/call`,
+    0,
+    ["unverified-tools; listed=3, started=3"],
+  ],
+  [
+    "2 to 3 with a fourth call",
+    `${split(2)}/mcp/mcp/list:3/call/call/mcp/mcp/call/call`,
+    0,
+    ["count-exceeded; listed=3, started=4"],
+  ],
+  [
+    "2 to 3 with the third call in another step",
+    `${split(2)}/mcp/mcp/list:3/call/call/end/step/mcp/call`,
+    0,
+    ["step-boundary; listed=3"],
+  ],
+  [
+    "2 to 65, listed after two starts",
+    `${split(2)}/mcp/mcp/list:65/call/call`,
+    0,
+    capacity,
+  ],
+  [
     "2 to 3 in a resumed run",
     `step/${dispatch(2, 2, "a")}/call/call/&/${dispatch(2, 3)}/call/call/call`,
     5,
@@ -609,6 +670,13 @@ const held: [
     "&/stay",
     2,
     "missing-callbacks; listed=none, started=1, captured=0; ",
+  ],
+  [
+    "a wider dispatch listing before the held call starts",
+    `step/list:2/usage/end/step/${pair}`,
+    "list:3/mcp/call",
+    "",
+    3,
   ],
   ["crossed starts and calls", pair, "mcp:2/call:3/mcp:3/call:2", "", 4],
   [

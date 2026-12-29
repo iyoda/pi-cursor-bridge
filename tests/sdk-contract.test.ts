@@ -83,6 +83,18 @@ const scenarios: Record<
     3,
     null,
   ],
+  "dispatch-listed-early.json": [
+    "step/list:2/usage/end/step/mcp/mcp/list:3/call/call",
+    3,
+    0,
+    "missing-callbacks",
+  ],
+  "dispatch-listed-early-complete.json": [
+    "step/list:2/usage/end/step/mcp/mcp/list:3/call/call/extend/mcp/call",
+    3,
+    3,
+    null,
+  ],
   "dispatch-shrink.json": [
     "step/list:3/usage/end/step/mcp/mcp/list:2/call/call",
     3,
