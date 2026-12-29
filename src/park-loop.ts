@@ -143,7 +143,12 @@ function matchBatch(
   return batch;
 }
 
-function answersAnotherProvider({ model, context: { messages } }: Input) {
+type Conversation = Pick<Input, "sessionId" | "model" | "context">;
+
+function answersAnotherProvider({
+  model,
+  context: { messages },
+}: Conversation) {
   const at = messages.findLastIndex(({ role }) => role === "assistant");
   const caller = messages[at];
   if (caller?.role !== "assistant" || caller.provider === model.provider)
@@ -171,6 +176,7 @@ type Chain = {
   signal?: AbortSignal;
   batch?: Handoff & { rolloverDue: boolean };
   claimed: boolean;
+  turn: number;
   lossSettled: boolean;
 };
 type Launch = {
@@ -200,25 +206,14 @@ function rejectLoss(
   { key, history, batch, run, loss }: Chain & { batch: Handoff; loss: Error },
   change?: Change,
 ): never {
+  const usage = run.takeUsage();
+  if (usage) input.onLostUsage?.(usage);
   if (key !== (change?.key ?? requestKey(input))) throw interrupted("identity");
   const width = batch.calls.length + 1 + (change?.users ?? 0);
   if (hash(input.replay.transcript.slice(0, -width)) !== history)
     throw interrupted("history");
   if (!matchBatch(input, batch, change?.prefix)) throw interrupted("batch");
-  const usage = run.takeUsage();
-  if (usage) input.onLostUsage?.(usage);
   throw loss;
-}
-
-async function reportFailure(
-  run: CursorRun,
-  failure: Error,
-  { onRunUsage }: CompletionRequest,
-): Promise<never> {
-  await run.stop();
-  const usage = run.takeUsage();
-  if (usage) onRunUsage?.(usage);
-  throw failure;
 }
 
 function continueRun(input: Input, key: string, chain: Chain) {
@@ -249,12 +244,16 @@ function continueRun(input: Input, key: string, chain: Chain) {
     .append(input.replay.transcript.slice(offset))
     .digest();
   chain.claimed = true;
+  const turn = ++chain.turn;
   return {
     delta,
     recovery: undefined,
-    stop: run.stop,
+    async stop() {
+      await run.stop();
+      if (chain.turn === turn) return run.takeUsage();
+    },
     async run(next: CompletionRequest) {
-      if (run.failure) return reportFailure(run, run.failure, next);
+      if (run.failure) throw run.failure;
       if (
         !run.open ||
         next.signal?.aborted ||
@@ -296,11 +295,15 @@ export function createParkLoop(
     if (live()) await owner!.run.stop();
     release(owner);
   }
+  function unclaimed() {
+    if (chain?.batch && !chain.claimed && !chain.lossSettled)
+      return { ...chain, batch: chain.batch, loss: chain.run.loss };
+  }
   function takeLoss() {
-    const loss = chain?.run.loss;
-    if (!loss || !chain?.batch || chain.claimed || chain.lossSettled) return;
-    chain.lossSettled = true;
-    return { ...chain, batch: chain.batch, loss };
+    const owner = unclaimed();
+    if (!owner?.loss) return;
+    chain!.lossSettled = true;
+    return { ...owner, loss: owner.loss };
   }
   function restart(input: Input, owner: Chain, key: string, change: Change) {
     if (!change && !input.enabled) throw interrupted();
@@ -321,6 +324,7 @@ export function createParkLoop(
     )
       throw interrupted("restart");
     owner.claimed = true;
+    owner.turn++;
     return newChain(input, key, {
       recovery: change?.reason ?? "rollover",
       rollovers: rollovers + (change ? 0 : 1),
@@ -339,8 +343,11 @@ export function createParkLoop(
       snapshot.key !== (change?.key ?? key) ||
       snapshot.signal?.aborted ||
       !matchBatch(input, snapshot.handoff, change?.prefix)
-    )
+    ) {
+      if (snapshot.usage && snapshot.sessionId === input.sessionId)
+        input.onLostUsage?.(snapshot.usage);
       throw interrupted("checkpoint");
+    }
     return newChain(input, key, { recovery: "compaction", ...snapshot });
   }
   function newChain(
@@ -356,28 +363,28 @@ export function createParkLoop(
   ) {
     const { sessionId, replay } = input;
     if (!sessionId) throw interrupted();
-    let retiring = previous?.retiring;
+    const retiring = previous?.retiring;
     const history = hash(replay.transcript);
     const generation = epoch;
-    let run: CursorRun | undefined;
+    let run = retiring;
+    let opened: Chain | undefined;
+    let usage = previous?.usage;
+    function takeUsage() {
+      const value = usage ?? run?.takeUsage();
+      usage = undefined;
+      return value;
+    }
     return {
       delta: undefined,
       recovery: previous?.recovery,
       async stop() {
-        await retiring?.stop();
         await run?.stop();
+        if (!opened?.turn) return takeUsage();
       },
       async run(request: CompletionRequest, { complete, openRun }: Launch) {
-        let usage = previous?.usage;
-        let confirmed = true;
-        if (retiring) {
-          if (retiring.failure)
-            return reportFailure(retiring, retiring.failure, request);
-          if (!retiring.open) throw interrupted();
-          confirmed = await retiring.stop();
-          usage = retiring.takeUsage();
-          retiring = undefined;
-        }
+        if (retiring?.failure) throw retiring.failure;
+        if (retiring && !retiring.open) throw interrupted();
+        const confirmed = retiring ? await retiring.stop() : true;
         if (
           live() ||
           generation !== epoch ||
@@ -386,8 +393,9 @@ export function createParkLoop(
         )
           throw interrupted();
         epoch++;
-        if (usage) request.onRunUsage?.(usage);
         if (!confirmed) throw interrupted("unconfirmed");
+        const retired = takeUsage();
+        if (retired) request.onRunUsage?.(retired);
         if (!request.tools.length) return complete(request);
         run = openRun(request, multi, complete);
         const next: Chain = {
@@ -398,9 +406,10 @@ export function createParkLoop(
           run,
           signal: request.signal,
           claimed: false,
+          turn: 0,
           lossSettled: false,
         };
-        chain = next;
+        chain = opened = next;
         return receive(next, await run.first);
       },
     };
@@ -411,10 +420,26 @@ export function createParkLoop(
     beginPrompt() {
       if (!live()) chain = undefined;
     },
-    async clearRequest(sessionId?: string) {
-      const owner = live() ?? checkpoint;
+    async clearRequest(request: Conversation) {
+      const { sessionId } = request;
+      const saved = checkpoint;
+      const owner = live() ?? saved;
       if (owner && sessionId && owner.sessionId !== sessionId) return;
+      const parked = unclaimed();
+      const own = parked?.sessionId === sessionId;
+      const answers =
+        request.context.messages.findLast(
+          ({ role }) => role !== "system" && role !== "user",
+        )?.role === "toolResult" && !answersAnotherProvider(request);
+      if (parked?.loss && !(own && answers)) {
+        checkpoint = undefined;
+        epoch++;
+        await parked.run.stop();
+        return;
+      }
       await clear();
+      if (saved) return saved.sessionId === sessionId ? saved.usage : undefined;
+      if (own) return parked?.run.takeUsage();
     },
     async beforeCompact(event: { reason: string }) {
       const owner = live();
@@ -457,11 +482,16 @@ export function createParkLoop(
       const last = messages.findLast(({ role }) => role !== "system")?.role;
       const change = splitTrailingUpdate(input);
       const update = splitTrailingUpdate(input, true);
-      const unstopped =
-        !active && chain?.sessionId === sessionId && chain?.run.unstopped;
-      const lost = takeLoss();
-      if (lost && (last === "toolResult" || (update && (unstopped || active))))
-        rejectLoss(input, lost, update);
+      const own = chain?.sessionId === sessionId;
+      const unstopped = !active && own && chain?.run.unstopped;
+      const foreign = answersAnotherProvider(input);
+      const lost =
+        own &&
+        !foreign &&
+        (last === "toolResult" || (update && (unstopped || active)))
+          ? takeLoss()
+          : undefined;
+      if (lost) rejectLoss(input, lost, update);
       if (unstopped && (last === "toolResult" || update || replay.tools.length))
         throw interrupted("unconfirmed");
       const snapshot = checkpoint?.ready ? checkpoint : undefined;
@@ -483,8 +513,7 @@ export function createParkLoop(
         return continueRun(input, key, active);
       }
       if (snapshot) return compaction(input, key, snapshot, change);
-      if (last === "toolResult" && !answersAnotherProvider(input))
-        throw interrupted("no-owner");
+      if (last === "toolResult" && !foreign) throw interrupted("no-owner");
       if ((last === "user" || last === "toolResult") && input.enabled)
         return newChain(input, key);
     },
