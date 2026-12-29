@@ -21,10 +21,10 @@ While Pi executes tools, the bridge keeps the Cursor Run open ("parked"). This c
 | `src/provider.ts`   | `respond`: the order of `prepare`, `onPayload`, `ticket.run`, and the `catch` block → `Ask`, `HookFails`, `AbortRequest`                                                                                                                                                 |
 | `src/index.ts`      | which Pi events call `clear`, `beginPrompt`, `beforeCompact` and `afterCompact` → `Ask`, `SessionEvent`, `CompactionStarts`, `CompactionEnds`. The replay loads the extension and fires these events.                                                                    |
 
-**Last confirmed against the code at `93197cddf3dddc7f22f523361cea1c5dec56cb19`.** List later changes with:
+**Last confirmed against the code at `f716e92138afc66cfdcfad61f78be1daae95f4a8`.** List later changes with:
 
 ```sh
-git diff 93197cddf3dddc7f22f523361cea1c5dec56cb19 -- src/park-loop.ts src/cursor-run.ts src/bridge.ts src/provider.ts src/index.ts
+git diff f716e92138afc66cfdcfad61f78be1daae95f4a8 -- src/park-loop.ts src/cursor-run.ts src/bridge.ts src/provider.ts src/index.ts
 ```
 
 Move this commit forward only after you have read that diff, the model describes the new code, and the check and its self-test pass. For an uncommitted change, leave it and say so in your report.
