@@ -105,9 +105,13 @@ Unprompted(kind) == kind = "results" \/ (kind = "tools" /\ Break # "tools")
 Unstopped == /\ chain # 0 /\ ~Live /\ run[chain].unsure
              /\ ~run[chain].accepted /\ Break # "unstopped"
 
+\* Requests that get the recorded reason of a lost Run. Others leave it.
+Reports(kind) == \/ Unprompted(kind)
+                 \/ kind \in {"steer", "tools"} /\ (Live \/ Unstopped)
+
 \* Until the user sends a new prompt, nothing starts beside such a Run.
 TicketFor(kind, b, auto) ==
-  IF Lost /\ (Unprompted(kind) \/ (kind \in {"steer", "tools"} /\ Live)) THEN "none"
+  IF Lost /\ Reports(kind) THEN "none"
   ELSE IF Live THEN
     IF Alone(kind) \/ ~Matches(b) THEN "none"
     ELSE IF kind # "results" \/ RolloverDue THEN "restart" ELSE "continue"
@@ -122,13 +126,13 @@ Reserve(s, kind, b, auto, old) ==
   LET ticket == TicketFor(kind, b, auto)
       prompted == kind = "user" /\ ~auto /\ Unstopped  \* beginPrompt()
       settled == [run EXCEPT ![IF chain = 0 THEN 1 ELSE chain] =
-                   [@ EXCEPT !.settled = @ \/ Lost, !.accepted = @ \/ prompted]]
+                   [@ EXCEPT !.settled = @ \/ (Lost /\ Reports(kind)), !.accepted = @ \/ prompted]]
       asked == [Idle EXCEPT !.st = "hook", !.ticket = ticket, !.kind = kind,
                             !.b = b, !.auto = auto, !.old = old]
   IN /\ ckpt' = NoCkpt
      /\ IF ticket = "none" THEN  \* respond() calls clearRequest()
           LET cleared == IF chain = 0 THEN settled
-                         ELSE Stop([settled EXCEPT ![chain].settled = TRUE], chain)
+                         ELSE Stop([settled EXCEPT ![chain].settled = ~Lost \/ Reports(kind)], chain)
           IN /\ run' = cleared
              /\ slot' = Reject([Stale(slot) EXCEPT ![s] = asked], s, chain, cleared, FALSE)
              /\ compacting' = StaleCompaction

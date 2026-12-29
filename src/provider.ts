@@ -521,6 +521,7 @@ export function createCursorSdkProvider(
         ? await ticket.run(request, { complete: deps.complete, openRun })
         : await deps.complete(request);
       acceptingDeltas = false;
+      if (signal.aborted && result.usage) recordUsage(result.usage);
       signal.throwIfAborted();
       const hasRetiredUsage = output.usage.totalTokens > 0;
       const reason = reply.finish(result);
@@ -537,8 +538,11 @@ export function createCursorSdkProvider(
       stream.push({ type: "done", reason, message: output });
     } catch (error) {
       acceptingDeltas = false;
-      if (turn?.ticket) await turn.ticket.stop();
-      else if (!summary) await deps.parkLoop?.clearRequest(sessionId);
+      const unreported = turn?.ticket
+        ? await turn.ticket.stop()
+        : !summary &&
+          (await deps.parkLoop?.clearRequest({ sessionId, model, context }));
+      if (unreported) addUsage(output.usage, unreported);
       await lease?.finish();
       const reason = options.signal?.aborted ? "aborted" : "error";
       const message = redact(error, apiKey);

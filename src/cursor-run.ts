@@ -30,11 +30,6 @@ export function openRun(
   let loss: Error | undefined;
   let usage: TokenUsage | undefined;
 
-  function takeUsage() {
-    const value = usage;
-    usage = undefined;
-    return value;
-  }
   const abort = () => controller.abort(target.signal?.reason);
   function serve(next: CompletionRequest) {
     target.signal?.removeEventListener("abort", abort);
@@ -107,16 +102,10 @@ export function openRun(
       closed = true;
       target.signal?.removeEventListener("abort", abort);
     });
-  function replyFor(consumer: CompletionRequest) {
-    return Promise.race([turn.promise, final]).catch((error: unknown) => {
-      const spent = takeUsage();
-      if (spent) consumer.onRunUsage?.(spent);
-      throw error;
-    });
-  }
+  const nextReply = () => Promise.race([turn.promise, final]);
 
   return {
-    first: replyFor(request),
+    first: nextReply(),
     get failure() {
       return ending?.parked;
     },
@@ -132,7 +121,11 @@ export function openRun(
     get unstopped() {
       return unstopped;
     },
-    takeUsage,
+    takeUsage() {
+      const value = usage;
+      usage = undefined;
+      return value;
+    },
     async stop() {
       park.invalidate();
       await final.catch(() => {});
@@ -144,7 +137,7 @@ export function openRun(
       const delivered = results;
       results = Promise.withResolvers();
       turn = Promise.withResolvers();
-      const reply = replyFor(next);
+      const reply = nextReply();
       delivered.resolve(batch);
       try {
         return await reply;

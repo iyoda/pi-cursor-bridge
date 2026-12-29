@@ -284,8 +284,8 @@ const BREAKS = [
   },
   {
     guard: "the old Run stops before its replacement starts",
-    from: "confirmed = await retiring.stop();",
-    to: "void retiring.stop();",
+    from: "const confirmed = retiring ? await retiring.stop() : true;",
+    to: "const confirmed = true; void retiring?.stop();",
   },
   {
     guard: "a compaction checkpoint is used once",
