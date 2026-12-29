@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## [0.2.10]
+
 - Offer Cursor only Pi's tools, not its own MCP helper calls such as `get_mcp_tools`. The SDK does not report such calls to the bridge, and Cursor was observed counting `get_mcp_tools`. A batch that mixes one with Pi's calls could therefore stop with `missing-callbacks` or `listing-conflict`.
 - Send Cursor the full tool descriptions and parameter schemas by default, because the model can no longer look them up. Full replays grow by the size of the enabled tools' definitions. `PI_CURSOR_SDK_COMPACT_TOOL_DEFINITIONS=1` restores names only in the replay.
 - Keep the Run when Cursor requests another tool while Pi is executing a `multi` batch. The new call waits and becomes the next batch, after the current results are returned. This previously stopped with `parked/late-call` or `parked/late-marker`. A model step that only closes during execution no longer stops the Run with `parked/late-batch`. Repeated IDs, unmatched requests and exceeded limits still stop the Run. The `parked/late-…` and `parked/capacity` errors now include the counts and events.
