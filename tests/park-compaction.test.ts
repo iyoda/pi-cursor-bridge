@@ -150,6 +150,13 @@ it.each<
         ]);
         expect(sdk.returned()).toEqual([]);
         const { prompt } = sdk.turns.find((turn) => kind(turn) === "resume")!;
+        expect(JSON.parse(prompt.split("\n", 1)[0]!).tools).toMatchObject([
+          {
+            name: "observe",
+            description: expect.any(String),
+            parameters: { properties: { n: { type: "integer" } } },
+          },
+        ]);
         for (const part of [
           "checkpoint",
           steered ? "adjust after results" : "",

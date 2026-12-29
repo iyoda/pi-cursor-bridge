@@ -31,17 +31,15 @@ it("requires a reviewed event fixture set for the exact SDK pin, lock and instal
   );
 });
 
-it("enables only Pi's tools through the raw SDK tool name", async () => {
+it("resolves mcp_tool_call to that tool alone", async () => {
   const cwd = mkdtempSync(join(tmpdir(), "sdk-contract-"));
   onTestFinished(() => rmSync(cwd, { recursive: true, force: true }));
   onTestFinished(() => void vi.unstubAllGlobals());
-  vi.stubGlobal("fetch", async () =>
-    Response.json({ items: [{ id: "model", displayName: "Model" }] }),
-  );
+  const fetch = vi.fn().mockRejectedValue(new Error("network disabled"));
+  vi.stubGlobal("fetch", fetch);
   const create = (tool: string) =>
     Agent.create({
       apiKey: "test",
-      model: { id: "model" },
       tools: [tool],
       local: {
         cwd,
@@ -55,6 +53,7 @@ it("enables only Pi's tools through the raw SDK tool name", async () => {
     options: { allowedProtoTools: ["mcp_tool_call"] },
   });
   await expect(create("unknown_tool")).rejects.toThrow("Unknown tool name");
+  expect(fetch).not.toHaveBeenCalled();
 });
 
 const fixture = z.strictObject({
