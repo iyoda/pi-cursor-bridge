@@ -191,6 +191,17 @@ function rejectLoss(
   throw loss;
 }
 
+async function reportFailure(
+  run: CursorRun,
+  failure: Error,
+  { onRunUsage }: CompletionRequest,
+): Promise<never> {
+  await run.stop();
+  const usage = run.takeUsage();
+  if (usage) onRunUsage?.(usage);
+  throw failure;
+}
+
 function continueRun(input: Input, key: string, chain: Chain) {
   const { run, batch } = chain;
   if (run.failure) throw run.failure;
@@ -224,7 +235,7 @@ function continueRun(input: Input, key: string, chain: Chain) {
     recovery: undefined,
     stop: run.stop,
     async run(next: CompletionRequest) {
-      if (run.failure) throw run.failure;
+      if (run.failure) return reportFailure(run, run.failure, next);
       if (
         !run.open ||
         next.signal?.aborted ||
@@ -334,7 +345,8 @@ export function createParkLoop(
         let usage = previous?.usage;
         let confirmed = true;
         if (retiring) {
-          if (retiring.failure) throw retiring.failure;
+          if (retiring.failure)
+            return reportFailure(retiring, retiring.failure, request);
           if (!retiring.open) throw interrupted();
           confirmed = await retiring.stop();
           usage = retiring.takeUsage();

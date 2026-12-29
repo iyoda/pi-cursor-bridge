@@ -271,6 +271,37 @@ describe("mismatched continuations", () => {
     },
   );
 
+  it.each<[string, string, ...Ask[0]]>([
+    ["results", "(parked/idle)"],
+    ["steering", "(parked/idle)", user("adjust")],
+    ["results before a late call", "(parked/late-call"],
+  ])(
+    "reports the usage of a Run lost once %s reserved it",
+    async (label, reason, ...added) => {
+      const cleaning = Promise.withResolvers<void>();
+      const pi = await park({ dispose: cleaning.resolve }, { timeoutMs: 100 });
+      const reply = await pi.ask(
+        [...pi.messages, pi.first, result(0), ...added],
+        {
+          async onPayload() {
+            if (label.endsWith("late call"))
+              void pi.sdk.turns[0]!.call("read", {}, "late");
+            else await cleaning.promise;
+          },
+        },
+      );
+      expect(reply.stopReason).toBe("error");
+      expect(reply.errorMessage).toContain(reason);
+      expect(reply.usage.totalTokens).toBe(101);
+      expect(await resume(pi, "nothing")).toMatchObject({
+        stopReason: "error",
+        usage: { totalTokens: 0 },
+      });
+      expect(pi.received).toEqual([]);
+      expect(pi.sdk.log).toEqual(interrupted);
+    },
+  );
+
   it("starts a new Run for steering that arrives after a lost Run is cleaned up", async () => {
     const pi = await park(undefined, { timeoutMs: 100 });
     await vi.waitFor(() => expect(pi.usages).toHaveLength(1));
