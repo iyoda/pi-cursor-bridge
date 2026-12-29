@@ -51,7 +51,7 @@
   },
   "scripts": {
     "prepack": "npm run check",
-    "build": "tsup",
+    "build": "tsup && tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
     "test": "vitest run --dir tests",
     "format": "prettier --write .",
@@ -79,7 +79,7 @@
     "prettier": "^3.0.0",
     "tsup": "^9.0.0",
     "typebox": "1.4.12",
-    "typescript": "^6.0.0",
+    "typescript": "^7.1.2",
     "vitest": "^5.1.2"
   }
 }

@@ -10,7 +10,6 @@
     "noUncheckedIndexedAccess": true,
     "verbatimModuleSyntax": true,
     "skipLibCheck": true,
-    "ignoreDeprecations": "6.0",
     "noEmit": true,
     "types": ["node"]
   },
