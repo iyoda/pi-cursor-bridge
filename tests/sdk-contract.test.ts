@@ -1,5 +1,8 @@
-import { readFileSync, readdirSync } from "node:fs";
-import { expect, it } from "vitest";
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Agent, JsonlLocalAgentStore } from "@cursor/sdk";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { z } from "zod";
 import { createBatchState } from "../src/batch-state.js";
 import { trail } from "./kit.js";
@@ -28,23 +31,30 @@ it("requires a reviewed event fixture set for the exact SDK pin, lock and instal
   );
 });
 
-it("keeps the raw name that enables only Pi's tools", () => {
-  const source = readFileSync(
-    new URL(import.meta.resolve("@cursor/sdk")),
-    "utf8",
+it("enables only Pi's tools through the raw SDK tool name", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "sdk-contract-"));
+  onTestFinished(() => rmSync(cwd, { recursive: true, force: true }));
+  onTestFinished(() => void vi.unstubAllGlobals());
+  vi.stubGlobal("fetch", async () =>
+    Response.json({ items: [{ id: "model", displayName: "Model" }] }),
   );
-  expect(
-    source.match(/\bmcp:(\["mcp_tool_call"[^\]]*\])/)?.[1],
-    "Review which MCP tools mcp_tool_call enables",
-  ).toBe(
-    JSON.stringify([
-      "mcp_tool_call",
-      "get_mcp_tools_tool_call",
-      "list_mcp_resources_tool_call",
-      "read_mcp_resource_tool_call",
-      "mcp_auth_tool_call",
-    ]),
-  );
+  const create = (tool: string) =>
+    Agent.create({
+      apiKey: "test",
+      model: { id: "model" },
+      tools: [tool],
+      local: {
+        cwd,
+        settingSources: [],
+        store: new JsonlLocalAgentStore(join(cwd, "state")),
+      },
+    });
+  const agent = await create("mcp_tool_call");
+  onTestFinished(() => agent[Symbol.asyncDispose]());
+  expect(agent).toMatchObject({
+    options: { allowedProtoTools: ["mcp_tool_call"] },
+  });
+  await expect(create("unknown_tool")).rejects.toThrow("Unknown tool name");
 });
 
 const fixture = z.strictObject({
