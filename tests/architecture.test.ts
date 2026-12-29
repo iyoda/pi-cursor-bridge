@@ -119,6 +119,7 @@ it("keeps the Run contract type-only and its consumers independent", () => {
   }
   for (const name of [
     "bridge.ts",
+    "cursor-run.ts",
     "park-loop.ts",
     "provider.ts",
     "tool-capture.ts",
@@ -126,9 +127,12 @@ it("keeps the Run contract type-only and its consumers independent", () => {
     const deps = dependencies(name);
     expect(deps, name).toContain(contract);
     expect(deps, name).not.toContain("bridge.ts");
-    if (name !== "provider.ts")
-      expect(deps, name).not.toContain("park-loop.ts");
+    if (name === "provider.ts") continue;
+    expect(deps, name).not.toContain("park-loop.ts");
+    expect(deps, name).not.toContain("cursor-run.ts");
   }
+  const loop = program.getSourceFile(join(root, "park-loop.ts"))!;
+  expect(loop.text).not.toContain("ParkClient");
   for (const name of [contract, "usage.ts"]) {
     const allowed = ["@cursor/sdk", "@earendil-works/pi-ai"];
     if (name === contract) allowed.push("run-capacity.ts");

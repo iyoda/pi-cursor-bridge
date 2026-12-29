@@ -35,6 +35,7 @@ import {
   type StoredCatalog,
 } from "./catalog.js";
 import type { createCompactionRoute } from "./compaction.js";
+import { openRun } from "./cursor-run.js";
 import {
   formatFailure,
   markRetryableTransportFailure,
@@ -46,6 +47,7 @@ import type { ParkLoop } from "./park-loop.js";
 import { buildPrompt } from "./prompt.js";
 import type {
   CapturedCall,
+  Complete,
   CompletionRequest,
   CompletionResult,
   PromptBreakdown,
@@ -67,7 +69,7 @@ export interface ProviderDependencies {
     compactToolDefinitions?: boolean;
     stablePrefix?: boolean;
   };
-  complete(request: CompletionRequest): Promise<CompletionResult>;
+  complete: Complete;
   listModels(apiKey: string, signal: AbortSignal): Promise<ModelListItem[]>;
   login(options: SdkLoginOptions): Promise<SdkLoginResult>;
   noteOmitted?(count: number, details: readonly string[]): void;
@@ -516,7 +518,7 @@ export function createCursorSdkProvider(
         },
       };
       const result = ticket
-        ? await ticket.run(request, deps.complete)
+        ? await ticket.run(request, { complete: deps.complete, openRun })
         : await deps.complete(request);
       acceptingDeltas = false;
       signal.throwIfAborted();

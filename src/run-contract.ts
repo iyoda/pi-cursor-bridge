@@ -52,9 +52,26 @@ export type RunLoss =
   | `wait-rejected/${RecoveryDiagnostic["category"]}`;
 
 export type RunEnding =
-  | { by: "bridge"; reason: Invalidation; detail?: string }
-  | { by: "limit"; reason: "capacity"; detail?: string; error: Error }
-  | { by: "run"; reason: RunLoss; detail?: undefined };
+  | { by: "bridge"; reason: Invalidation; parked: Error }
+  | { by: "limit"; reason: "capacity"; parked: Error; limitError: Error }
+  | { by: "run"; reason: RunLoss; parked: Error };
+
+export type Complete = (
+  request: CompletionRequest,
+) => Promise<CompletionResult>;
+export interface CursorRun {
+  readonly first: Promise<CompletionResult>;
+  readonly failure?: Error;
+  readonly loss?: Error;
+  readonly open: boolean;
+  readonly closed: boolean;
+  resume(
+    results: SDKCustomToolResult[],
+    next: CompletionRequest,
+  ): Promise<CompletionResult>;
+  takeUsage(): TokenUsage | undefined;
+  stop(): Promise<boolean>;
+}
 
 export interface ParkClient {
   multi: boolean;
@@ -124,6 +141,7 @@ export interface CapturedCall {
 export interface CompletionResult {
   calls: CapturedCall[];
   stopReason?: "length";
+  rolloverDue?: boolean;
   text?: string;
   usage?: TokenUsage;
   lastCall?: Omit<TokenUsage, "totalTokens">;
