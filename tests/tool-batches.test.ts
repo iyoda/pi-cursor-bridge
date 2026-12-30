@@ -754,15 +754,6 @@ const held: [
     "parked/capacity; missing-callbacks; listed=none, ",
     { MAX_CALLS: "4", ROLLOVER_AT: "4", MAX_ROLLOVERS: "0" },
   ],
-  [
-    "a call in single mode",
-    "mcp/call",
-    "mcp/call",
-    "",
-    1,
-    "parked/late-",
-    { PARK_TOOL: "1" },
-  ],
 ];
 describe("late while Pi executes", () => {
   it.each(held)(
@@ -795,10 +786,7 @@ describe("late while Pi executes", () => {
         },
         {
           env: { PI_CURSOR_SDK_MCP_WAIT_MS: "300", ...settings },
-          parkLoop: createParkLoop(
-            env.PARK_TOOL !== "1",
-            env.MAX_ROLLOVERS ? 0 : undefined,
-          ),
+          parkLoop: createParkLoop(env.MAX_ROLLOVERS ? 0 : undefined),
           execute: (n) => (n === 0 ? late.pass() : "ok"),
         },
         ({ sdk, last, executed, usages }) => {

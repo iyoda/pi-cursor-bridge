@@ -123,11 +123,11 @@ For an explicitly approved comparison, allow up to four bridge sends per build: 
 
 Record SDK import and package discovery separately from authenticated inference. For each live attempt, record completion status, time to first text (or unavailable), whether cancellation was acknowledged, tool execution count, and any SDK-reported usage. Mark missing usage rather than substituting estimates, and do not infer billed cost from these counters. Keep the existing pin if either build fails the comparison or if the comparison has not been run.
 
-## Comparing one tool round trip
+## Checking one tool round trip
 
-Build from the lockfile. Rehearse without credentials using `node scripts/tool-roundtrip.mjs --rehearse baseline`, then repeat with `park`. The modes are independent. `baseline` requires two SDK sends and a confirmed cancellation; `park` requires one SDK send and a matching Pi tool-result callback. Each checks exactly one Pi execution and the exact marker. The probe prints numeric summaries rather than raw events.
+Build from the lockfile. Rehearse without credentials using `node scripts/tool-roundtrip.mjs --rehearse baseline`. It requires two SDK sends and a confirmed cancellation and checks exactly one Pi execution and the exact marker. The probe prints numeric summaries rather than raw events.
 
-For a separately approved comparison under the billing and isolation conditions above, replace `--rehearse` with `--live` once per arm (at most three total bridge sends). Stop on any failure. A single send can contain several model calls. Do not enable the parked mode for tools with side effects or assume that an aborted continuation undoes the Pi operation.
+For a separately approved live run under the billing and isolation conditions above, replace `--rehearse` with `--live` once (at most two bridge sends). Stop on any failure. A single send can contain several model calls.
 
 ## Comparing two dependent tools and cost
 

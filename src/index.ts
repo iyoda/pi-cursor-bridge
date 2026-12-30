@@ -47,9 +47,7 @@ export default function cursorSdkExtension(pi: ExtensionAPI): void {
     ? createTextReuse(config.textAgentIdleMs)
     : undefined;
   const parkLoop =
-    config.parkTool === "0"
-      ? undefined
-      : createParkLoop(config.parkTool === "multi", config.maxRollovers);
+    config.parkTool === "0" ? undefined : createParkLoop(config.maxRollovers);
   if (parkLoop) {
     pi.on("before_agent_start", parkLoop.beginPrompt);
     pi.on("agent_end", parkLoop.clear);

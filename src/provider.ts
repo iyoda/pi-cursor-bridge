@@ -243,9 +243,8 @@ export function createCursorSdkProvider(
       toolNote =
         "No tools are currently available. Answer from the completed operations.";
     else if (ticket)
-      toolNote = deps.parkLoop?.multi
-        ? "Pi executes requested tools and returns their results within this run. Request independent calls together. Do not repeat completed work."
-        : "Request at most one tool. Pi executes it and returns its result in this run; then answer without another call.";
+      toolNote =
+        "Pi executes requested tools and returns their results within this run. Request independent calls together. Do not repeat completed work.";
     const instructions =
       ticket?.delta !== undefined
         ? ""

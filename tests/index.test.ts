@@ -168,8 +168,8 @@ describe("registration", () => {
   it.each([
     [undefined, "Request independent calls together"],
     ["multi", "Request independent calls together"],
-    ["1", "Request at most one tool"],
     ["0", "Tools are capture-only"],
+    ["1", "Tools are capture-only"],
     ["unknown", "Tools are capture-only"],
   ])("selects the tool handoff at startup (flag %s)", async (flag, note) => {
     const sdk = stubSdk();

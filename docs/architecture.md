@@ -32,12 +32,12 @@ Separately, the SDK can summarize a running conversation. While Pi owns outstand
 
 ### Handoff modes
 
-The extension defaults to parking (`PI_CURSOR_SDK_PARK_TOOL=multi`). `1` limits parking to one call; `PI_CURSOR_SDK_PARK_TOOL=0` selects cancel and replay. Neither path permits SDK callbacks to execute Pi tools. Park requires a session ID, a user turn and active tools. Ineligible new requests use ordinary replay. That fallback does not authorize replay of an invalidated parked handoff.
+The extension defaults to parking (`PI_CURSOR_SDK_PARK_TOOL=multi`). `PI_CURSOR_SDK_PARK_TOOL=0` selects cancel and replay. Neither path permits SDK callbacks to execute Pi tools. Park requires a session ID, a user turn and active tools. Ineligible new requests use ordinary replay. That fallback does not authorize replay of an invalidated parked handoff.
 
-| Mode                   | When Pi gets a call               | How Cursor receives results                                                 |
-| ---------------------- | --------------------------------- | --------------------------------------------------------------------------- |
-| `multi` (default), `1` | While SDK callbacks wait          | The matching Pi completion resumes the same Run. `1` permits only one call. |
-| `0` (replay)           | Only after confirmed cancellation | A fresh Agent receives the projected history.                               |
+| Mode              | When Pi gets a call               | How Cursor receives results                      |
+| ----------------- | --------------------------------- | ------------------------------------------------ |
+| `multi` (default) | While SDK callbacks wait          | The matching Pi completion resumes the same Run. |
+| `0` (replay)      | Only after confirmed cancellation | A fresh Agent receives the projected history.    |
 
 `src/index.ts` reads configuration and registers lifecycle handlers. `src/provider.ts` translates Pi streams, `src/tool-capture.ts` collects callbacks, and `src/park-loop.ts` checks the session, request identity, projected history and complete batch before resolving any callback. `src/bridge.ts` drives the Run and reports how it ended. `src/agent-owner.ts` acquires the workspace, Agent and Run, and cancels, disposes and removes them, including values that arrive after an abort. Cross-turn reuse in `src/text-reuse.ts` is separate and excludes tools. A foreign explicit session cannot take over a parked owner. When text reuse alone is busy, a competing text request forgoes reuse and sends the full projection; it does not borrow the active Agent.
 
@@ -69,7 +69,7 @@ The dispatch count determines completeness. The larger count remains binding for
 
 **Steps that close during a handoff:** The local SDK closes a step when its model call completes and opens the next one on any later output, including the completion of a tool whose result was just returned. Held calls that already pair, and match any listing, therefore stay ready when the adjacent step starts, and that step starts new evidence. A call held in such a step needs a start. If the closed step only lacks callbacks for starts it already has, they may follow in the adjacent step. A listing there is a `listing-conflict`, because it could count the calls of either step.
 
-The bridge stops at once with `late-call`, `late-marker` or `late-batch` if an ID repeats, a callback has no ID, a start is not a Pi tool, the handed-off callbacks had no starts, or no later event could resolve the evidence. A hard limit counts held calls and stops with `capacity`. These errors carry the counts and events. Steering, rollover, compaction and abort discard held calls; they never reach Pi. None of this undoes Pi operations. In mode `1` every late start or callback stops the Run.
+The bridge stops at once with `late-call`, `late-marker` or `late-batch` if an ID repeats, a callback has no ID, a start is not a Pi tool, the handed-off callbacks had no starts, or no later event could resolve the evidence. A hard limit counts held calls and stops with `capacity`. These errors carry the counts and events. Steering, rollover, compaction and abort discard held calls; they never reach Pi. None of this undoes Pi operations.
 
 **Callback timing:** `tool-capture.ts` alone holds callback promises. After the first callback it drains queued work until eight quiet turns or 64 turns in total. A known deficit in a `multi` batch (or a listing in another mode) and a narrowed dispatch share one extra deadline of at most 250 ms. Completion wakes an ordinary deficit wait. A narrower dispatch keeps the grace period even after matching to catch extra late calls. Conflict, abort or close wakes either wait. Neither the wait nor a notification substitutes for `execute()`. With no count, arrival order is inherently ambiguous: an entirely unannounced late request cannot be ruled out before the first handoff. Invalidating a parked Run does not roll back Pi operations.
 

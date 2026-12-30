@@ -181,11 +181,7 @@ type Chain = {
 };
 type Launch = {
   complete: Complete;
-  openRun(
-    request: CompletionRequest,
-    multi: boolean,
-    complete: Complete,
-  ): CursorRun;
+  openRun(request: CompletionRequest, complete: Complete): CursorRun;
 };
 
 function receive(chain: Chain, reply: CompletionResult) {
@@ -275,10 +271,7 @@ function continueRun(input: Input, key: string, chain: Chain) {
   };
 }
 
-export function createParkLoop(
-  multi = false,
-  maxRollovers = DEFAULT_CONFIG.maxRollovers,
-) {
+export function createParkLoop(maxRollovers = DEFAULT_CONFIG.maxRollovers) {
   let chain: Chain | undefined;
   let epoch = 0;
   let checkpoint: (Checkpoint & { ready: boolean }) | undefined;
@@ -397,7 +390,7 @@ export function createParkLoop(
         const retired = takeUsage();
         if (retired) request.onRunUsage?.(retired);
         if (!request.tools.length) return complete(request);
-        run = openRun(request, multi, complete);
+        run = openRun(request, complete);
         const next: Chain = {
           sessionId,
           key,
@@ -415,7 +408,6 @@ export function createParkLoop(
     };
   }
   return {
-    multi,
     clear,
     beginPrompt() {
       if (!live()) chain = undefined;
