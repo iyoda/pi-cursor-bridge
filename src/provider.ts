@@ -49,8 +49,6 @@ export interface ProviderDependencies extends CatalogSource {
   savings?: {
     trimToolResults?: boolean;
     toolResultLimit?: number;
-    compactToolDefinitions?: boolean;
-    stablePrefix?: boolean;
   };
   complete: Complete;
   login(options: SdkLoginOptions): Promise<SdkLoginResult>;
@@ -283,14 +281,7 @@ export function createCursorSdkProvider(
           deps.savings.toolResultLimit ?? DEFAULT_CONFIG.toolResultLimit,
         )
       : replay.transcript;
-    const promptTools = deps.savings?.compactToolDefinitions
-      ? tools.map(({ name }) => ({ name }))
-      : tools;
-    const json = JSON.stringify(
-      deps.savings?.stablePrefix
-        ? { instructions, tools: promptTools, transcript }
-        : { instructions, transcript, tools: promptTools },
-    );
+    const json = JSON.stringify({ instructions, transcript, tools });
     return { prompt: `${json}\n${notes}`, json };
   }
 

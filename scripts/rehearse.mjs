@@ -6,7 +6,6 @@ if (process.argv.length !== (all ? 3 : 2))
 
 const core = ["baseline", "multi", "parallel", "rollover", "tool-change"];
 const extra = [
-  "prefix",
   "park",
   "chain",
   "stress",

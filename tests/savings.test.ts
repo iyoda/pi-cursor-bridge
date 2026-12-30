@@ -155,36 +155,19 @@ describe("Cursor usage savings", () => {
     ).toEqual(["seen"]);
   });
 
-  it("keeps SDK tools intact while sending only names in the replay; none stays none", async () => {
+  it("sends full tool definitions in the replay and to the SDK; none stays none", async () => {
     const full = await request();
-    const compact = await request({ compactToolDefinitions: true });
     expect(full.tools).toEqual([tool("read")]);
-    expect(compact.tools).toEqual([{ name: "read" }]);
-    expect(compact.sent.tools).toEqual([tool("read")]);
-    expect(compact.sent.promptBreakdown!.promptToolsBytes).toBeLessThan(
-      full.sent.promptBreakdown!.promptToolsBytes,
-    );
-    const disabled = await request({ compactToolDefinitions: true }, "none");
-    expect(disabled.tools).toEqual([]);
-    expect(disabled.sent.tools).toEqual([]);
-  });
-
-  it("can place the tools before the transcript without changing the content", async () => {
-    const { sent } = await request();
-    const { sent: stable } = await request({ stablePrefix: true });
-    const [json, ...notes] = sent.prompt.split("\n");
-    const [stableJson, ...stableNotes] = stable.prompt.split("\n");
-    expect(JSON.parse(stableJson!)).toEqual(JSON.parse(json!));
-    expect(Object.keys(JSON.parse(json!))).toEqual([
+    expect(full.sent.tools).toEqual([tool("read")]);
+    const replay = JSON.parse(full.sent.prompt.split("\n")[0]!);
+    expect(Object.keys(replay)).toEqual([
       "instructions",
       "transcript",
       "tools",
     ]);
-    expect(stableNotes).toEqual(notes);
-    expect(Object.keys(JSON.parse(stableJson!)).slice(-2)).toEqual([
-      "tools",
-      "transcript",
-    ]);
+    const disabled = await request({}, "none");
+    expect(disabled.tools).toEqual([]);
+    expect(disabled.sent.tools).toEqual([]);
   });
 
   it("uses Pi's native retry and model-specific compaction settings", () => {

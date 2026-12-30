@@ -125,9 +125,9 @@ Record SDK import and package discovery separately from authenticated inference.
 
 ## Comparing one tool round trip
 
-Build from the lockfile. Rehearse without credentials using `node scripts/tool-roundtrip.mjs --rehearse baseline`, then repeat with `prefix` and `park`. The modes are independent. The first two require two SDK sends and a confirmed cancellation; `park` requires one SDK send and a matching Pi tool-result callback. Each checks exactly one Pi execution and the exact marker. The probe prints numeric summaries rather than raw events.
+Build from the lockfile. Rehearse without credentials using `node scripts/tool-roundtrip.mjs --rehearse baseline`, then repeat with `park`. The modes are independent. `baseline` requires two SDK sends and a confirmed cancellation; `park` requires one SDK send and a matching Pi tool-result callback. Each checks exactly one Pi execution and the exact marker. The probe prints numeric summaries rather than raw events.
 
-For a separately approved comparison under the billing and isolation conditions above, replace `--rehearse` with `--live` once per arm (at most five total bridge sends). Stop on any failure. A single send can contain several model calls. Do not enable the parked mode for tools with side effects or assume that an aborted continuation undoes the Pi operation.
+For a separately approved comparison under the billing and isolation conditions above, replace `--rehearse` with `--live` once per arm (at most three total bridge sends). Stop on any failure. A single send can contain several model calls. Do not enable the parked mode for tools with side effects or assume that an aborted continuation undoes the Pi operation.
 
 ## Comparing two dependent tools and cost
 
@@ -176,14 +176,6 @@ Rehearse `node scripts/tool-roundtrip.mjs --rehearse steer` and `node scripts/to
 Run `node scripts/tool-roundtrip.mjs --rehearse tools-full`, then repeat with `tools-default`, `text-full` and `text-default`. The two tool arms inject an identical completed synthetic turn, with one old result of 33,120 bytes followed by ten of 6,578 bytes, and compare full old results against the default 4 KiB cap, without changing the `multi` handoff. The text arms compare fresh Agents with a retained Agent and require exact marker recall. `text-default` must dispatch a delta. Each worker clears retained Agents before checking its private workspace.
 
 For a separately approved live comparison using the preconditions above, replace `--rehearse` with `--live` once per arm. Allow at most six SDK sends total (1 + 1 + 2 + 2) and a usage lookup per Agent. Stop on the first failure. Rehearsals never use a real credential.
-
-## Comparing prompt layouts
-
-For the historical replay comparison, explicitly set `PI_CURSOR_SDK_PARK_TOOL=0`, `PI_CURSOR_SDK_TRIM_TOOL_RESULTS=0` and `PI_CURSOR_SDK_REUSE_TEXT_AGENT=0` in both arms. Unset flags no longer reproduce that baseline.
-
-After separate approval for live inference, use the same build, explicit `cursor-sdk/auto` and Thinking setting, synthetic inputs, and one fixed tool as above. Use fresh private directories for each arm and keep retry, auto-compaction, clipping, and compact tool definitions off. Enable `PI_CURSOR_SDK_PAYLOAD_METRICS=1` for both arms and set `PI_CURSOR_SDK_STABLE_PROMPT_PREFIX=1` only for the candidate. Use different fixed synthetic markers per arm to reduce cross-arm cache reuse; keep each marker and the rest of the input stable within its arm. Do not assume this guarantees a cold cache on Cursor's side.
-
-Per arm, start with one text reply and one fixed tool round trip (up to three bridge sends). Record whether the reply and tool behavior match. Join `cursor-sdk-send` and `cursor-sdk-usage` by `attemptId` and record `sendMode`, `status`, `firstTextMs` (or unavailable), usage source, and counters. Compute uncached input as `inputTokens - cacheReadTokens - cacheWriteTokens` only for reported usage; do not treat estimated or unreported usage as a miss. Report charges separately if they are available. Stop on the conditions above, and keep the layout opt-in unless live results justify changing the default.
 
 ## Diagnosing a repeated tool request after replay
 

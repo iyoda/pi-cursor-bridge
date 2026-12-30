@@ -151,28 +151,26 @@ PI_CURSOR_SDK_REUSE_TEXT_AGENT=0 pi
 
 The extension reads these environment variables once at startup. Restart Pi after changing them. No flags are required. At startup or reload the TUI warns by name only about invalid values and about unknown or removed `PI_CURSOR_SDK_*` settings, which have no effect. It does not print the values or change the fallback behavior. For switches, `1` enables and `0` disables; other explicit strings disable the switch. For numeric settings use decimal digits without units. Invalid numbers normally use the default. For safety, malformed or out-of-range explicit `MAX_BATCH` and `MAX_CALLS` values use **8** and **32** respectively, not the wider unset defaults. An invalid `ROLLOVER_AT` uses the automatic threshold below. `ROLLOVER_AT` and `MAX_BATCH` cannot exceed the effective `MAX_CALLS`.
 
-| Environment variable                     | Default   | Meaning or range                                                                      |
-| ---------------------------------------- | --------- | ------------------------------------------------------------------------------------- |
-| `PI_CURSOR_SDK_PARK_TOOL`                | `multi`   | `multi`, `1` or `0`; see tool handoff modes below                                     |
-| `PI_CURSOR_SDK_COMPACT_TOOL_DEFINITIONS` | `0`       | Keep names only in the JSON replay, not the SDK registration                          |
-| `PI_CURSOR_SDK_TRIM_TOOL_RESULTS`        | `1`       | Shorten older successful results in the replay                                        |
-| `PI_CURSOR_SDK_REUSE_TEXT_AGENT`         | `1`       | Reuse a compatible Agent for tool-free text follow-ups                                |
-| `PI_CURSOR_SDK_STABLE_PROMPT_PREFIX`     | `0`       | Put tool definitions before the transcript                                            |
-| `PI_CURSOR_SDK_RUN_LIMITS`               | `0`       | Forward an explicit output budget on supported accounts                               |
-| `PI_CURSOR_SDK_SPLIT_USAGE`              | `1`       | Separate prior usage from context on hosts with `pi.appendUsage`                      |
-| `PI_CURSOR_SDK_SUMMARY_TARGET_CHARS`     | `6000`    | Per-summary text target, 1000–32000 characters; `0` removes the guidance              |
-| `PI_CURSOR_SDK_SUMMARY_THINKING`         | `inherit` | `inherit`, `off`, `minimal`, `low` or `medium`; only lower to a supported level       |
-| `PI_CURSOR_SDK_PAYLOAD_METRICS`          | `0`       | Emit per-send metrics on stderr                                                       |
-| `PI_CURSOR_SDK_TRACE`                    | `0`       | Enable attempt trace and SDK diagnostics                                              |
-| `PI_CURSOR_SDK_TOOL_RESULT_LIMIT`        | `4096`    | 1024–262144 UTF-8 bytes per older result, including the omission marker               |
-| `PI_CURSOR_SDK_MAX_BATCH`                | unset     | Optional extra cap of 1–64 calls per `multi` batch                                    |
-| `PI_CURSOR_SDK_ROLLOVER_AT`              | auto (32) | 1–64 calls per `multi` Run before switching at a verified boundary                    |
-| `PI_CURSOR_SDK_MAX_ROLLOVERS`            | `3`       | 0–16 capacity switches per continuation chain; 0 disables them                        |
-| `PI_CURSOR_SDK_MAX_CALLS`                | `64`      | Hard limit of 1–64 calls per `multi` Run, not a billing cap                           |
-| `PI_CURSOR_SDK_MCP_WAIT_MS`              | `6000`    | 250–10000 ms total for missing MCP callbacks in `multi`; `250` disables the extension |
-| `PI_CURSOR_SDK_PREAMBLE_QUIET_MS`        | `1000`    | 100–5000 ms; shorter waits can miss delayed preamble text                             |
-| `PI_CURSOR_SDK_TEXT_AGENT_IDLE_MS`       | `300000`  | 1000–3600000 ms before retiring an unused text-only Agent                             |
-| `PI_CURSOR_SDK_CLEANUP_TIMEOUT_MS`       | `5000`    | 1000–30000 ms for cancellation and disposal, each separately                          |
+| Environment variable                 | Default   | Meaning or range                                                                      |
+| ------------------------------------ | --------- | ------------------------------------------------------------------------------------- |
+| `PI_CURSOR_SDK_PARK_TOOL`            | `multi`   | `multi`, `1` or `0`; see tool handoff modes below                                     |
+| `PI_CURSOR_SDK_TRIM_TOOL_RESULTS`    | `1`       | Shorten older successful results in the replay                                        |
+| `PI_CURSOR_SDK_REUSE_TEXT_AGENT`     | `1`       | Reuse a compatible Agent for tool-free text follow-ups                                |
+| `PI_CURSOR_SDK_RUN_LIMITS`           | `0`       | Forward an explicit output budget on supported accounts                               |
+| `PI_CURSOR_SDK_SPLIT_USAGE`          | `1`       | Separate prior usage from context on hosts with `pi.appendUsage`                      |
+| `PI_CURSOR_SDK_SUMMARY_TARGET_CHARS` | `6000`    | Per-summary text target, 1000–32000 characters; `0` removes the guidance              |
+| `PI_CURSOR_SDK_SUMMARY_THINKING`     | `inherit` | `inherit`, `off`, `minimal`, `low` or `medium`; only lower to a supported level       |
+| `PI_CURSOR_SDK_PAYLOAD_METRICS`      | `0`       | Emit per-send metrics on stderr                                                       |
+| `PI_CURSOR_SDK_TRACE`                | `0`       | Enable attempt trace and SDK diagnostics                                              |
+| `PI_CURSOR_SDK_TOOL_RESULT_LIMIT`    | `4096`    | 1024–262144 UTF-8 bytes per older result, including the omission marker               |
+| `PI_CURSOR_SDK_MAX_BATCH`            | unset     | Optional extra cap of 1–64 calls per `multi` batch                                    |
+| `PI_CURSOR_SDK_ROLLOVER_AT`          | auto (32) | 1–64 calls per `multi` Run before switching at a verified boundary                    |
+| `PI_CURSOR_SDK_MAX_ROLLOVERS`        | `3`       | 0–16 capacity switches per continuation chain; 0 disables them                        |
+| `PI_CURSOR_SDK_MAX_CALLS`            | `64`      | Hard limit of 1–64 calls per `multi` Run, not a billing cap                           |
+| `PI_CURSOR_SDK_MCP_WAIT_MS`          | `6000`    | 250–10000 ms total for missing MCP callbacks in `multi`; `250` disables the extension |
+| `PI_CURSOR_SDK_PREAMBLE_QUIET_MS`    | `1000`    | 100–5000 ms; shorter waits can miss delayed preamble text                             |
+| `PI_CURSOR_SDK_TEXT_AGENT_IDLE_MS`   | `300000`  | 1000–3600000 ms before retiring an unused text-only Agent                             |
+| `PI_CURSOR_SDK_CLEANUP_TIMEOUT_MS`   | `5000`    | 1000–30000 ms for cancellation and disposal, each separately                          |
 
 ### Usage and trade-offs
 
@@ -180,10 +178,9 @@ The extension reads these environment variables once at startup. Restart Pi afte
 
 2. For repeated transport failures, merge `retry` from [the example settings](examples/cursor-budget-settings.json) into Pi's project `.pi/settings.json`. It limits Pi's automatic agent retries to one without enabling retries if already disabled; use `retry.enabled: false` instead to disable automatic agent retries for that project. This setting is not Cursor-specific. SDK-internal agent retries remain disabled.
 3. For long `cursor-sdk/auto` sessions, optionally merge `compaction.modelOverrides` from the same example. It raises the reserve to compact earlier and reduces the raw history retained after compaction. Pi normally uses the selected model to summarize, so earlier compaction can increase usage in shorter sessions. These are starting values, not a usage limit. The settings example was checked with Pi 1.5.2. Do not replace unrelated existing settings.
-4. The replay includes the full description and parameter schema of every enabled tool, because the model cannot look them up in Cursor. `PI_CURSOR_SDK_COMPACT_TOOL_DEFINITIONS=1` keeps only the names in the replay. The SDK registration still has the schemas, but the model may not see enough to build valid arguments, so use it only for tools without parameters. Disable unneeded tools in Pi when a task does not require them.
-5. To try a more stable prompt prefix, set `PI_CURSOR_SDK_STABLE_PROMPT_PREFIX=1` at startup. It places the tool list after Pi's instructions and before the changing transcript. It does not change the JSON fields, the harness notes, or SDK tool registrations. It remains off: one live comparison showed no cache-read gain.
+4. The replay includes the full description and parameter schema of every enabled tool, because the model cannot look them up in Cursor. Disable unneeded tools in Pi when a task does not require them.
 
-Compare the options independently. Fewer bytes or a longer shared prefix at the bridge do not guarantee more cache hits, lower billed usage, or unchanged response quality.
+Compare the options independently. Fewer bytes at the bridge do not guarantee more cache hits, lower billed usage, or unchanged response quality.
 
 ### Pi compaction
 
@@ -350,7 +347,7 @@ Tests replace the SDK boundary with fakes and do not perform billing, login, or 
 Before using a real account, follow the [live validation checklist](https://github.com/iyoda/pi-cursor-bridge/blob/master/docs/live-validation.md).
 `examples/smoke-tools.ts` is for explicit loading only. Normal extension loading and CI do not load it.
 
-GitHub Actions checks Node.js 22.19.0, 24, and 26. Each job runs the test suite, exercises tool ownership through Pi CLI RPC with a fake SDK, checks the tarball, audits dependencies, and verifies that Pi can install, discover, and remove the packed extension without inference. Node 26 also runs all 15 offline rehearsals, including stress (`npm run rehearse -- --all`).
+GitHub Actions checks Node.js 22.19.0, 24, and 26. Each job runs the test suite, exercises tool ownership through Pi CLI RPC with a fake SDK, checks the tarball, audits dependencies, and verifies that Pi can install, discover, and remove the packed extension without inference. Node 26 also runs all 14 offline rehearsals, including stress (`npm run rehearse -- --all`).
 `prepack` runs the full check and build during `npm pack` and `npm publish`. `--ignore-scripts` skips that, so do not use it for distribution.
 
 ## License
