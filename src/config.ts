@@ -31,20 +31,13 @@ export function readConfig(
       (raw) => (raw === "1" ? true : raw === "0" ? false : undefined),
       false,
     );
-  const oneOf = <T extends string>(
-    name: string,
-    values: readonly [T, ...T[]],
-    invalid?: T,
-  ) => read(name, values[0], (raw) => values.find((v) => v === raw), invalid);
 
-  const parkTool = oneOf("PARK_TOOL", ["multi", "1", "0"], "0");
-  const summaryThinking = oneOf("SUMMARY_THINKING", [
-    "inherit",
-    "off",
-    "minimal",
-    "low",
-    "medium",
-  ]);
+  const parkTool = read<"multi" | "1" | "0">(
+    "PARK_TOOL",
+    "multi",
+    (raw) => (["multi", "1", "0"] as const).find((v) => v === raw),
+    "0",
+  );
   const maxCalls = read("MAX_CALLS", 64, integerIn(1, 64), 32);
   const batch = read<number | null>("MAX_BATCH", null, integerIn(1, 64), 8);
   const maxBatch = batch && Math.min(maxCalls, batch);
@@ -59,10 +52,6 @@ export function readConfig(
     payloadMetrics: flag("PAYLOAD_METRICS", false),
     trace: flag("TRACE", false),
     splitUsage: flag("SPLIT_USAGE", true),
-    summaryThinking,
-    summaryTargetChars: read("SUMMARY_TARGET_CHARS", 6000, (raw) =>
-      raw === "0" ? 0 : integerIn(1000, 32000)(raw),
-    ),
     textAgentIdleMs: read(
       "TEXT_AGENT_IDLE_MS",
       300_000,

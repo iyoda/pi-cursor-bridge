@@ -149,25 +149,23 @@ PI_CURSOR_SDK_REUSE_TEXT_AGENT=0 pi
 
 The extension reads these environment variables once at startup. Restart Pi after changing them. No flags are required. At startup or reload the TUI warns by name only about invalid values and about unknown or removed `PI_CURSOR_SDK_*` settings, which have no effect. It does not print the values or change the fallback behavior. For switches, `1` enables and `0` disables; other explicit strings disable the switch. For numeric settings use decimal digits without units. Invalid numbers normally use the default. For safety, malformed or out-of-range explicit `MAX_BATCH` and `MAX_CALLS` values use **8** and **32** respectively, not the wider unset defaults. An invalid `ROLLOVER_AT` uses the automatic threshold below. `ROLLOVER_AT` and `MAX_BATCH` cannot exceed the effective `MAX_CALLS`.
 
-| Environment variable                 | Default   | Meaning or range                                                                      |
-| ------------------------------------ | --------- | ------------------------------------------------------------------------------------- |
-| `PI_CURSOR_SDK_PARK_TOOL`            | `multi`   | `multi`, `1` or `0`; see tool handoff modes below                                     |
-| `PI_CURSOR_SDK_TRIM_TOOL_RESULTS`    | `1`       | Shorten older successful results in the replay                                        |
-| `PI_CURSOR_SDK_REUSE_TEXT_AGENT`     | `1`       | Reuse a compatible Agent for tool-free text follow-ups                                |
-| `PI_CURSOR_SDK_SPLIT_USAGE`          | `1`       | Separate prior usage from context on hosts with `pi.appendUsage`                      |
-| `PI_CURSOR_SDK_SUMMARY_TARGET_CHARS` | `6000`    | Per-summary text target, 1000–32000 characters; `0` removes the guidance              |
-| `PI_CURSOR_SDK_SUMMARY_THINKING`     | `inherit` | `inherit`, `off`, `minimal`, `low` or `medium`; only lower to a supported level       |
-| `PI_CURSOR_SDK_PAYLOAD_METRICS`      | `0`       | Emit per-send metrics on stderr                                                       |
-| `PI_CURSOR_SDK_TRACE`                | `0`       | Enable attempt trace and SDK diagnostics                                              |
-| `PI_CURSOR_SDK_TOOL_RESULT_LIMIT`    | `4096`    | 1024–262144 UTF-8 bytes per older result, including the omission marker               |
-| `PI_CURSOR_SDK_MAX_BATCH`            | unset     | Optional extra cap of 1–64 calls per `multi` batch                                    |
-| `PI_CURSOR_SDK_ROLLOVER_AT`          | auto (32) | 1–64 calls per `multi` Run before switching at a verified boundary                    |
-| `PI_CURSOR_SDK_MAX_ROLLOVERS`        | `3`       | 0–16 capacity switches per continuation chain; 0 disables them                        |
-| `PI_CURSOR_SDK_MAX_CALLS`            | `64`      | Hard limit of 1–64 calls per `multi` Run, not a billing cap                           |
-| `PI_CURSOR_SDK_MCP_WAIT_MS`          | `6000`    | 250–10000 ms total for missing MCP callbacks in `multi`; `250` disables the extension |
-| `PI_CURSOR_SDK_PREAMBLE_QUIET_MS`    | `1000`    | 100–5000 ms; shorter waits can miss delayed preamble text                             |
-| `PI_CURSOR_SDK_TEXT_AGENT_IDLE_MS`   | `300000`  | 1000–3600000 ms before retiring an unused text-only Agent                             |
-| `PI_CURSOR_SDK_CLEANUP_TIMEOUT_MS`   | `5000`    | 1000–30000 ms for cancellation and disposal, each separately                          |
+| Environment variable               | Default   | Meaning or range                                                                      |
+| ---------------------------------- | --------- | ------------------------------------------------------------------------------------- |
+| `PI_CURSOR_SDK_PARK_TOOL`          | `multi`   | `multi`, `1` or `0`; see tool handoff modes below                                     |
+| `PI_CURSOR_SDK_TRIM_TOOL_RESULTS`  | `1`       | Shorten older successful results in the replay                                        |
+| `PI_CURSOR_SDK_REUSE_TEXT_AGENT`   | `1`       | Reuse a compatible Agent for tool-free text follow-ups                                |
+| `PI_CURSOR_SDK_SPLIT_USAGE`        | `1`       | Separate prior usage from context on hosts with `pi.appendUsage`                      |
+| `PI_CURSOR_SDK_PAYLOAD_METRICS`    | `0`       | Emit per-send metrics on stderr                                                       |
+| `PI_CURSOR_SDK_TRACE`              | `0`       | Enable attempt trace and SDK diagnostics                                              |
+| `PI_CURSOR_SDK_TOOL_RESULT_LIMIT`  | `4096`    | 1024–262144 UTF-8 bytes per older result, including the omission marker               |
+| `PI_CURSOR_SDK_MAX_BATCH`          | unset     | Optional extra cap of 1–64 calls per `multi` batch                                    |
+| `PI_CURSOR_SDK_ROLLOVER_AT`        | auto (32) | 1–64 calls per `multi` Run before switching at a verified boundary                    |
+| `PI_CURSOR_SDK_MAX_ROLLOVERS`      | `3`       | 0–16 capacity switches per continuation chain; 0 disables them                        |
+| `PI_CURSOR_SDK_MAX_CALLS`          | `64`      | Hard limit of 1–64 calls per `multi` Run, not a billing cap                           |
+| `PI_CURSOR_SDK_MCP_WAIT_MS`        | `6000`    | 250–10000 ms total for missing MCP callbacks in `multi`; `250` disables the extension |
+| `PI_CURSOR_SDK_PREAMBLE_QUIET_MS`  | `1000`    | 100–5000 ms; shorter waits can miss delayed preamble text                             |
+| `PI_CURSOR_SDK_TEXT_AGENT_IDLE_MS` | `300000`  | 1000–3600000 ms before retiring an unused text-only Agent                             |
+| `PI_CURSOR_SDK_CLEANUP_TIMEOUT_MS` | `5000`    | 1000–30000 ms for cancellation and disposal, each separately                          |
 
 ### Usage and trade-offs
 
@@ -181,11 +179,11 @@ Compare the options independently. Fewer bytes at the bridge do not guarantee mo
 
 ### Pi compaction
 
-Pi still chooses what to compress and what to retain. For a recognized Pi compaction or branch summary request the bridge sends Pi's summarization instructions and text to a fresh tool-free Agent, not the conversation Agent. It does not switch providers. A split turn can still require separate history and turn-prefix requests. The character target applies to each request, not the final combined checkpoint or Pi's file lists.
+Pi still chooses what to compress and what to retain. For a recognized Pi compaction or branch summary request the bridge sends Pi's summarization instructions and text to a fresh tool-free Agent, not the conversation Agent. It does not switch providers. A split turn can still require separate history and turn-prefix requests. The target of 6000 characters applies to each request, not the final combined checkpoint or Pi's file lists.
 
-The target asks the model to merge duplicates and condense completed work. It is **not a hard cap**, because cutting a checkpoint could lose active constraints. The bridge neither clips the previous summary nor truncates the answer to fit. Use `PI_CURSOR_SDK_SUMMARY_TARGET_CHARS=0` to remove the extra guidance.
+The target asks the model to merge duplicates and condense completed work. It is **not a hard cap**, because cutting a checkpoint could lose active constraints. The bridge neither clips the previous summary nor truncates the answer to fit.
 
-To try less reasoning during compaction or branch summarization without changing normal turns, start Pi with `PI_CURSOR_SDK_SUMMARY_THINKING=low pi`. This only lowers a higher explicit effort if the same catalog model offers `low`. An unavailable level (including `off`) leaves Pi's choice unchanged. These controls do not apply to Cursor's internal summaries or to hosts that do not forward Pi's corresponding lifecycle signal and no-cache option. Speed and checkpoint quality depend on the model.
+This handling does not apply to Cursor's internal summaries or to hosts that do not forward Pi's corresponding lifecycle signal and no-cache option.
 
 ## Tool handoff modes
 

@@ -124,13 +124,12 @@ describe("registration", () => {
   });
 
   const invalidWarning =
-    "invalid settings; using fallbacks for PI_CURSOR_SDK_PARK_TOOL, PI_CURSOR_SDK_SUMMARY_THINKING, PI_CURSOR_SDK_MAX_CALLS.";
+    "invalid settings; using fallbacks for PI_CURSOR_SDK_PARK_TOOL, PI_CURSOR_SDK_MAX_CALLS.";
   const unknownWarning =
     "unknown or removed settings ignored: PI_CURSOR_SDK_REMOVED.";
   const invalidSettings = {
     PARK_TOOL: "PRIVATE_VALUE",
     MAX_CALLS: "0",
-    SUMMARY_THINKING: "PRIVATE_VALUE_LEVEL",
   };
   it.each([
     ["no", { MAX_CALLS: "3" }, undefined],
@@ -210,7 +209,6 @@ describe("requests", () => {
       });
       const { ask, fire } = load({
         PAYLOAD_METRICS: "1",
-        SUMMARY_TARGET_CHARS: "4500",
         REUSE_TEXT_AGENT: "1",
       });
       const { signal } = new AbortController();
@@ -243,7 +241,7 @@ describe("requests", () => {
           tools: [],
           local: { settingSources: [], customTools: {} },
         });
-        expect(prompt).toContain("4500 characters");
+        expect(prompt).toContain("6000 characters");
         expect(prompt).not.toContain("Harness notes");
       }
       const row = { summary: true, summaryKind: kind, sendMode: "full-replay" };

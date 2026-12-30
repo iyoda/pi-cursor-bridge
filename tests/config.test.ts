@@ -33,8 +33,6 @@ it("uses a frozen snapshot of only supported settings", () => {
     payloadMetrics: false,
     trace: false,
     splitUsage: true,
-    summaryThinking: "inherit",
-    summaryTargetChars: 6000,
     textAgentIdleMs: 300000,
     toolResultLimit: 4096,
     maxBatch: null,
@@ -50,7 +48,6 @@ it("uses a frozen snapshot of only supported settings", () => {
 it.each([
   ["TEXT_AGENT_IDLE_MS", "textAgentIdleMs", 1000, 3600000],
   ["TOOL_RESULT_LIMIT", "toolResultLimit", 1024, 262144],
-  ["SUMMARY_TARGET_CHARS", "summaryTargetChars", 1000, 32000],
   ["MAX_CALLS", "maxCalls", 1, 64, 32],
   ["MAX_ROLLOVERS", "maxRollovers", 0, 16],
   ["MAX_BATCH", "maxBatch", 1, 64, 8],
@@ -163,7 +160,6 @@ it.each<
     {
       PARK_TOOL: "invalid",
       REUSE_TEXT_AGENT: "yes",
-      SUMMARY_THINKING: "high",
       TRACE: "true",
       MAX_BATCH: "0",
       MAX_CALLS: "1e2",
@@ -172,19 +168,11 @@ it.each<
     {
       parkTool: "0",
       reuseTextAgent: false,
-      summaryThinking: "inherit",
       trace: false,
       maxBatch: 8,
       maxCalls: 32,
     },
-    [
-      "MAX_BATCH",
-      "MAX_CALLS",
-      "PARK_TOOL",
-      "REUSE_TEXT_AGENT",
-      "SUMMARY_THINKING",
-      "TRACE",
-    ],
+    ["MAX_BATCH", "MAX_CALLS", "PARK_TOOL", "REUSE_TEXT_AGENT", "TRACE"],
   ],
   [
     "batch and rollover settings clamped to the hard Run limit",
@@ -215,20 +203,3 @@ it.each<
     unknown: "UNKNOWN" in settings ? ["PI_CURSOR_SDK_UNKNOWN"] : [],
   });
 });
-
-it("accepts 0 as no summary target", () => {
-  expect(read({ SUMMARY_TARGET_CHARS: "0" })).toMatchObject({
-    config: { summaryTargetChars: 0 },
-    invalid: [],
-  });
-});
-
-it.each([undefined, "inherit", "off", "minimal", "low", "medium"])(
-  "accepts summary Thinking %s",
-  (level) => {
-    expect(read({ SUMMARY_THINKING: level })).toMatchObject({
-      config: { summaryThinking: level ?? "inherit" },
-      invalid: [],
-    });
-  },
-);
