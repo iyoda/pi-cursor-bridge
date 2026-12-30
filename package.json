@@ -26,7 +26,6 @@
   ],
   "files": [
     "dist",
-    "docs",
     "examples/smoke-tools.ts",
     "examples/cursor-budget-settings.json",
     "README.md",

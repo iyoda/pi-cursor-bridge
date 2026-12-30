@@ -24,7 +24,7 @@ Call `skipWaits()` from `tests/kit.ts` in a `describe` block or test file whose 
 
 After `npm run check`, use `npm run rehearse` for the baseline, multi, parallel, rollover and tool-change scenarios on the built extension. `npm run rehearse -- --all` runs the same 15 offline scenarios as Node 26 CI, including stress. Neither command accepts live mode or needs credentials. CI separately runs `npm audit` and the installation matrix; those can require registry access.
 
-The procedure for trying inference with a real account is the [live validation checklist](docs/live-validation.md).
+The procedure for trying inference with a real account is the [live validation checklist](https://github.com/iyoda/pi-cursor-bridge/blob/master/docs/live-validation.md).
 Do not share API keys, conversation logs, or temporary workspaces.
 
 ## Changes
@@ -32,7 +32,7 @@ Do not share API keys, conversation logs, or temporary workspaces.
 - Add user-visible changes under **Unreleased** in [CHANGELOG.md](CHANGELOG.md).
 - Formatting uses Prettier defaults. `npm run format` applies them.
 - `@earendil-works/pi-ai` and `@earendil-works/pi-coding-agent` are provided by Pi. Do not add them to `dependencies`.
-- Do not vendor `@cursor/sdk`. Keep it external in the build. Before changing the pin, review [SDK event compatibility](docs/live-validation.md#comparing-cursor-sdk-versions). `npm test -- architecture sdk-contract` runs the source boundary and versioned event checks.
+- Do not vendor `@cursor/sdk`. Keep it external in the build. Before changing the pin, review [SDK event compatibility](https://github.com/iyoda/pi-cursor-bridge/blob/master/docs/live-validation.md#comparing-cursor-sdk-versions). `npm test -- architecture sdk-contract` runs the source boundary and versioned event checks.
 - Run `npm run pack:check` before publishing. It runs the same checks as `npm run check` and retains the verified archive. The tarball check covers the tarball file list, the MIT license, the `*` peer range, that `@cursor/sdk` stays external, and that required peers of runtime dependencies (such as `zod`) are direct dependencies, because `pi install npm:` uses `--legacy-peer-deps`.
 - `npm run pack:check` prints the exact verified path. Identical archives are reused. If `.pack/` already contains different bytes for the same version, the original stays in place and the new build goes under `.pack/candidates/<sha256>/`. Use the printed path, not a wildcard. Use a clean checkout for release checks. Run `npm run install:check -- <path-to-generated-tarball>` on the generated tarball (use the path printed by the check if the version changes). This installs into a temporary project, checks Pi's package discovery and removal, loads the package from a separate peerless `--legacy-peer-deps` install, and does not use real credentials or run inference. npm may contact the registry to resolve dependencies. Append `1.6.0` to run it against Pi 1.6.0 instead of the development version.
 
