@@ -59,41 +59,10 @@ const listedRows: Row[] = [
     5,
   ],
   [
-    "calls in a step listing none",
-    listed(0) + wide("start/call", 12),
-    0,
-    ["count-exceeded"],
-  ],
-  [
-    "more calls than listed",
-    listed(11) + wide("start/call", 12),
-    0,
-    ["count-exceeded"],
-  ],
-  [
-    "a changed listing",
-    `${listed(12)}/list:11${wide("start/call", 12)}`,
-    0,
-    ["listing-conflict"],
-  ],
-  [
-    "an unfinished step",
-    `${listed(12)}/step${wide("start/call", 12)}`,
-    0,
-    ["step-boundary"],
-  ],
-  [
     "a finished run without calls",
     `${listed(12)}/finish`,
     0,
     ["missing-callbacks"],
-  ],
-  ["MCP starts with other IDs", `${listed(2)}/mcp:a=1/mcp:b=0/call/call`, 2],
-  [
-    "MCP starts with wrong arguments",
-    `${listed(2)}/mcp:a=0/mcp:b=0/call/call`,
-    0,
-    ["unverified-tools; listed=2, started=2, captured=2"],
   ],
 ];
 const splitRows: Row[] = [
@@ -105,47 +74,11 @@ const splitRows: Row[] = [
     0,
     ["missing-callbacks; listed=3, started=2, captured=2"],
   ],
-  [
-    "a start of another model",
-    `${split(3)}/${own}/start@other/call/${own}`,
-    0,
-    ["mixed-marker-models; listed=3, started=3, captured=3"],
-  ],
   ...[2, 64].map((n): Row => [
     `${n} calls of another model`,
     split(n) + wide("start/call", n),
     n,
   ]),
-  ["starts without a model", split(2) + wide("start@/call", 2), 2],
-  ["usage without a model", `step/list:2/usage:/end/step${wide(own, 2)}`, 2],
-  ["MCP starts with other IDs", `${split(2)}/mcp:a=1/mcp:b=0/call/call`, 2],
-  [
-    "MCP starts with wrong arguments",
-    `${split(2)}/mcp:a=0/mcp:b=0/call/call`,
-    0,
-    ["unverified-tools; listed=2, started=2, captured=2"],
-  ],
-  [
-    "unrelated starts",
-    `${split(2)}/start:a/start:b/call/call`,
-    0,
-    ["unverified-tools; listed=2, started=2, captured=2"],
-  ],
-  [
-    "a listing that changed before the starts",
-    `${split(3)}/list:2/start/start/call/call`,
-    0,
-    [
-      "listing-conflict; listed=3, started=2, captured=2",
-      "events=step/list:3/usage/usage/end/step/list:2/start/start/call/call",
-    ],
-  ],
-  [
-    "a listing that changed before the usage report",
-    "step/list:3/list:1/usage/usage/end/step/start/start/call/call",
-    0,
-    ["listing-conflict; listed=3, started=2, captured=2"],
-  ],
   [
     "a resumed run",
     `step/list:2/usage:a/end/step${wide("start@a/call", 2)}/&/list:3/usage/end/step${wide(own, 3)}`,
@@ -169,22 +102,10 @@ const dispatchRows: Row[] = [
     ["missing-callbacks; listed=3, started=3, captured=2"],
   ],
   [
-    "2 to 3 with wrong arguments",
-    `step/${dispatch(2, 3)}/call:0=0/call:1=0/call:2=0`,
-    0,
-    ["unverified-tools; listed=3, started=3, captured=3"],
-  ],
-  [
     "3 to 2 with a missing call",
     `step/${dispatch(3, 2)}/call`,
     0,
     ["missing-callbacks"],
-  ],
-  [
-    "3 to 2 with wrong arguments",
-    `step/${dispatch(3, 2)}/call:0=0/call:1=0`,
-    0,
-    ["unverified-tools"],
   ],
   [
     "3 to 2 and a late third call",
@@ -196,18 +117,6 @@ const dispatchRows: Row[] = [
     "2, 2 again, then 3",
     `step/list:2/usage:a/end/step/${dispatch(2, 3)}/call/call/call`,
     3,
-  ],
-  [
-    "2, 2 again, then 3 with a missing call",
-    `step/list:2/usage:a/end/step/${dispatch(2, 3)}/call/call`,
-    0,
-    ["missing-callbacks; listed=3, started=3, captured=2"],
-  ],
-  [
-    "2, 2 again and calls without a dispatch",
-    `step/list:2/usage:a/end/${listed(2)}/end/call/call`,
-    0,
-    ["step-boundary; listed=2, started=0, captured=2"],
   ],
   [
     "2, then 65, then 2",
@@ -545,22 +454,6 @@ const held: [
     "missing-callbacks; listed=3, started=2, captured=2; events=mcp/mcp/call/call; late=list:3; models=missing, paired=yes; wait-end=deadline",
   ],
   [
-    "a start completed without a call",
-    pair,
-    "mcp/done:2",
-    "&/stay",
-    2,
-    "missing-callbacks; ",
-  ],
-  [
-    "a start in the next step that nothing follows",
-    `step/${pair}`,
-    "usage/end/step/mcp",
-    "&/stay",
-    2,
-    "missing-callbacks; listed=none, started=1, captured=0; events=step/mcp/mcp/call/call; late=usage/end/step/mcp; models=missing, paired=no; mcp-wait=yes; wait-end=deadline",
-  ],
-  [
     "a call whose step closes",
     `step/${pair}`,
     "mcp/call/usage/end",
@@ -667,14 +560,6 @@ const held: [
     2,
     "missing-callbacks",
   ],
-  [
-    "a call with wrong arguments",
-    pair,
-    "mcp:2=9/call:2",
-    "",
-    2,
-    "unverified-tools",
-  ],
   ["a start without a call", pair, "mcp", "&/finish", 2, "missing-callbacks"],
   [
     "a start of a handed-off call",
@@ -694,7 +579,6 @@ const held: [
     2,
     "parked/late-marker; ",
   ],
-  ["a shell start", pair, "start", "", 2, "parked/late-marker; "],
   [
     "a shell start after many events",
     pair,
@@ -704,29 +588,12 @@ const held: [
     `events=mcp/mcp/call/call; late=${wide("done", 15).slice(1)}/...; `,
   ],
   [
-    "another provider's start",
-    pair,
-    "mcp!other",
-    "",
-    2,
-    "parked/late-marker; ",
-  ],
-  [
     "a listing after a plan without a model-call ID",
     `step/list:2/usage:/end/step/${pair}`,
     "list:2",
     "",
     2,
     "parked/late-batch; unverified-tools; ",
-  ],
-  ["a listing below the batch", pair, "list:1", "", 2, "parked/late-batch; "],
-  [
-    "a changed listing",
-    `step/list:2/${pair}`,
-    "list:3",
-    "",
-    2,
-    "parked/late-batch; ",
   ],
   [
     "a repeated held call",

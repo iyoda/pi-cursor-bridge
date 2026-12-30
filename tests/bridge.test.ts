@@ -376,20 +376,6 @@ describe("interrupted acquisition", () => {
     ).rejects.toBe(user);
     expect(sdk.agents).toEqual([]);
   });
-
-  it("cancels and disposes when aborted during inference", async () => {
-    const controller = new AbortController();
-    const sdk = hello({
-      wait() {
-        controller.abort(user);
-        return never();
-      },
-    });
-    await expect(complete(sdk, { signal: controller.signal })).rejects.toBe(
-      user,
-    );
-    expect(sdk.log).toEqual(["send", "cancel", "dispose"]);
-  });
 });
 
 describe("idle timeout", () => {

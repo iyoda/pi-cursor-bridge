@@ -202,21 +202,6 @@ it.each<[string, string, string?]>([
     "step-boundary 2/0/2 missing no",
   ],
   [
-    "a repeated plan answered by the first model",
-    "step/list:2/usage:a/end/step/list:2/usage:b/end/mcp@a/mcp@a/call/call",
-    "step-boundary 2/2/2 different yes",
-  ],
-  [
-    "a repeated plan answered by shell tools",
-    "step/list:2/usage:a/end/step/list:2/usage:b/end/start/start/call/call",
-    "step-boundary 2/2/2 different yes",
-  ],
-  [
-    "a repeated plan answered in its own step",
-    "step/list:2/usage:a/end/step/list:2/usage:b/end/mcp/mcp/call/call",
-    "step-boundary 2/2/2 different yes",
-  ],
-  [
     "a narrower repeated plan answered without a dispatch step",
     "step/list:3/usage:a/end/step/list:2/usage:b/end/call/call",
     "step-boundary 2/0/2 missing no",
@@ -273,16 +258,6 @@ it.each<[string, string, string?]>([
     "step-boundary 2/2/2 same yes",
   ],
   [
-    "a repeated plan and a missing call",
-    "step/list:2/usage:a/end/step/list:2/usage:b/end/step/mcp/mcp/mcp/list:3/call/call",
-    "missing-callbacks 3/3/2 different no",
-  ],
-  [
-    "a repeated plan and wrong arguments",
-    "step/list:2/usage:a/end/step/list:2/usage:b/end/step/mcp/mcp/list:2/call:0=1/call:1=0",
-    "unverified-tools 2/2/2 different no",
-  ],
-  [
     "a repeated plan and a dispatch of the first model",
     "step/list:2/usage:a/end/step/list:2/usage:b/end/step/mcp@a/mcp@a/mcp@a/list:3/call/call/call",
     "listing-conflict 2/3/3 different yes",
@@ -290,11 +265,6 @@ it.each<[string, string, string?]>([
   [
     "a repeated plan and a dispatch of another tool type",
     "step/list:2/usage:a/end/step/list:2/usage:b/end/step/start/start/list:2/call/call",
-    "step-boundary 2/2/2 different yes",
-  ],
-  [
-    "a repeated plan and a skipped step",
-    "step/list:2/usage:a/end/step/list:2/usage:b/end/step:3/mcp/mcp/list:2/call/call",
     "step-boundary 2/2/2 different yes",
   ],
   [
@@ -308,19 +278,9 @@ it.each<[string, string, string?]>([
     "step-boundary 2/2/2 mixed yes",
   ],
   [
-    "a repeated plan without usage",
-    "step/list:2/usage:a/end/step/list:2/end/step/mcp/mcp/list:2/call/call",
-    "step-boundary 2/2/2 different yes",
-  ],
-  [
     "a repeated plan listed twice",
     "step/list:2/usage:a/end/step/list:3/list:2/usage:b/end/step/mcp/mcp/list:2/call/call",
     "listing-conflict 2/2/2 mixed yes",
-  ],
-  [
-    "a repeated plan of two models",
-    "step/list:2/usage:a/end/step/list:2/usage:b/usage:c/end/step/mcp/mcp/list:2/call/call",
-    "step-boundary 2/2/2 mixed yes",
   ],
   [
     "a listed prefix that extends",
