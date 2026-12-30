@@ -11,10 +11,13 @@ function read(settings: Record<string, string | undefined>) {
     value,
   ]);
   const invalid: string[] = [];
-  const config = readConfig(Object.fromEntries(env), (name) => {
-    invalid.push(name);
-  });
-  return { config, invalid: invalid.sort() };
+  const unknown: string[] = [];
+  const config = readConfig(
+    Object.fromEntries(env),
+    (name) => invalid.push(name),
+    (name) => unknown.push(name),
+  );
+  return { config, invalid: invalid.sort(), unknown };
 }
 
 it("uses a frozen snapshot of only supported settings", () => {
@@ -185,7 +188,11 @@ it.each<
     { rolloverAt: 30 },
   ],
 ])("reads %s", (_, settings, config, invalid = []) => {
-  expect(read(settings)).toMatchObject({ config, invalid });
+  expect(read(settings)).toMatchObject({
+    config,
+    invalid,
+    unknown: "UNKNOWN" in settings ? ["PI_CURSOR_SDK_UNKNOWN"] : [],
+  });
 });
 
 it("accepts 0 as no summary target", () => {

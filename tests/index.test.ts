@@ -131,11 +131,12 @@ describe("registration", () => {
     expect(list).toHaveBeenCalledWith({ apiKey: "test-key" });
   });
 
-  it("only warns about invalid setting names on TUI startup or reload", async () => {
+  it("only warns about invalid and unknown setting names on TUI startup or reload", async () => {
     const { fire } = load({
       PARK_TOOL: "PRIVATE_VALUE",
       MAX_CALLS: "0",
       SUMMARY_THINKING: "PRIVATE_VALUE_LEVEL",
+      REMOVED: "PRIVATE_VALUE",
     });
     const notify = vi.fn();
     const start = (mode: string, reason: string, hasUI = true) =>
@@ -150,7 +151,7 @@ describe("registration", () => {
     expect(notify).not.toHaveBeenCalled();
     for (const reason of ["startup", "reload"]) await start("tui", reason);
     const warning = [
-      "Cursor SDK: invalid settings; using fallbacks for PI_CURSOR_SDK_PARK_TOOL, PI_CURSOR_SDK_SUMMARY_THINKING, PI_CURSOR_SDK_MAX_CALLS.",
+      "Cursor SDK: invalid settings; using fallbacks for PI_CURSOR_SDK_PARK_TOOL, PI_CURSOR_SDK_SUMMARY_THINKING, PI_CURSOR_SDK_MAX_CALLS. unknown or removed settings ignored: PI_CURSOR_SDK_REMOVED.",
       "warning",
     ];
     expect(notify.mock.calls).toEqual([warning, warning]);
