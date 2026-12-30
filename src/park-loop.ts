@@ -9,12 +9,7 @@ import {
 } from "@earendil-works/pi-ai";
 import { DEFAULT_CONFIG } from "./config.js";
 import { interrupted } from "./failures.js";
-import {
-  fitCursorResult,
-  hash,
-  openTranscript,
-  type Replay,
-} from "./prompt.js";
+import { hash, openTranscript, type Replay } from "./prompt.js";
 import type {
   CapturedCall,
   Complete,
@@ -33,11 +28,8 @@ type Input = {
   model: { provider: string; id: string };
   enabled: boolean;
   allowRestart: boolean;
-  fitResults?: boolean;
   onLostUsage?: (usage: TokenUsage) => void;
 };
-
-const FITTED_TOOLS = ["read", "bash"];
 
 type Handoff = {
   calls: Pick<CapturedCall, "id" | "name">[];
@@ -243,20 +235,8 @@ function continueRun(input: Input, key: string, chain: Chain) {
       throw interrupted("handoff");
     throw interrupted("batch");
   }
-  const { note } = input;
-  results.forEach(({ result }, i) => {
-    const added = note && i === results.length - 1;
-    if (
-      input.fitResults &&
-      !result.isError &&
-      FITTED_TOOLS.includes(batch.calls[i]!.name)
-    )
-      result.content = fitCursorResult(
-        result.content,
-        added ? Buffer.byteLength(`\n\n${note}`) : 0,
-      );
-    if (added) result.content.push({ type: "text", text: note });
-  });
+  if (input.note)
+    results.at(-1)!.result.content.push({ type: "text", text: input.note });
   const delta = JSON.stringify(
     results.length === 1 ? results[0]!.result : results,
   );

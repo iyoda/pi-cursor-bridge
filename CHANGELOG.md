@@ -3,7 +3,6 @@
 ## Unreleased
 
 - Shorten older tool results in every full replay, including those of the current turn. Rollovers, retries and steering previously resent the results of the current turn in full. The 10 newest results, at least the newest 64 KiB, results after the second-to-last assistant message and errors stay complete. Older successful results keep at most 4 KiB instead of 16 KiB. Set `PI_CURSOR_SDK_TOOL_RESULT_LIMIT=16384` for longer excerpts, or `PI_CURSOR_SDK_TRIM_TOOL_RESULTS=0` to keep all results complete.
-- In `multi` mode, shorten a successful `read` or `bash` result of 40,000 to 52,000 bytes to 40,000 bytes when it returns to an open Run. The text between its beginning and end is replaced by a note with the omitted bytes and lines. Cursor was observed to move larger results to a file, which the model then often read in an extra step. `PI_CURSOR_SDK_TRIM_TOOL_RESULTS=0` turns this off as well.
 
 ## [0.2.10]
 

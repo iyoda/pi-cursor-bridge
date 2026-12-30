@@ -1229,53 +1229,6 @@ describe("repeated operations", () => {
     expect(pi.sdk.log).toEqual(interrupted);
   });
 
-  it.each([
-    ["shortened only for read", false, true],
-    ["complete as errors", true, true],
-    ["complete without trimming", false, false],
-  ])(
-    "keep the warning beside large results, %s",
-    async (_, isError, trimToolResults) => {
-      const batches = range(3).map((i) => [2 * i + 1, 2 * i]);
-      const big = `head${"字".repeat(17000)}tail`;
-      const pi = open([batches], {}, {}, alike, {
-        savings: { trimToolResults },
-      });
-      await exhaust(pi, batches, (n) => ({
-        ...same(n),
-        isError,
-        content: [{ type: "text", text: big }],
-      }));
-      expect(pi.received).toHaveLength(6);
-      for (const [n, value] of pi.received) {
-        const parts = (value as { content: { text: string }[] }).content.map(
-          ({ text }) => text,
-        );
-        const bytes = Buffer.byteLength(parts.join("\n\n"));
-        if (isError || !trimToolResults || n % 2) expect(parts[0]).toBe(big);
-        else {
-          expect(bytes).toBeLessThanOrEqual(40_000);
-          expect(bytes).toBeGreaterThan(39_980);
-          expect(parts[0]).toMatch(/^head字.*bytes omitted here.*字tail$/s);
-        }
-        expect(parts.slice(1).join().includes(warning)).toBe(n === 4);
-      }
-      expect(JSON.stringify(pi.messages)).not.toContain("bytes omitted here");
-    },
-  );
-
-  it("stay complete when large and the Run allows no further call", async () => {
-    const pi = open([[[0]]], single, {}, undefined, {
-      savings: { trimToolResults: true },
-    });
-    const text = "x".repeat(50_000);
-    await exhaust(pi, [[0]], (n) => ({
-      ...result(n),
-      content: [{ type: "text", text }],
-    }));
-    expect(pi.received).toMatchObject([[0, { content: [{ text }] }]]);
-  });
-
   it("are still counted across rollovers", async () => {
     const batches = [[0], [2], [4], [6], [8]];
     const pi = open(

@@ -3,11 +3,7 @@ import { fauxAssistantMessage, normalizeContext } from "@earendil-works/pi-ai";
 import { SettingsManager } from "@earendil-works/pi-coding-agent";
 import { readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
-import {
-  buildPrompt,
-  fitCursorResult,
-  shortenOldResults,
-} from "../src/prompt.js";
+import { buildPrompt, shortenOldResults } from "../src/prompt.js";
 import {
   createCursorSdkProvider,
   type ProviderDependencies,
@@ -139,50 +135,6 @@ describe("Cursor usage savings", () => {
     ["newer results hold less than 64 KiB", newer(12, 5461), []],
   ])("clips a result of the current turn when %s", (_, rest, expected) => {
     expect(shortened([user, result("old"), ...rest, answer])).toEqual(expected);
-  });
-
-  it.each([
-    [40001, 0],
-    [39999, 10],
-    [52000, 0],
-  ])("shortens a %i byte result with %i reserved bytes", (size, reserved) => {
-    const { content } = result("sized", false, ["a", "x".repeat(size - 3)]);
-    const [part, ...rest] = fitCursorResult(content, reserved);
-    expect(rest).toEqual([]);
-    expect(part!.text).toMatch(
-      /^a\n\nx+\n\[\.\.\. \d+ bytes omitted here .*: lines 3-3, counting from .*\]\nx+$/,
-    );
-    const bytes = Buffer.byteLength(part!.text);
-    expect(bytes).toBeLessThanOrEqual(40000 - reserved);
-    expect(bytes).toBeGreaterThan(39980 - reserved);
-  });
-
-  it("names the bytes and lines missing from a shortened result", () => {
-    const lines = range(1000).map((n) => `${n + 1}:${"字".repeat(15)}`);
-    const text = lines.join("\n");
-    const [part] = fitCursorResult([{ type: "text", text }]);
-    const [, start, bytes, from, to, end] = part!.text.match(
-      /^(.*)\n\[\.\.\. (\d+) bytes omitted here .*?: lines (\d+)-(\d+), counting from the first line of this output, not of a file.*?\]\n(.*)$/s,
-    )!;
-    expect(Number(bytes)).toBe(
-      Buffer.byteLength(text) - Buffer.byteLength(start! + end!),
-    );
-    const missing = lines.slice(Number(from) - 1, Number(to)).join("\n");
-    expect(text.startsWith(start!) && text.endsWith(end!)).toBe(true);
-    expect(missing).toContain(text.slice(start!.length, -end!.length));
-    expect(start!.split("\n")).toHaveLength(Number(from));
-    expect(end!.split("\n")).toHaveLength(1001 - Number(to));
-  });
-
-  it.each([
-    ["no parts", [], 0],
-    ["an empty part", [""], 0],
-    ["40,000 bytes", ["a", "x".repeat(39997)], 0],
-    ["52,001 bytes", ["a", "x".repeat(51998)], 0],
-    ["52,001 bytes and a note", ["a", "x".repeat(51998)], 500],
-  ])("keeps a result of %s unchanged", (_, texts, reserved) => {
-    const { content } = result("sized", false, texts);
-    expect(fitCursorResult(content, reserved)).toEqual(content);
   });
 
   it("keeps the results of the last two batches", () => {
