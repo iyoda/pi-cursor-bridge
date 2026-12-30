@@ -56,7 +56,6 @@
     "test": "vitest run --dir tests",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "bench:history": "vitest run scripts/history-benchmark.test.ts",
     "check:cli": "vitest run scripts/cli-ownership.test.ts",
     "check:build": "npm run typecheck && npm run format:check && npm test && npm run build && npm run check:cli",
     "check": "npm run check:build && node scripts/check-pack.mjs",

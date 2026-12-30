@@ -347,7 +347,7 @@ A rate limit hit while a run is in progress shows no details: the SDK reports ru
 
 Run `npm run check` to build and validate a temporary tarball offline. Follow with `npm run rehearse` to exercise the built extension with Pi. See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, the full offline suite and `npm run pack:check` to retain the archive.
 Tests replace the SDK boundary with fakes and do not perform billing, login, or real file-tool execution.
-For offline performance testing, see the [payload benchmark](docs/p2-offline-savings.md). Before using a real account, follow the [live validation checklist](docs/live-validation.md).
+Before using a real account, follow the [live validation checklist](docs/live-validation.md).
 `examples/smoke-tools.ts` is for explicit loading only. Normal extension loading and CI do not load it.
 
 GitHub Actions checks Node.js 22.19.0, 24, and 26. Each job runs the test suite, exercises tool ownership through Pi CLI RPC with a fake SDK, checks the tarball, audits dependencies, and verifies that Pi can install, discover, and remove the packed extension without inference. Node 26 also runs all 15 offline rehearsals, including stress (`npm run rehearse -- --all`).
