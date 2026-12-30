@@ -150,11 +150,28 @@ describe("Cursor usage savings", () => {
     const [part, ...rest] = fitCursorResult(content, reserved);
     expect(rest).toEqual([]);
     expect(part!.text).toMatch(
-      /^a\n\nx+\n\[\.\.\. middle of this tool result omitted .*\]\nx+$/,
+      /^a\n\nx+\n\[\.\.\. \d+ bytes omitted here .*: lines 3-3, counting from .*\]\nx+$/,
     );
     const bytes = Buffer.byteLength(part!.text);
     expect(bytes).toBeLessThanOrEqual(40000 - reserved);
-    expect(bytes).toBeGreaterThan(39998 - reserved);
+    expect(bytes).toBeGreaterThan(39980 - reserved);
+  });
+
+  it("names the bytes and lines missing from a shortened result", () => {
+    const lines = range(1000).map((n) => `${n + 1}:${"字".repeat(15)}`);
+    const text = lines.join("\n");
+    const [part] = fitCursorResult([{ type: "text", text }]);
+    const [, start, bytes, from, to, end] = part!.text.match(
+      /^(.*)\n\[\.\.\. (\d+) bytes omitted here .*?: lines (\d+)-(\d+), counting from the first line of this output, not of a file.*?\]\n(.*)$/s,
+    )!;
+    expect(Number(bytes)).toBe(
+      Buffer.byteLength(text) - Buffer.byteLength(start! + end!),
+    );
+    const missing = lines.slice(Number(from) - 1, Number(to)).join("\n");
+    expect(text.startsWith(start!) && text.endsWith(end!)).toBe(true);
+    expect(missing).toContain(text.slice(start!.length, -end!.length));
+    expect(start!.split("\n")).toHaveLength(Number(from));
+    expect(end!.split("\n")).toHaveLength(1001 - Number(to));
   });
 
   it.each([

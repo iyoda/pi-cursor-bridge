@@ -33,8 +33,11 @@ type Input = {
   model: { provider: string; id: string };
   enabled: boolean;
   allowRestart: boolean;
+  fitResults?: boolean;
   onLostUsage?: (usage: TokenUsage) => void;
 };
+
+const FITTED_TOOLS = ["read", "bash"];
 
 type Handoff = {
   calls: Pick<CapturedCall, "id" | "name">[];
@@ -243,7 +246,11 @@ function continueRun(input: Input, key: string, chain: Chain) {
   const { note } = input;
   results.forEach(({ result }, i) => {
     const added = note && i === results.length - 1;
-    if (!result.isError)
+    if (
+      input.fitResults &&
+      !result.isError &&
+      FITTED_TOOLS.includes(batch.calls[i]!.name)
+    )
       result.content = fitCursorResult(
         result.content,
         added ? Buffer.byteLength(`\n\n${note}`) : 0,

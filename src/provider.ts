@@ -243,6 +243,7 @@ export function createCursorSdkProvider(
       context,
       enabled: tools.length > 0 && !limited,
       allowRestart: toolChoice !== "none" && !limited,
+      fitResults: deps.parkLoop.multi && deps.savings?.trimToolResults,
     });
     let toolNote =
       "Tools are capture-only: request the needed tool and the host Pi will execute it after this run stops.";
