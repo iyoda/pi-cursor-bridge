@@ -189,31 +189,6 @@ describe("finished runs", () => {
       })),
     );
   });
-
-  it("returns a limited answer instead of tools captured before the limit", async () => {
-    const noteUsage = vi.fn();
-    const sdk = fakeSdk({
-      async send(turn) {
-        turn.call("read");
-        await turn.start("id");
-        turn.status = "error";
-      },
-      wait: async () => ({
-        status: "error",
-        result: "Partial",
-        usage,
-        error: { code: "run_limit_reached", message: "Output budget reached." },
-      }),
-    });
-    expect(
-      await complete(sdk, { maxOutputTokens: 1, tools }, { noteUsage }),
-    ).toEqual({ calls: [], text: "Partial", stopReason: "length", usage });
-    expect(sdk.log).toEqual(["send", "dispose"]);
-    expect(noteUsage).toHaveBeenCalledWith(
-      expect.objectContaining({ source: "sdk-run" }),
-      expect.objectContaining({ status: "length" }),
-    );
-  });
 });
 
 describe("attempt metrics", () => {
@@ -743,7 +718,7 @@ describe("tool handoff", () => {
       });
       const reply = await complete(
         sdk,
-        { prompt: "x".repeat(10), tools, maxOutputTokens: 1 },
+        { prompt: "x".repeat(10), tools },
         { noteUsage },
       );
       const expected = reported ? usage : tokens(3, 5);
@@ -931,7 +906,6 @@ describe("replacement failures", () => {
     ["awaiting-output", "access", "unauthenticated"],
     ["awaiting-output", "quota", "PRO_USER_USAGE_LIMIT"],
     ["awaiting-output", "context", "CONTEXT_WINDOW_EXCEEDED"],
-    ["awaiting-output", "run-budget", "run_limit_reached"],
     ["awaiting-output", "sdk", "private_unknown_code"],
     ["streaming", "transport", "connection_stalled"],
     ["streaming", "stream-hook", "private_hook"],

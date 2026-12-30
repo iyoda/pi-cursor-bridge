@@ -40,7 +40,6 @@ import { sdkToolAliasNote } from "./tool-names.js";
 import { addUsage, emptyUsage, type StageUsage } from "./usage.js";
 
 export interface ProviderDependencies extends CatalogSource {
-  useRunLimits?: boolean;
   compaction?: ReturnType<typeof createCompactionRoute>;
   stageUsage?: StageUsage;
   textReuse?: TextReuse;
@@ -156,7 +155,7 @@ function createReply(model: Model<Api>) {
     append,
     textParts,
     fullText,
-    finish({ text = "", usage, calls, stopReason }: CompletionResult) {
+    finish({ text = "", usage, calls }: CompletionResult) {
       const streamed = fullText();
       const agrees = text.startsWith(streamed);
       if (agrees) append("text", text.slice(streamed.length));
@@ -164,12 +163,10 @@ function createReply(model: Model<Api>) {
       if (usage) addUsage(message.usage, usage);
       if (text && !agrees)
         throw new Error("Cursor final text disagreed with streamed text.");
-      if (!calls.length && stopReason !== "length" && !fullText().trim())
+      if (!calls.length && !fullText().trim())
         throw new Error("Cursor finished without an answer or tool call.");
       calls.forEach(call);
-      return (message.stopReason = calls.length
-        ? "toolUse"
-        : (stopReason ?? "stop"));
+      return (message.stopReason = calls.length ? "toolUse" : "stop");
     },
   };
 }
@@ -217,14 +214,12 @@ export function createCursorSdkProvider(
     context,
     options,
     selection,
-    limited,
     onLostUsage,
   }: {
     model: Model<Api>;
     context: TranscriptContext;
     options: SimpleStreamOptions;
     selection: ModelSelection;
-    limited: boolean;
     onLostUsage(usage: TokenUsage): void;
   }) {
     const { apiKey, sessionId, reasoning, toolChoice } = options;
@@ -239,8 +234,8 @@ export function createCursorSdkProvider(
       model,
       replay,
       context,
-      enabled: tools.length > 0 && !limited,
-      allowRestart: toolChoice !== "none" && !limited,
+      enabled: tools.length > 0,
+      allowRestart: toolChoice !== "none",
     });
     let toolNote =
       "Tools are capture-only: request the needed tool and the host Pi will execute it after this run stops.";
@@ -303,14 +298,6 @@ export function createCursorSdkProvider(
       const timeoutMs = options.timeoutMs ?? DEFAULT_COMPLETION_TIMEOUT_MS;
       validateTimeout(timeoutMs);
       const signal = options.signal ?? new AbortController().signal;
-      const maxOutputTokens = deps.useRunLimits ? options.maxTokens : undefined;
-      if (
-        maxOutputTokens !== undefined &&
-        (!Number.isSafeInteger(maxOutputTokens) || maxOutputTokens < 1)
-      )
-        throw new Error(
-          "Cursor run limits require maxTokens to be a positive safe integer.",
-        );
       if (
         options.fetch ||
         options.temperature !== undefined ||
@@ -340,7 +327,6 @@ export function createCursorSdkProvider(
           context,
           options,
           selection,
-          limited: maxOutputTokens !== undefined,
           onLostUsage: recordUsage,
         });
         lease = turn.lease;
@@ -379,7 +365,6 @@ export function createCursorSdkProvider(
       stream.push({ type: "start", partial: output });
       const request: CompletionRequest = {
         apiKey,
-        maxOutputTokens,
         model: selection,
         prompt,
         ...(summaryKind && { summary: summaryKind }),

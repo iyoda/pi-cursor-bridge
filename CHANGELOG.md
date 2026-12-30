@@ -6,6 +6,7 @@
 - Leave `docs` out of the npm package, which unpacks to about a third less. The README links to the documents on GitHub.
 - Warn in the TUI at startup and reload when a `PI_CURSOR_SDK_*` environment variable is not a known setting, for example because of a typing error or because the setting was removed.
 - Remove `PI_CURSOR_SDK_COMPACT_TOOL_DEFINITIONS` and `PI_CURSOR_SDK_STABLE_PROMPT_PREFIX`. The replay always contains the full tool definitions, after the transcript.
+- Remove `PI_CURSOR_SDK_RUN_LIMITS`. The bridge never sends `maxTokens` to the SDK, as before with the setting off. The failure category `run-budget` is gone, because only that setting could cause it.
 
 ## [0.2.10]
 

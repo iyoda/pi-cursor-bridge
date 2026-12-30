@@ -56,7 +56,6 @@ export function readConfig(
     parkTool,
     trimToolResults: flag("TRIM_TOOL_RESULTS", true),
     reuseTextAgent: flag("REUSE_TEXT_AGENT", true),
-    runLimits: flag("RUN_LIMITS", false),
     payloadMetrics: flag("PAYLOAD_METRICS", false),
     trace: flag("TRACE", false),
     splitUsage: flag("SPLIT_USAGE", true),

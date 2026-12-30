@@ -32,7 +32,7 @@ Separately, the SDK can summarize a running conversation. While Pi owns outstand
 
 ### Handoff modes
 
-The extension defaults to parking (`PI_CURSOR_SDK_PARK_TOOL=multi`). `1` limits parking to one call; `PI_CURSOR_SDK_PARK_TOOL=0` selects cancel and replay. Neither path permits SDK callbacks to execute Pi tools. Park requires a session ID, a user turn, active tools and no forwarded output limit. Ineligible new requests use ordinary replay. That fallback does not authorize replay of an invalidated parked handoff.
+The extension defaults to parking (`PI_CURSOR_SDK_PARK_TOOL=multi`). `1` limits parking to one call; `PI_CURSOR_SDK_PARK_TOOL=0` selects cancel and replay. Neither path permits SDK callbacks to execute Pi tools. Park requires a session ID, a user turn and active tools. Ineligible new requests use ordinary replay. That fallback does not authorize replay of an invalidated parked handoff.
 
 | Mode                   | When Pi gets a call               | How Cursor receives results                                                 |
 | ---------------------- | --------------------------------- | --------------------------------------------------------------------------- |
@@ -173,6 +173,6 @@ Pi 1.12.0 uses a nonzero successful assistant total as a context anchor, plus es
 - **Default park:** `tests/batch-state.test.ts`, `tests/tool-batches.test.ts`, `tests/continuation-lifecycle.test.ts`, `tests/park-loop.test.ts`, `tests/park-loss.test.ts` and `tests/park-compaction.test.ts` cover live ownership with an offline SDK, reservations, interruption, cleanup, verified replacements and usage.
 - **Failure classification:** `tests/recovery-failure.test.ts` checks code variants, evidence precedence, redaction and Pi retry classification. `tests/park-loss.test.ts` exercises failures before and after result delivery.
 - **SDK summaries:** `tests/park-loss.test.ts` verifies text-only completion after tool results, rejects new tool activity and incomplete or fallback summaries, and checks observer failures, usage and replay suppression with a fake SDK.
-- **Pi compaction:** `tests/compaction.test.ts` checks manual, threshold, overflow, split-turn and branch summaries, isolation from conversation state, supported Thinking reductions and rejection of incomplete checkpoints. `tests/index.test.ts` checks disposal and lifecycle wiring. `tests/park-loss.test.ts` checks that a new instruction after loss starts fresh without redelivering results.
+- **Pi compaction:** `tests/compaction.test.ts` checks manual, threshold, overflow, split-turn and branch summaries, isolation from conversation state and supported Thinking reductions. `tests/index.test.ts` checks disposal and lifecycle wiring. `tests/park-loss.test.ts` checks that a new instruction after loss starts fresh without redelivering results.
 - **Replay only:** the fresh-provider test in `tests/provider.test.ts` discards the provider between tool request and result. This proves that replay needs neither session ID nor a live Run. It does not test park recovery.
 - **External service:** see [bounded probes](live-validation.md#capacity-and-usage-probes) and [recorded observations](live-validation-results.md). Rehearsals do not establish live behavior.

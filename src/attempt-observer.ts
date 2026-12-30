@@ -51,8 +51,7 @@ type Span =
 
 type AttemptResultMetrics = AttemptMetrics & {
   failure?: RecoveryDiagnostic;
-  status:
-    "finished" | "length" | "tool-capture" | "aborted" | "timeout" | "error";
+  status: "finished" | "tool-capture" | "aborted" | "timeout" | "error";
   firstTextMs: number | null;
   performance: ReturnType<typeof newPerformance>;
 };

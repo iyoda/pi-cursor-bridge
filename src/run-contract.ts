@@ -35,7 +35,6 @@ export interface RecoveryDiagnostic {
     | "resource-exhausted"
     | "quota"
     | "transport"
-    | "run-budget"
     | "context"
     | "sdk"
     | "idle"
@@ -99,7 +98,6 @@ export interface CompletionRequest {
   park?: ParkClient;
   recovery?: RecoveryReason;
   apiKey: string;
-  maxOutputTokens?: number;
   model: ModelSelection;
   prompt: string;
   summary?: "compaction" | "branch";
@@ -142,7 +140,6 @@ export interface CapturedCall {
 }
 export interface CompletionResult {
   calls: CapturedCall[];
-  stopReason?: "length";
   rolloverDue?: boolean;
   text?: string;
   usage?: TokenUsage;
