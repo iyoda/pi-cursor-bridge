@@ -173,9 +173,9 @@ Rehearse `node scripts/tool-roundtrip.mjs --rehearse steer` and `node scripts/to
 
 ## Comparing configuration defaults
 
-Run `node scripts/tool-roundtrip.mjs --rehearse tools-full`, then repeat with `tools-default`, `text-full` and `text-default`. The two tool arms inject an identical completed synthetic turn, with one old result of 33,120 bytes followed by ten of 6,578 bytes, and compare full old results against the default 4 KiB cap, without changing the `multi` handoff. The text arms compare fresh Agents with a retained Agent and require exact marker recall. `text-default` must dispatch a delta. Each worker clears retained Agents before checking its private workspace.
+Run `node scripts/tool-roundtrip.mjs --rehearse tools-full`, then repeat with `tools-default`. The two arms inject an identical completed synthetic turn, with one old result of 33,120 bytes followed by ten of 6,578 bytes, and compare full old results against the default 4 KiB cap, without changing the `multi` handoff.
 
-For a separately approved live comparison using the preconditions above, replace `--rehearse` with `--live` once per arm. Allow at most six SDK sends total (1 + 1 + 2 + 2) and a usage lookup per Agent. Stop on the first failure. Rehearsals never use a real credential.
+For a separately approved live comparison using the preconditions above, replace `--rehearse` with `--live` once per arm. Allow at most two SDK sends total and a usage lookup per Agent. Stop on the first failure. Rehearsals never use a real credential.
 
 ## Diagnosing a repeated tool request after replay
 
@@ -183,7 +183,7 @@ First inspect the SDK-side prompt from the affected send, not just the Pi sessio
 
 Before changing the default prompt or the tool handoff, compare the existing behavior against one change: append an explicit handoff note after the existing harness notes **only** on the send carrying the synthetic tool's result. Say that Pi has already executed the call, the trailing result should be used to answer the latest user request, and another action may still be requested if the task requires it. Do not forbid identical tool calls in production; they may be intentional.
 
-Use one in-memory, no-I/O tool returning a synthetic value that does not appear in the first prompt. Set `PI_CURSOR_SDK_PARK_TOOL=0` and keep the same SDK/model, tool schema, prompts, and cancel-and-replay lifecycle in both arms. Disable retry, compaction, and text Agent reuse. With separate live approval, allow at most two sends per arm (four total), stop an arm if the tool is requested again, never execute it a second time, and do not allow a third send. Record SDK requests and actual Pi executions separately, check exact result recall, and distinguish a repeated request from a different error or missing result. A single pair is a diagnostic, not proof of a lasting model behavior change. The offline rehearsal should also inject a second callback to prove that it cannot execute the tool or trigger another SDK send.
+Use one in-memory, no-I/O tool returning a synthetic value that does not appear in the first prompt. Set `PI_CURSOR_SDK_PARK_TOOL=0` and keep the same SDK/model, tool schema, prompts, and cancel-and-replay lifecycle in both arms. Disable retry and compaction. With separate live approval, allow at most two sends per arm (four total), stop an arm if the tool is requested again, never execute it a second time, and do not allow a third send. Record SDK requests and actual Pi executions separately, check exact result recall, and distinguish a repeated request from a different error or missing result. A single pair is a diagnostic, not proof of a lasting model behavior change. The offline rehearsal should also inject a second callback to prove that it cannot execute the tool or trigger another SDK send.
 
 ## Recording template
 

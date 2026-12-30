@@ -29,13 +29,11 @@ it("uses a frozen snapshot of only supported settings", () => {
   expect(config).toEqual({
     parkTool: "multi",
     trimToolResults: true,
-    reuseTextAgent: true,
     payloadMetrics: false,
     trace: false,
     splitUsage: true,
     summaryThinking: "inherit",
     summaryTargetChars: 6000,
-    textAgentIdleMs: 300000,
     toolResultLimit: 4096,
     rolloverAt: 32,
     maxCalls: 64,
@@ -45,7 +43,6 @@ it("uses a frozen snapshot of only supported settings", () => {
 });
 
 it.each([
-  ["TEXT_AGENT_IDLE_MS", "textAgentIdleMs", 1000, 3600000],
   ["TOOL_RESULT_LIMIT", "toolResultLimit", 1024, 262144],
   ["SUMMARY_TARGET_CHARS", "summaryTargetChars", 1000, 32000],
   ["MAX_CALLS", "maxCalls", 1, 64, 32],
@@ -133,7 +130,6 @@ it.each<
     {
       PARK_TOOL: "0",
       TRIM_TOOL_RESULTS: "0",
-      REUSE_TEXT_AGENT: "0",
       TRACE: "1",
       SPLIT_USAGE: "0",
       PAYLOAD_METRICS: "1",
@@ -141,7 +137,6 @@ it.each<
     {
       parkTool: "0",
       trimToolResults: false,
-      reuseTextAgent: false,
       trace: true,
       splitUsage: false,
       payloadMetrics: true,
@@ -151,7 +146,6 @@ it.each<
     "only recognized invalid settings, with conservative fallbacks",
     {
       PARK_TOOL: "1",
-      REUSE_TEXT_AGENT: "yes",
       SUMMARY_THINKING: "high",
       TRACE: "true",
       MAX_CALLS: "1e2",
@@ -159,12 +153,11 @@ it.each<
     },
     {
       parkTool: "0",
-      reuseTextAgent: false,
       summaryThinking: "inherit",
       trace: false,
       maxCalls: 32,
     },
-    ["MAX_CALLS", "PARK_TOOL", "REUSE_TEXT_AGENT", "SUMMARY_THINKING", "TRACE"],
+    ["MAX_CALLS", "PARK_TOOL", "SUMMARY_THINKING", "TRACE"],
   ],
   [
     "a rollover setting clamped to the hard Run limit",

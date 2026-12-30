@@ -47,18 +47,12 @@ export function readConfig(
   const config = Object.freeze({
     parkTool,
     trimToolResults: flag("TRIM_TOOL_RESULTS", true),
-    reuseTextAgent: flag("REUSE_TEXT_AGENT", true),
     payloadMetrics: flag("PAYLOAD_METRICS", false),
     trace: flag("TRACE", false),
     splitUsage: flag("SPLIT_USAGE", true),
     summaryThinking,
     summaryTargetChars: read("SUMMARY_TARGET_CHARS", 6000, (raw) =>
       raw === "0" ? 0 : integerIn(1000, 32000)(raw),
-    ),
-    textAgentIdleMs: read(
-      "TEXT_AGENT_IDLE_MS",
-      300_000,
-      integerIn(1000, 3_600_000),
     ),
     toolResultLimit: read("TOOL_RESULT_LIMIT", 4096, integerIn(1024, 262_144)),
     rolloverAt: Math.min(

@@ -8,7 +8,7 @@ import {
 } from "node:timers/promises";
 import { bounded, untilAborted } from "./async.js";
 import type { createAttemptObserver } from "./attempt-observer.js";
-import type { AgentOwner, BridgeAgent, BridgeRun } from "./run-contract.js";
+import type { BridgeAgent, BridgeRun } from "./run-contract.js";
 
 export interface WorkspaceRemovalHooks {
   schedule(callback: () => void, ms: number): { unref?: () => void };
@@ -20,25 +20,6 @@ function disposeAgent(agent: BridgeAgent, timeoutMs: number) {
     Promise.resolve().then(() => agent[Symbol.asyncDispose]()),
     timeoutMs,
   );
-}
-
-function retainAgent(
-  agent: BridgeAgent,
-  workspace: string,
-  timeoutMs: number,
-  removal: WorkspaceRemovalHooks,
-): AgentOwner {
-  return {
-    agent,
-    workspace,
-    async dispose() {
-      try {
-        await disposeAgent(agent, timeoutMs);
-      } finally {
-        await removePrivateWorkspace(workspace, removal);
-      }
-    },
-  };
 }
 
 export const defaultWorkspaceRemoval: WorkspaceRemovalHooks = {
@@ -126,7 +107,6 @@ export function createRunOwner({
   let workspace: string | undefined;
   let agent: BridgeAgent | undefined;
   let run: BridgeRun | undefined;
-  let reused = false;
   let sent = false;
   let finished = false;
   let cleanupDeferred = false;
@@ -202,33 +182,25 @@ export function createRunOwner({
 
   return {
     async open<Tools>({
-      previous,
       prepare,
       create,
     }: {
-      previous?: AgentOwner;
       prepare(): Tools;
       create(workspace: string, tools: Tools): Promise<BridgeAgent>;
     }): Promise<Tools> {
-      if (previous) {
-        ({ agent, workspace } = previous);
-        reused = true;
-      } else
-        workspace = await acquire(
-          mkdtemp(join(tmpdir(), "pi-cursor-sdk-")),
-          (lateWorkspace) => removePrivateWorkspace(lateWorkspace, removal),
-        );
+      workspace = await acquire(
+        mkdtemp(join(tmpdir(), "pi-cursor-sdk-")),
+        (lateWorkspace) => removePrivateWorkspace(lateWorkspace, removal),
+      );
       signal.throwIfAborted();
       observer.start("schema");
       const tools = prepare();
       observer.stop("schema");
-      if (!agent) {
-        observer.start("agentCreate");
-        agent = await acquire(create(workspace, tools), (lateAgent) =>
-          cleanup(lateAgent),
-        );
-        observer.stop("agentCreate");
-      }
+      observer.start("agentCreate");
+      agent = await acquire(create(workspace, tools), (lateAgent) =>
+        cleanup(lateAgent),
+      );
+      observer.stop("agentCreate");
       signal.throwIfAborted();
       return tools;
     },
@@ -244,13 +216,9 @@ export function createRunOwner({
     ended() {
       finished = true;
     },
-    retain: () => retainAgent(agent!, workspace!, cleanupMs, removal),
     release: () => cleanup(agent, run, !cleanupDeferred),
     get awaitingAgent() {
       return cleanupDeferred && !agent;
-    },
-    get reused() {
-      return reused;
     },
     get stage() {
       if (!sent) return undefined;

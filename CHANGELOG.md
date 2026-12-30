@@ -9,6 +9,7 @@
 - Remove `PI_CURSOR_SDK_RUN_LIMITS`. The bridge never sends `maxTokens` to the SDK, as before with the setting off. The failure category `run-budget` is gone, because only that setting could cause it.
 - Remove `PI_CURSOR_SDK_MAX_BATCH`, `PI_CURSOR_SDK_PREAMBLE_QUIET_MS` and `PI_CURSOR_SDK_CLEANUP_TIMEOUT_MS`. Their defaults now always apply. If you set both `MAX_BATCH` and `MAX_CALLS`, the bridge now switches Runs at half of `MAX_CALLS`, for example after 16 calls instead of 25 with `MAX_BATCH=8` and `MAX_CALLS=32`. Set `ROLLOVER_AT` to choose another point.
 - Remove the mode with one tool call per Run, `PI_CURSOR_SDK_PARK_TOOL=1`. The value `1` now counts as invalid and selects `0`, cancel and replay. Leave the variable unset for the default `multi`.
+- Remove the reuse of Cursor Agents between turns without tools, with `PI_CURSOR_SDK_REUSE_TEXT_AGENT` and `PI_CURSOR_SDK_TEXT_AGENT_IDLE_MS`. It was on by default. Follow-ups in a conversation without active tools now send the whole history to a new Agent, as with `PI_CURSOR_SDK_REUSE_TEXT_AGENT=0`. `cursor-sdk-send`, `cursor-sdk-usage` and `cursor-sdk-trace` no longer contain `sendMode`, and the trace phase `agent-retained` is gone.
 
 ## [0.2.10]
 

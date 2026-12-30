@@ -12,7 +12,6 @@ import { runCompletion } from "./bridge.js";
 import { CatalogRefreshError, CURSOR_SDK_PROVIDER } from "./catalog.js";
 import { createCursorSdkRegistration } from "./registration.js";
 import { createParkLoop } from "./park-loop.js";
-import { createTextReuse } from "./text-reuse.js";
 import { createTraceSink } from "./trace-sink.js";
 
 export default function cursorSdkExtension(pi: ExtensionAPI): void {
@@ -43,9 +42,6 @@ export default function cursorSdkExtension(pi: ExtensionAPI): void {
   }
   // Process-wide SDK setting: set it only on opt-in, never reset a host value.
   if (config.trace) configureCursorSdk({ local: { diagnosticLogs: true } });
-  const textReuse = config.reuseTextAgent
-    ? createTextReuse(config.textAgentIdleMs)
-    : undefined;
   const parkLoop =
     config.parkTool === "0" ? undefined : createParkLoop(config.maxRollovers);
   if (parkLoop) {
@@ -54,21 +50,14 @@ export default function cursorSdkExtension(pi: ExtensionAPI): void {
     pi.on("session_before_compact", parkLoop.beforeCompact);
     pi.on("session_compact", parkLoop.afterCompact);
     pi.on("session_compact_failed", parkLoop.clear);
-  }
-  if (textReuse) {
-    pi.on("session_before_compact", textReuse.clear);
-    pi.on("session_compact", textReuse.clear);
-  }
-  for (const lifecycle of [textReuse, parkLoop]) {
-    if (!lifecycle) continue;
-    pi.on("session_start", lifecycle.clear);
-    pi.on("session_shutdown", lifecycle.clear);
-    pi.on("session_before_switch", lifecycle.clear);
-    pi.on("session_before_fork", lifecycle.clear);
-    pi.on("session_before_tree", lifecycle.clear);
-    pi.on("session_tree", lifecycle.clear);
-    pi.on("model_select", lifecycle.clear);
-    pi.on("thinking_level_select", lifecycle.clear);
+    pi.on("session_start", parkLoop.clear);
+    pi.on("session_shutdown", parkLoop.clear);
+    pi.on("session_before_switch", parkLoop.clear);
+    pi.on("session_before_fork", parkLoop.clear);
+    pi.on("session_before_tree", parkLoop.clear);
+    pi.on("session_tree", parkLoop.clear);
+    pi.on("model_select", parkLoop.clear);
+    pi.on("thinking_level_select", parkLoop.clear);
   }
   const compaction = createCompactionRoute(config);
   pi.on("session_before_tree", compaction.beginTree);
@@ -97,7 +86,6 @@ export default function cursorSdkExtension(pi: ExtensionAPI): void {
       measurePayload: config.payloadMetrics,
       compaction,
       stageUsage: config.splitUsage ? registerContextUsage(pi) : undefined,
-      textReuse,
       parkLoop,
       savings: config,
       complete: (request) =>

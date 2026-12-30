@@ -176,7 +176,6 @@ type Chain = {
   signal?: AbortSignal;
   batch?: Handoff & { rolloverDue: boolean };
   claimed: boolean;
-  turn: number;
   lossSettled: boolean;
 };
 type Launch = {
@@ -240,13 +239,12 @@ function continueRun(input: Input, key: string, chain: Chain) {
     .append(input.replay.transcript.slice(offset))
     .digest();
   chain.claimed = true;
-  const turn = ++chain.turn;
   return {
     delta,
     recovery: undefined,
     async stop() {
       await run.stop();
-      if (chain.turn === turn) return run.takeUsage();
+      return run.takeUsage();
     },
     async run(next: CompletionRequest) {
       if (run.failure) throw run.failure;
@@ -317,7 +315,6 @@ export function createParkLoop(maxRollovers = DEFAULT_CONFIG.maxRollovers) {
     )
       throw interrupted("restart");
     owner.claimed = true;
-    owner.turn++;
     return newChain(input, key, {
       recovery: change?.reason ?? "rollover",
       rollovers: rollovers + (change ? 0 : 1),
@@ -360,7 +357,6 @@ export function createParkLoop(maxRollovers = DEFAULT_CONFIG.maxRollovers) {
     const history = hash(replay.transcript);
     const generation = epoch;
     let run = retiring;
-    let opened: Chain | undefined;
     let usage = previous?.usage;
     function takeUsage() {
       const value = usage ?? run?.takeUsage();
@@ -372,7 +368,7 @@ export function createParkLoop(maxRollovers = DEFAULT_CONFIG.maxRollovers) {
       recovery: previous?.recovery,
       async stop() {
         await run?.stop();
-        if (!opened?.turn) return takeUsage();
+        return takeUsage();
       },
       async run(request: CompletionRequest, { complete, openRun }: Launch) {
         if (retiring?.failure) throw retiring.failure;
@@ -399,10 +395,9 @@ export function createParkLoop(maxRollovers = DEFAULT_CONFIG.maxRollovers) {
           run,
           signal: request.signal,
           claimed: false,
-          turn: 0,
           lossSettled: false,
         };
-        chain = opened = next;
+        chain = next;
         return receive(next, await run.first);
       },
     };

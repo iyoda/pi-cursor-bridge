@@ -23,13 +23,12 @@ afterEach(() => {
 type Options = {
   maxCalls?: string;
   deny?: boolean;
-  textOnly?: boolean;
   during?(session: AgentSession): unknown;
 };
 
 async function withExtension(
   script: Script,
-  { maxCalls, deny, textOnly, during }: Options,
+  { maxCalls, deny, during }: Options,
   check: (pi: {
     session: AgentSession;
     sdk: ReturnType<typeof fakeSdk>;
@@ -38,7 +37,6 @@ async function withExtension(
 ) {
   for (const [name, value] of Object.entries({
     PARK_TOOL: "multi",
-    REUSE_TEXT_AGENT: "1",
     SPLIT_USAGE: undefined,
     MAX_CALLS: maxCalls,
     MAX_ROLLOVERS: undefined,
@@ -66,24 +64,22 @@ async function withExtension(
           if (deny)
             pi.on("tool_call", () => ({ block: true, reason: "denied" }));
         },
-        customTools: textOnly
-          ? undefined
-          : ["observe", "other"].map((name) => ({
-              name,
-              label: name,
-              description: name,
-              parameters: Type.Object({ n: Type.Integer() }),
-              async execute(_, args) {
-                const { n } = args as { n: number };
-                sdk.log.push("execute");
-                executed.push(n);
-                return {
-                  content: [{ type: "text", text: `seen-${n}.` }],
-                  details: {},
-                  terminate: (await during?.(session)) === true,
-                };
-              },
-            })),
+        customTools: ["observe", "other"].map((name) => ({
+          name,
+          label: name,
+          description: name,
+          parameters: Type.Object({ n: Type.Integer() }),
+          async execute(_, args) {
+            const { n } = args as { n: number };
+            sdk.log.push("execute");
+            executed.push(n);
+            return {
+              content: [{ type: "text", text: `seen-${n}.` }],
+              details: {},
+              terminate: (await during?.(session)) === true,
+            };
+          },
+        })),
       });
       await session.prompt("Observe");
       await check({ session, sdk, executed });
@@ -229,37 +225,6 @@ it("survives 50 steered turns", () =>
       expect(session.getSessionStats().tokens.total).toBe(50 * retiredTokens);
     },
   ));
-
-const shutdown = { type: "session_shutdown", reason: "quit" } as const;
-it.each([
-  shutdown,
-  { type: "reload" } as const,
-  { type: "session_before_fork", entryId: "leaf", position: "at" } as const,
-  { type: "session_before_switch", reason: "new" } as const,
-])("disposes a kept Agent once on $type", (event) =>
-  withExtension({}, { textOnly: true }, async ({ session, sdk }) => {
-    expect(sdk.log).toEqual(["send"]);
-    if (event.type === "reload") await session.reload();
-    else await session.extensionRunner.emit(event);
-    expect(sdk.log).toEqual(["send", "dispose"]);
-    await session.extensionRunner.emit(shutdown);
-    expect(sdk.log).toEqual(["send", "dispose"]);
-  }),
-);
-it("starts a new Agent on another branch", () =>
-  withExtension({}, { textOnly: true }, async ({ session, sdk }) => {
-    const first = session.sessionManager.getLeafId()!;
-    await session.prompt("side branch");
-    expect(sdk.turns[1]!.prompt).toBe("side branch");
-    await session.navigateTree(first);
-    expect(sdk.log.join(" ")).toBe("send send dispose");
-    await session.prompt("new branch");
-    const { prompt } = sdk.turns[2]!;
-    expect(prompt).toContain("Observe");
-    expect(prompt).not.toContain("side branch");
-    await session.extensionRunner.emit(shutdown);
-    expect(sdk.log.join(" ")).toBe("send send dispose send dispose");
-  }));
 
 const batches = (...widths: number[]) =>
   widths

@@ -120,7 +120,6 @@ export async function runCompletion(
   const attempt = openAttempt(request, deps);
   const { deadline, signal, observer, capture, summaries, owner } = attempt;
   const { trace } = observer;
-  const { textReuse } = request;
 
   const findings: Findings = {};
   let completed: CompletionResult | undefined;
@@ -129,12 +128,11 @@ export async function runCompletion(
   let cleanupFailure: unknown;
   try {
     const customTools = await owner.open({
-      previous: textReuse?.take(),
       prepare: capture.tools,
       create: (workspace, tools) =>
         deps.createAgent(agentOptions(request, workspace, tools)),
     });
-    observer.dispatch(owner.reused, () => ({
+    observer.dispatch(() => ({
       promptBytes: Buffer.byteLength(request.prompt),
       promptBreakdown: request.promptBreakdown ?? null,
       sdkCustomToolsJsonBytes: Buffer.byteLength(JSON.stringify(customTools)),
@@ -160,21 +158,9 @@ export async function runCompletion(
   } finally {
     deadline.clear();
     capture.close();
-    const drained =
-      completed && textReuse && !signal.aborted && (await summaries.drain());
     summaries.stop();
     try {
-      if (
-        completed &&
-        drained &&
-        !signal.aborted &&
-        !summaries.status &&
-        !capture.progress.tool &&
-        completed.text?.trim()
-      ) {
-        textReuse.hold(owner.retain());
-        trace({ phase: "agent-retained" });
-      } else if (!owner.awaitingAgent) {
+      if (!owner.awaitingAgent) {
         observer.start("cleanup");
         await owner.release();
       }
@@ -397,11 +383,6 @@ function reportFailure(
     failure.cause === undefined
   )
     failure.cause = cleanupFailure;
-  if (owner.reused && owner.stage && !request.signal?.aborted)
-    return new Error(
-      "Reused Cursor send did not complete; automatic replay was suppressed.",
-      { cause: failure },
-    );
   if (unstopped === "run" || (unstopped === "send" && timedOut(signal)))
     // Pi can retry on the original error text even without a retry marker.
     return new Error("SDK run termination could not be confirmed.", {
