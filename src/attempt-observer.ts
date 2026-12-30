@@ -65,34 +65,9 @@ type UsageMetrics =
   | { source: "unreported" }
   | ({ source: "sdk-run" | "sdk-model-calls" | "estimate" } & UsageCounts);
 
-type TracePhase =
-  | {
-      phase:
-        | "dispatch"
-        | "run-acquired"
-        | "first-text"
-        | "summary-observed"
-        | "tool-captured"
-        | "cancel-requested"
-        | "agent-disposed"
-        | "agent-retained"
-        | "cleanup-failed"
-        | "cleanup-deferred";
-    }
-  | { phase: "cancel-result"; outcome: "confirmed" | "unconfirmed" | "failed" }
-  | {
-      phase: "terminal";
-      failure?: RecoveryDiagnostic;
-      status: AttemptResultMetrics["status"];
-      usageSource: UsageMetrics["source"];
-      toolCalls: number;
-      modelCalls: number;
-    };
-
 export interface AttemptHooks {
   noteSend?(metrics: SendMetrics, attempt: AttemptMetrics): void;
   noteUsage?(metrics: UsageMetrics, attempt: AttemptResultMetrics): void;
-  noteTrace?(entry: TracePhase & AttemptMetrics & { elapsedMs: number }): void;
 }
 
 export function createAttemptObserver(
@@ -105,27 +80,12 @@ export function createAttemptObserver(
   const { promptStartedAt, promptMs = null, recovery, summary } = request;
   const measured = newPerformance();
   const running: Partial<Record<Span, number>> = {};
-  const traced = new Set<TracePhase["phase"]>();
   let attempt: AttemptMetrics | undefined;
   let dispatchedAt = 0;
   let firstTextMs: number | null = null;
 
-  function trace(entry: TracePhase) {
-    const { phase } = entry;
-    if (!attempt || traced.has("terminal") || traced.has(phase)) return;
-    traced.add(phase);
-    try {
-      hooks.noteTrace?.({
-        ...attempt,
-        ...entry,
-        elapsedMs: Math.round(performance.now() - dispatchedAt),
-      });
-    } catch {}
-  }
-
   return {
     measured,
-    trace,
     start(span: Span) {
       if (span === "park") measured.parks++;
       running[span] ??= performance.now();
@@ -139,7 +99,7 @@ export function createAttemptObserver(
         (measured[`${span}Ms`] ?? 0) + (performance.now() - from);
     },
     dispatch(reused: boolean, measure: () => SendMetrics) {
-      if (!hooks.noteSend && !hooks.noteUsage && !hooks.noteTrace) return;
+      if (!hooks.noteSend && !hooks.noteUsage) return;
       attempt = {
         attemptId: randomUUID(),
         ...(recovery && { recovery }),
@@ -154,7 +114,6 @@ export function createAttemptObserver(
         } catch {}
       }
       dispatchedAt = performance.now();
-      trace({ phase: "dispatch" });
     },
     noteWait(wait: CallbackWait) {
       const { callbackWaits, callbackWaitMs } = measured;
@@ -168,7 +127,6 @@ export function createAttemptObserver(
       firstTextMs = Math.round(now - dispatchedAt);
       if (promptStartedAt !== undefined)
         measured.promptToFirstTextMs = now - promptStartedAt;
-      trace({ phase: "first-text" });
     },
     recordUsage({
       status,
@@ -186,13 +144,6 @@ export function createAttemptObserver(
       modelCalls: ReadonlyMap<string, Pick<TokenUsage, "inputTokens">>;
     }) {
       const outcome = { ...(failure && { failure: { ...failure } }), status };
-      trace({
-        phase: "terminal",
-        ...outcome,
-        usageSource: usage ? source : "unreported",
-        toolCalls,
-        modelCalls: modelCalls.size,
-      });
       if (!attempt || !hooks.noteUsage) return;
       const inputs = Array.from(modelCalls.values(), (m) => m.inputTokens);
       let metrics: UsageMetrics = { source: "unreported" };

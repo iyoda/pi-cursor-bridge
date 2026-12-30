@@ -6,14 +6,13 @@ import { createCompactionRoute } from "./compaction.js";
 import { readConfig } from "./config.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { writeSync } from "node:fs";
-import { Agent, configureCursorSdk, Cursor } from "@cursor/sdk";
+import { Agent, Cursor } from "@cursor/sdk";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { runCompletion } from "./bridge.js";
 import { CatalogRefreshError, CURSOR_SDK_PROVIDER } from "./catalog.js";
 import { createCursorSdkRegistration } from "./registration.js";
 import { createParkLoop } from "./park-loop.js";
 import { createTextReuse } from "./text-reuse.js";
-import { createTraceSink } from "./trace-sink.js";
 
 export default function cursorSdkExtension(pi: ExtensionAPI): void {
   registerContextEstimate(pi);
@@ -41,8 +40,6 @@ export default function cursorSdkExtension(pi: ExtensionAPI): void {
       ctx.ui.notify(`Cursor SDK: ${warnings.join(" ")}`, "warning");
     });
   }
-  // Process-wide SDK setting: set it only on opt-in, never reset a host value.
-  if (config.trace) configureCursorSdk({ local: { diagnosticLogs: true } });
   const textReuse = config.reuseTextAgent
     ? createTextReuse(config.textAgentIdleMs)
     : undefined;
@@ -80,7 +77,6 @@ export default function cursorSdkExtension(pi: ExtensionAPI): void {
   pi.on("session_compact", compaction.clear);
   pi.on("session_compact_failed", compaction.clear);
   pi.on("session_shutdown", compaction.clear);
-  const noteTrace = config.trace ? createTraceSink() : undefined;
   const metricsSink = (event: string) =>
     config.payloadMetrics
       ? (metrics: object, attempt: object) =>
@@ -114,7 +110,6 @@ export default function cursorSdkExtension(pi: ExtensionAPI): void {
             createAgent: (options) => Agent.create(options),
             noteSend: metricsSink("cursor-sdk-send"),
             noteUsage: metricsSink("cursor-sdk-usage"),
-            noteTrace,
           },
         ),
       listModels: async (apiKey, signal) => {

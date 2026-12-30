@@ -114,15 +114,11 @@ export function createRunOwner({
   rejectCallbacks,
 }: {
   signal: AbortSignal;
-  observer: Pick<
-    ReturnType<typeof createAttemptObserver>,
-    "start" | "stop" | "trace"
-  >;
+  observer: Pick<ReturnType<typeof createAttemptObserver>, "start" | "stop">;
   cleanupMs: number;
   removal: WorkspaceRemovalHooks;
   rejectCallbacks(): void;
 }) {
-  const { trace } = observer;
   let workspace: string | undefined;
   let agent: BridgeAgent | undefined;
   let run: BridgeRun | undefined;
@@ -143,7 +139,6 @@ export function createRunOwner({
     } catch (error) {
       if (signal.aborted) {
         cleanupDeferred = true;
-        trace({ phase: "cleanup-deferred" });
         void operation.then(onLate, () => cleanup(agent)).catch(() => {});
       }
       throw error;
@@ -167,25 +162,16 @@ export function createRunOwner({
     };
     if (activeRun && !finished) {
       observer.start("cancel");
-      trace({ phase: "cancel-requested" });
       cancelFailed = !(await attempt(() => {
         const cancellation = activeRun.cancel();
         rejectCallbacks();
         return bounded(cancellation, cleanupMs);
       }));
       observer.stop("cancel");
-      let outcome: "confirmed" | "unconfirmed" | "failed" = "unconfirmed";
-      if (cancelFailed) outcome = "failed";
-      else
-        try {
-          if (activeRun.status === "cancelled") outcome = "confirmed";
-        } catch {}
-      trace({ phase: "cancel-result", outcome });
     }
     rejectCallbacks();
     if (target) {
-      const dispose = () => (disposal ??= disposeAgent(target, cleanupMs));
-      if (await attempt(dispose)) trace({ phase: "agent-disposed" });
+      await attempt(() => (disposal ??= disposeAgent(target, cleanupMs)));
     }
     const path = workspace;
     if (!cancelFailed && removeWorkspace && path)

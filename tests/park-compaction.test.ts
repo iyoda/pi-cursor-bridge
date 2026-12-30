@@ -137,7 +137,7 @@ it.each<
           return `${output}-${n}`;
         },
       },
-      ({ session, manager, sdk, last, usages, traces }) => {
+      ({ session, manager, sdk, last, usages }) => {
         const summaries = sdk.turns.filter((turn) => kind(turn) === "summary");
         expect(summaries).not.toHaveLength(0);
         for (const { prompt } of summaries)
@@ -201,11 +201,6 @@ it.each<
           Number(end.endsWith("yes")),
         );
         expect(attempt.failure!.batch).toContain(batch);
-        const terminal = traces.find(
-          ([trace]) =>
-            trace.phase === "terminal" && trace.attemptId === attempt.attemptId,
-        );
-        expect(terminal![0]).toMatchObject({ failure: attempt.failure });
         expect(JSON.stringify([errorMessage, attempt.failure])).not.toMatch(
           /PRIVATE|503|pi_tool_|\bobserve\b|id-/,
         );

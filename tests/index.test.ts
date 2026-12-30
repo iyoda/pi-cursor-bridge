@@ -1,5 +1,5 @@
-import { write, writeSync } from "node:fs";
-import { configureCursorSdk, Cursor, type ModelListItem } from "@cursor/sdk";
+import { writeSync } from "node:fs";
+import { Cursor, type ModelListItem } from "@cursor/sdk";
 import {
   normalizeContext,
   type ModelsRefreshResult,
@@ -9,51 +9,17 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CatalogRefreshError } from "../src/catalog.js";
 import extension from "../src/index.js";
-import { createTraceSink } from "../src/trace-sink.js";
-import {
-  loadExtension,
-  model,
-  range,
-  stubSdk,
-  tokens,
-  tool,
-  user,
-} from "./kit.js";
+import { loadExtension, model, stubSdk, tokens, tool, user } from "./kit.js";
 import { withOfflinePiSession } from "./offline-session.js";
-
-type Write = (
-  fd: number,
-  line: string,
-  position: null,
-  encoding: "utf8",
-  done: (error: Error | null) => void,
-) => void;
 
 vi.mock("node:fs", async (load) => ({
   ...(await load<typeof import("node:fs")>()),
   writeSync: vi.fn(),
-  write: vi.fn<Write>((_fd, _line, _position, _encoding, done) => done(null)),
-}));
-vi.mock("@cursor/sdk", async (load) => ({
-  ...(await load<typeof import("@cursor/sdk")>()),
-  configureCursorSdk: vi.fn(),
 }));
 
-const traceWrite = vi.mocked(write as Write);
 const metricWrite = vi.mocked(writeSync);
-const traces = () => traceWrite.mock.calls.map(([, line]) => JSON.parse(line));
 const metrics = () =>
   metricWrite.mock.calls.map(([, line]) => JSON.parse(String(line)));
-
-function holdTraces() {
-  const pending: Parameters<Write>[4][] = [];
-  traceWrite.mockImplementation((_fd, _line, _position, _encoding, done) => {
-    pending.push(done);
-  });
-  return (error: Error | null = null) => {
-    while (pending.length) pending.shift()!(error);
-  };
-}
 
 function load(settings?: Parameters<typeof loadExtension>[0]) {
   const pi = loadExtension(settings);
@@ -302,7 +268,6 @@ describe("requests", () => {
       const { ask, fire } = load({
         REUSE_TEXT_AGENT: flag,
         PAYLOAD_METRICS: "1",
-        TRACE: "1",
       });
       const onPayload = vi.fn();
       const options = {
@@ -330,12 +295,6 @@ describe("requests", () => {
       ]);
       expect(sends[1].attemptId).not.toBe(sends[0].attemptId);
       expect(attempts(usages)).toEqual(attempts(sends));
-      expect(
-        attempts(traces().filter(({ phase }) => phase === "terminal")),
-      ).toEqual(attempts(sends));
-      expect(
-        traces().filter(({ phase }) => phase === "agent-retained"),
-      ).toHaveLength(reused ? 2 : 0);
       expect(usages[1]).toMatchObject({
         status: "finished",
         firstTextMs: null,
@@ -364,95 +323,6 @@ describe("requests", () => {
 });
 
 describe("diagnostics", () => {
-  it.each([
-    ["1", [[{ local: { diagnosticLogs: true } }]]],
-    [undefined, []],
-    ["0", []],
-    ["true", []],
-  ])(
-    "enables the SDK's own diagnostics only with trace flag %s",
-    (flag, calls) => {
-      load({ TRACE: flag, PAYLOAD_METRICS: "1" });
-      expect(vi.mocked(configureCursorSdk).mock.calls).toEqual(calls);
-    },
-  );
-
-  const phases = [
-    "dispatch",
-    "first-text",
-    "run-acquired",
-    "summary-observed",
-    "agent-disposed",
-    "terminal",
-  ];
-  it.each<[string, string | undefined, string[], Error?]>([
-    ["no flag", undefined, []],
-    ["an unknown flag", "true", []],
-    ["the flag", "1", phases],
-    ["a closed stderr", "1", ["dispatch"], new Error("stderr closed")],
-  ])(
-    "writes a safe attempt trace with %s",
-    async (_label, flag, expected, error) => {
-      const drain = holdTraces();
-      const delta = "private-delta-fixture";
-      const stream = vi.fn(async function* () {
-        yield { type: "summary", text: "private-summary-fixture" };
-      });
-      stubSdk({
-        async send(turn) {
-          await turn.text(delta);
-          await turn.text(delta);
-        },
-        stream,
-        wait: async () => ({ result: `${delta}${delta}private-answer` }),
-      });
-      const reply = await load({
-        TRACE: flag,
-        PAYLOAD_METRICS: undefined,
-        REUSE_TEXT_AGENT: undefined,
-      }).ask(
-        { apiKey: "private-key-fixture", sessionId: "private-session-fixture" },
-        { messages: [user("private-prompt-fixture")] },
-      );
-      expect(reply.stopReason).toBe("stop");
-      expect(stream).toHaveBeenCalledOnce();
-      expect(metrics()).toEqual([]);
-      expect(traces()).toHaveLength(Math.min(1, expected.length));
-      drain(error);
-      const rows = traces();
-      expect(rows.map(({ phase }) => phase)).toEqual(expected);
-      expect(JSON.stringify(rows)).not.toContain("private-");
-      for (const row of rows) {
-        expect(row).toMatchObject({
-          event: "cursor-sdk-trace",
-          attemptId: expect.any(String),
-          sendMode: "full-replay",
-        });
-        expect(row.attemptId).toBe(rows[0].attemptId);
-        expect(row.elapsedMs).toBeGreaterThanOrEqual(0);
-      }
-      if (expected === phases)
-        expect(rows.at(-1)).toMatchObject({
-          status: "finished",
-          usageSource: "unreported",
-          toolCalls: 0,
-          modelCalls: 0,
-        });
-    },
-  );
-
-  it("bounds queued trace lines and writes them FIFO after stderr drains", () => {
-    const drain = holdTraces();
-    const trace = createTraceSink();
-    for (let i = 0; i < 1000; i++) trace({ i });
-    expect(traceWrite).toHaveBeenCalledOnce();
-    drain();
-    expect(traces().map(({ i }) => i)).toEqual(range(64));
-    trace({ i: 1000 });
-    expect(traces().at(-1).i).toBe(1000);
-    drain();
-  });
-
   it.each<[string, string | undefined, (() => never)?]>([
     ["no flag", undefined],
     ["an unknown flag", "true"],

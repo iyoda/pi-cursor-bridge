@@ -86,7 +86,7 @@ it.each<
         prepare: (started) => void (session = started),
         execute: observation,
       },
-      ({ session, manager, sdk, last, executed, usages, traces }) => {
+      ({ session, manager, sdk, last, executed, usages }) => {
         expect(session.model!.contextWindow).toBe(contextWindow);
         expect(sdk.count("send")).toBe(2);
         const { prompt } = sdk.turns[1]!;
@@ -152,7 +152,6 @@ it.each<
         if (!failure) return;
         expect(JSON.stringify(last)).not.toContain("PRIVATE");
         expect(second!.failure).toMatchObject(failure);
-        expect(traces.at(-1)![0]).toMatchObject({ phase: "terminal", failure });
         expect(last.errorMessage).toContain(
           `rollover / ${failure.stage} / ${failure.category}`,
         );

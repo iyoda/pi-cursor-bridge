@@ -1,5 +1,4 @@
 import { bounded, type abortAfter } from "./async.js";
-import type { createAttemptObserver } from "./attempt-observer.js";
 import type { BridgeRun, ParkClient } from "./run-contract.js";
 import type { createToolCapture } from "./tool-capture.js";
 
@@ -9,7 +8,6 @@ export function createSummaryWatch(
     signal,
     refresh,
   }: Pick<ReturnType<typeof abortAfter>, "signal" | "refresh">,
-  { trace }: Pick<ReturnType<typeof createAttemptObserver>, "trace">,
   capture: Pick<
     ReturnType<typeof createToolCapture>,
     "resumed" | "restrictToText"
@@ -25,7 +23,6 @@ export function createSummaryWatch(
       for await (const message of run.stream()) {
         if (!observing || signal.aborted) return false;
         if (message.type !== "summary") continue;
-        if (!status) trace({ phase: "summary-observed" });
         status = message.status ?? "error";
         if (
           !capture.resumed ||

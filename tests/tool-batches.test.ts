@@ -894,7 +894,7 @@ it.each([
           PI_CURSOR_SDK_MAX_ROLLOVERS: "1",
         },
       },
-      async ({ sdk, last, executed, usages, traces }) => {
+      async ({ sdk, last, executed, usages }) => {
         expect(sdk.count("send")).toBe(2);
         expect(sdk.count("dispose")).toBe(2);
         const attempt = usages[1]![1];
@@ -920,7 +920,6 @@ it.each([
           attempt.failure!.batch,
         ])
           expect(errorMessage).toContain(part);
-        expect(traces.at(-1)![0]).toMatchObject({ failure: attempt.failure });
         expect(sdk.count("cancel")).toBe(2);
         await expect(sdk.turns[1]!.call("observe", { n: 4 })).rejects.toThrow(
           "closed",

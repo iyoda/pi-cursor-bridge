@@ -15,19 +15,8 @@ const unmeasured = () => {
 
 it("does not measure the payload without a send sink", () => {
   const measure = vi.fn(unmeasured);
-  const noteTrace = vi.fn();
-  const observer = createAttemptObserver({ noteTrace });
-  observer.dispatch(false, measure);
-  observer.firstText();
-  observer.firstText();
-  observer.recordUsage(finished);
-  observer.trace({ phase: "cleanup-deferred" });
+  createAttemptObserver({ noteUsage: vi.fn() }).dispatch(false, measure);
   expect(measure).not.toHaveBeenCalled();
-  expect(noteTrace.mock.calls.map(([entry]) => entry.phase)).toEqual([
-    "dispatch",
-    "first-text",
-    "terminal",
-  ]);
 });
 
 it("measures from prompt start and excludes estimated usage from the cache ratio", ({

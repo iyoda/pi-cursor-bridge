@@ -73,8 +73,6 @@ const failure = (pending: Promise<unknown>): Promise<AggregateError> =>
     () => Promise.reject(new Error("unexpected success")),
     (error) => error,
   );
-const phases = (noteTrace: ReturnType<typeof vi.fn>) =>
-  noteTrace.mock.calls.map(([entry]) => entry.phase);
 
 function fakeTimers() {
   beforeEach(() => {
@@ -322,8 +320,7 @@ describe("interrupted acquisition", () => {
         const { createAgent } = sdk;
         const controller = new AbortController();
         const noteSend = vi.fn(),
-          noteUsage = vi.fn(),
-          noteTrace = vi.fn();
+          noteUsage = vi.fn();
         const pending = failure(
           complete(
             sdk,
@@ -331,7 +328,6 @@ describe("interrupted acquisition", () => {
             {
               noteSend,
               noteUsage,
-              noteTrace,
               createAgent: async (options) => {
                 const agent = await createAgent(options);
                 if (phase === "create") await hold();
@@ -361,12 +357,6 @@ describe("interrupted acquisition", () => {
           { source: "unreported" },
           expect.objectContaining({ status: "aborted", firstTextMs: null }),
         );
-        expect(phases(noteTrace)).toEqual([
-          "dispatch",
-          "cleanup-deferred",
-          "agent-disposed",
-          "terminal",
-        ]);
       }
     },
   );
@@ -612,66 +602,34 @@ describe("tool handoff", () => {
   it.each(["finished", "error", "running"] as const)(
     "does not return captured calls when the run ends %s instead of cancelled",
     async (status) => {
-      const noteTrace = vi.fn();
       const sdk = capturing(start, {
         cancel(turn) {
           turn.status = status;
         },
       });
-      await expect(complete(sdk, { tools }, { noteTrace })).rejects.toThrow(
+      const noteUsage = vi.fn();
+      await expect(complete(sdk, { tools }, { noteUsage })).rejects.toThrow(
         `not confirmed cancelled (status: ${status})`,
       );
-      expect(phases(noteTrace)).toEqual([
-        "dispatch",
-        "tool-captured",
-        "run-acquired",
-        "cancel-requested",
-        "cancel-result",
-        "agent-disposed",
-        "terminal",
-      ]);
-      expect(
-        noteTrace.mock.calls.slice(-3).map(([entry]) => entry),
-      ).toMatchObject([
-        { outcome: "unconfirmed" },
-        {},
-        { status: "error", usageSource: "unreported", toolCalls: 1 },
-      ]);
+      expect(sdk.log).toEqual(["send", "cancel", "dispose"]);
+      expect(noteUsage).toHaveBeenCalledExactlyOnceWith(
+        { source: "unreported" },
+        expect.objectContaining({ status: "error" }),
+      );
     },
   );
 
   it.each([false, true])(
     "hands off after a confirmed cancel (disposal fails: %s)",
     async (disposalFails) => {
-      const noteTrace = vi.fn();
       const sdk = capturing(start, {
         dispose() {
           if (disposalFails) throw new Error("network error during disposal");
         },
       });
-      const { calls } = await complete(sdk, { tools }, { noteTrace });
+      const { calls } = await complete(sdk, { tools });
       expect(calls).toEqual([captured]);
       expect(sdk.log).toEqual(["send", "cancel", "dispose"]);
-      expect(phases(noteTrace).slice(3)).toEqual([
-        "cancel-requested",
-        "cancel-result",
-        disposalFails ? "cleanup-failed" : "agent-disposed",
-        "terminal",
-      ]);
-      expect(noteTrace).toHaveBeenCalledWith(
-        expect.objectContaining({
-          phase: "cancel-result",
-          outcome: "confirmed",
-        }),
-      );
-      expect(noteTrace.mock.lastCall![0]).toMatchObject({
-        status: "tool-capture",
-        usageSource: "estimate",
-        toolCalls: 1,
-      });
-      expect(JSON.stringify(noteTrace.mock.calls)).not.toMatch(
-        /a\.ts|network error/,
-      );
       expect(sdk.agents[0]).toMatchObject({
         tools: ["mcp_tool_call"],
         local: { customTools: { read: { inputSchema: { type: "object" } } } },
@@ -938,8 +896,7 @@ describe("replacement failures", () => {
   ] as const)(
     "reports %s / %s without exposing %s or enabling Pi retries",
     async (stage, category, code) => {
-      const noteUsage = vi.fn(),
-        noteTrace = vi.fn();
+      const noteUsage = vi.fn();
       const sdk = fakeSdk({
         async send(turn) {
           if (stage === "dispatch")
@@ -960,7 +917,7 @@ describe("replacement failures", () => {
               if (category === "stream-hook") throw Error(secret);
             },
           },
-          { noteUsage, noteTrace },
+          { noteUsage },
         ),
       );
       expect(message).toContain(`compaction / ${stage} / ${category}`);
@@ -968,16 +925,15 @@ describe("replacement failures", () => {
       expect(message).not.toContain(code);
       expect(piRetries(markRetryableTransportFailure(message))).toBe(false);
       expect(noteUsage.mock.calls[0]![1].failure).toEqual({ stage, category });
-      expect(
-        JSON.stringify([message, noteUsage.mock.calls, noteTrace.mock.calls]),
-      ).not.toContain("PRIVATE");
+      expect(JSON.stringify([message, noteUsage.mock.calls])).not.toContain(
+        "PRIVATE",
+      );
       expect(sdk.count("send")).toBe(1);
       expect(sdk.count("dispose")).toBe(1);
     },
   );
 
   it("keeps a malformed SDK error private even when cleanup fails", async () => {
-    const noteTrace = vi.fn();
     const malformed = Object.defineProperty(Error("PRIVATE"), "code", {
       get() {
         throw Error("PRIVATE 503");
@@ -987,11 +943,9 @@ describe("replacement failures", () => {
       send: () => Promise.reject(malformed),
       dispose: () => Promise.reject(Error("PRIVATE disposal failed")),
     });
-    await expect(
-      complete(sdk, { recovery: "rollover" }, { noteTrace }),
-    ).rejects.toThrow("rollover / dispatch / sdk");
-    expect(phases(noteTrace)).toContain("cleanup-failed");
-    expect(JSON.stringify(noteTrace.mock.calls)).not.toContain("PRIVATE");
+    const { message } = await failure(complete(sdk, { recovery: "rollover" }));
+    expect(message).toContain("rollover / dispatch / sdk");
+    expect(message).not.toContain("PRIVATE");
   });
 
   it("does not expose a retryable idle deadline after the Run was acquired", async () => {

@@ -426,13 +426,11 @@ export async function observeWithPi(
       last: AssistantMessage;
       executed: number[];
       usages: Noted<"noteUsage">;
-      traces: Noted<"noteTrace">;
     },
   ) => Promise<void> | void,
 ) {
   const sdk = fakeSdk(script);
-  const usages: Noted<"noteUsage"> = [],
-    traces: Noted<"noteTrace"> = [];
+  const usages: Noted<"noteUsage"> = [];
   const executed: number[] = [],
     premature: number[] = [];
   let stage: StageUsage | undefined;
@@ -449,7 +447,6 @@ export async function observeWithPi(
           {
             createAgent: sdk.createAgent,
             noteUsage: (...note) => usages.push(note),
-            noteTrace: (...note) => traces.push(note),
           },
         ),
       ...deps,
@@ -496,7 +493,7 @@ export async function observeWithPi(
       expect(premature).toEqual([]);
       const last = session.messages.findLast((m) => m.role === "assistant");
       if (last?.role !== "assistant") throw Error("Missing Pi response");
-      await check({ ...started, sdk, last, executed, usages, traces });
+      await check({ ...started, sdk, last, executed, usages });
     },
   );
 }

@@ -163,7 +163,6 @@ The extension reads these environment variables once at startup. Restart Pi afte
 | `PI_CURSOR_SDK_SUMMARY_TARGET_CHARS`     | `6000`    | Per-summary text target, 1000–32000 characters; `0` removes the guidance              |
 | `PI_CURSOR_SDK_SUMMARY_THINKING`         | `inherit` | `inherit`, `off`, `minimal`, `low` or `medium`; only lower to a supported level       |
 | `PI_CURSOR_SDK_PAYLOAD_METRICS`          | `0`       | Emit per-send metrics on stderr                                                       |
-| `PI_CURSOR_SDK_TRACE`                    | `0`       | Enable attempt trace and SDK diagnostics                                              |
 | `PI_CURSOR_SDK_TOOL_RESULT_LIMIT`        | `4096`    | 1024–262144 UTF-8 bytes per older result, including the omission marker               |
 | `PI_CURSOR_SDK_MAX_BATCH`                | unset     | Optional extra cap of 1–64 calls per `multi` batch                                    |
 | `PI_CURSOR_SDK_ROLLOVER_AT`              | auto (32) | 1–64 calls per `multi` Run before switching at a verified boundary                    |
@@ -288,7 +287,7 @@ Pi summary sends have `summary: true`, `summaryKind` (`compaction` or `branch`) 
 
 The usage `source` is `sdk-run` for completed run usage, `sdk-model-calls` for observed calls on cancellation or failure (possibly partial), `estimate` for the tool-capture fallback, or `unreported` when there is no usable report. A confirmed parked cancellation can have status `aborted` and source `sdk-model-calls`; those tokens stay on the original attempt in these metrics. A tool capacity rejection is `error`, not a user abort. Unreported events omit token counters. In reported events, `inputTokens` includes cache reads and writes.
 
-For a diagnosed continuation or replacement failure, `cursor-sdk-usage` and the terminal trace carry `failure.stage` and `failure.category`, plus `failure.batch` when a batch check rejected the handoff. `performance.callbackWaits` counts batches that needed extra time for announced callbacks. `performance.peakModelCallInput` is the largest input reported by a single observed model call, or `null` when none was observed. It is not the cumulative usage, remaining context, or a billing cap.
+For a diagnosed continuation or replacement failure, `cursor-sdk-usage` carries `failure.stage` and `failure.category`, plus `failure.batch` when a batch check rejected the handoff. `performance.callbackWaits` counts batches that needed extra time for announced callbacks. `performance.peakModelCallInput` is the largest input reported by a single observed model call, or `null` when none was observed. It is not the cumulative usage, remaining context, or a billing cap.
 
 `performance.batches` counts captured groups and `toolCalls` counts unique captured calls, not confirmed Pi executions. `parkMs` and `toolWaitMs` sum completed waits. `observedModelCalls` counts distinct SDK model-call usage events; `modelCallInputs` lists the first 64 input counts in observation order, without IDs. Events may be missing. Do not add these numbers to Run usage. One SDK send can trigger multiple model calls.
 
@@ -312,18 +311,6 @@ The other `performance` fields are listed here. `null` means that the step did n
 `toolWaitMs` covers collecting the calls of a batch, not their execution by Pi. `parkMs` covers the wait for Pi's results, including approval prompts.
 
 Neither event contains prompts, tool arguments, tool names, or API keys. Payload sizes are not HTTP transfer sizes. Token counters are not billing records, and the plugin does not create a metrics file or send telemetry.
-
-### Detailed SDK attempt trace
-
-Start Pi with `PI_CURSOR_SDK_TRACE=1` to emit `cursor-sdk-trace` JSON lines on stderr. This is off by default and independent of payload metrics. When both flags are enabled, join the three event types by `attemptId`. Trace writes are asynchronous and best effort: a full queue or write error can drop trace lines, including the terminal entry. Use `elapsedMs` to interpret event timing rather than the interleaving with payload metrics.
-
-Each trace entry has `sendMode`, `phase`, and monotonic `elapsedMs` since dispatch. An attempt can show SDK Run acquisition, the first non-empty text delta, summary observation, tool capture, cancellation (`confirmed`, `unconfirmed`, or `failed`), and Agent disposal or retention for reuse. Deltas can arrive before the Run handle. The `terminal` entry reports the bridge outcome, usage source, number of captured tool calls, and number of distinct model calls with observed usage. These are bridge observations, not billing or proof of remote termination. A pre-dispatch failure has no attempt trace. If cleanup is deferred, its late events are omitted after `terminal`.
-
-The `cursor-sdk-trace` lines do not print prompts, replies, thinking, tool inputs or results, SDK IDs, paths, credentials, raw events, or error messages.
-
-`PI_CURSOR_SDK_TRACE=1` also turns on the SDK's own `diagnosticLogs` setting. The SDK then writes its internal warnings and errors to stderr as plain lines prefixed `cursor-sdk`, which can include an `[AGENT_ERROR_DIAGNOSTICS]` line with a failed attempt's request ID and why it was retried or given up. A missing line does not mean no attempt failed. The setting is process-wide and is applied when the extension loads; without the flag the bridge does not change it.
-
-The guarantees above cover only the `cursor-sdk-trace` JSON lines. SDK diagnostic lines and other stderr output can contain request IDs, error messages, and other SDK details. Keep captures private and share only the `cursor-sdk-trace` lines after reviewing them.
 
 ### Rate-limit errors
 

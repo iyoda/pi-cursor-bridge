@@ -11,7 +11,6 @@ export class RateLimitError extends Error {}
 export class RunLimitReachedError extends Error {}
 export class JsonlLocalAgentStore {}
 export const Cursor = { models: { list: async () => [] } };
-export const configureCursorSdk = () => {};
 export const Agent = {
   async create(options: AgentOptions): Promise<BridgeAgent> {
     mark("create");

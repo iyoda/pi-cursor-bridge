@@ -60,7 +60,6 @@ export function readConfig(
     stablePrefix: flag("STABLE_PROMPT_PREFIX", false),
     runLimits: flag("RUN_LIMITS", false),
     payloadMetrics: flag("PAYLOAD_METRICS", false),
-    trace: flag("TRACE", false),
     splitUsage: flag("SPLIT_USAGE", true),
     summaryThinking,
     summaryTargetChars: read("SUMMARY_TARGET_CHARS", 6000, (raw) =>

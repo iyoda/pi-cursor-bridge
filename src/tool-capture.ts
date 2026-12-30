@@ -166,7 +166,6 @@ export function createToolCapture(
   async function collectBatch() {
     collecting = true;
     observer.start("toolWait");
-    if (calls.length) observer.trace({ phase: "tool-captured" });
     try {
       await textBeforeTools();
       let idle = 0;

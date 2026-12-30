@@ -97,12 +97,7 @@ function openAttempt(request: CompletionRequest, deps: CompletionDependencies) {
   const { signal, refresh } = deadline;
   const observer = createAttemptObserver(deps, request);
   const capture = createToolCapture(request, signal, observer, refresh);
-  const summaries = createSummaryWatch(
-    request.park,
-    deadline,
-    observer,
-    capture,
-  );
+  const summaries = createSummaryWatch(request.park, deadline, capture);
   const owner = createRunOwner({
     signal,
     observer,
@@ -120,7 +115,6 @@ export async function runCompletion(
   request.signal?.throwIfAborted();
   const attempt = openAttempt(request, deps);
   const { deadline, signal, observer, capture, summaries, owner } = attempt;
-  const { trace } = observer;
   const { textReuse, maxOutputTokens } = request;
 
   const findings: Findings = {};
@@ -145,7 +139,6 @@ export async function runCompletion(
       ...(maxOutputTokens !== undefined && { limits: { maxOutputTokens } }),
       onDelta: capture.onDelta,
     });
-    trace({ phase: "run-acquired" });
     summaries.watch(run);
     completed = await drive(attempt, run, findings);
   } catch (error) {
@@ -176,14 +169,12 @@ export async function runCompletion(
         completed.text?.trim()
       ) {
         textReuse.hold(owner.retain());
-        trace({ phase: "agent-retained" });
       } else if (!owner.awaitingAgent) {
         observer.start("cleanup");
         await owner.release();
       }
     } catch (error) {
       cleanupFailure = error;
-      trace({ phase: "cleanup-failed" });
     } finally {
       observer.stop("cleanup");
     }

@@ -252,7 +252,7 @@ it.each<
             }
           : {},
       },
-      ({ session, sdk, last, executed, usages, traces }) => {
+      ({ session, sdk, last, executed, usages }) => {
         expect(executed).toEqual([...range(earlier, 7), ...range(3)]);
         expect(sdk.returned()).toEqual(range(3));
         expect(sdk.count("send")).toBe(1 + earlier);
@@ -275,7 +275,6 @@ it.each<
         const [usage, attempt] = usages.at(-1)!;
         if (total !== 103) expect(usage.source).toBe("sdk-run");
         expect(attempt.failure!.category).toBe(category);
-        expect(traces.at(-1)![0]).toMatchObject({ failure: { category } });
       },
     );
   },

@@ -77,7 +77,6 @@ it("keeps host APIs and extension policy outside the provider and adapter", () =
     "registration.ts",
     "context-usage.ts",
     "loop-guard.ts",
-    "trace-sink.ts",
   ]);
   for (const name of graph.keys()) {
     if (host.has(name)) continue;
