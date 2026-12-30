@@ -1,65 +1,14 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { loadExtension, tokens, user, withReplies } from "./kit.js";
+import { loadExtension, withReplies } from "./kit.js";
 
 afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-it.each(["0", "1"])(
-  "shows an estimate only while Pi cannot report context usage (split=%s)",
-  async (split) => {
-    await withReplies(
-      () => ({ text: "offline reply", usage: tokens(1000, 20) }),
-      async ({ runtime, start }) => {
-        const { session, manager } = await start({
-          model: runtime.getModel("cursor-sdk", "auto")!,
-          thinkingLevel: "off",
-        });
-        const { fire, handlers } = loadExtension({ SPLIT_USAGE: split });
-        expect(handlers.has("message_end")).toBe(split === "1");
-        const setStatus = vi.fn();
-        async function status(event: string) {
-          await fire(
-            event,
-            { type: event },
-            {
-              hasUI: true,
-              model: session.model,
-              ui: { setStatus },
-              sessionManager: manager,
-              getContextUsage: () => session.getContextUsage(),
-            },
-          );
-          const [key, text] = setStatus.mock.lastCall!;
-          expect(key).toBe("cursor-sdk-context");
-          return text;
-        }
-        const used = () => session.getContextUsage()!;
-
-        await session.prompt("A".repeat(64_000));
-        expect(used().percent).not.toBeNull();
-        const answer = session.messages.at(-1)!;
-        if (answer.role !== "assistant") throw Error("No assistant message");
-        manager.appendMessage({
-          ...answer,
-          usage: { ...answer.usage, input: 522000, totalTokens: 522020 },
-        });
-        expect(used().percent).toBeGreaterThan(100);
-        expect(await status("agent_end")).toMatch(/^Pi history ≈\d+\.\d%$/);
-        expect(used().tokens).toBe(522020);
-
-        const kept = manager.appendMessage(user("B".repeat(2560)));
-        manager.appendCompaction("S".repeat(2560), kept, 20_000);
-        expect(used().percent).toBeNull();
-        expect(await status("session_compact")).toBe("Pi context ≈2.1%");
-
-        await session.prompt("Continue");
-        expect(used().percent).not.toBeNull();
-        expect(await status("agent_end")).toBeUndefined();
-      },
-    );
-  },
-);
+it.each(["0", "1"])("splits usage only if configured (split=%s)", (split) => {
+  const { handlers } = loadExtension({ SPLIT_USAGE: split });
+  expect(handlers.has("message_end")).toBe(split === "1");
+});
 
 it("ends a tool loop with retries enabled and accepts fresh input", async () => {
   await withReplies(

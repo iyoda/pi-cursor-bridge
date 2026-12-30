@@ -1,35 +1,8 @@
 import type { AssistantMessage, Usage } from "@earendil-works/pi-ai";
-import {
-  estimateTokens,
-  type ExtensionAPI,
-  type ExtensionContext,
-} from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { isDeepStrictEqual } from "node:util";
 import { CURSOR_SDK_API, CURSOR_SDK_PROVIDER } from "./catalog.js";
 import { splitUsage, type StageUsage } from "./usage.js";
-
-function contextLabel(ctx: ExtensionContext) {
-  if (ctx.model?.provider !== CURSOR_SDK_PROVIDER) return;
-  const usage = ctx.getContextUsage();
-  if (!usage || usage.contextWindow <= 0) return;
-  const { percent, contextWindow } = usage;
-  if (percent !== null && percent <= 100) return;
-  const { messages } = ctx.sessionManager.buildSessionProjection();
-  const tokens = messages.reduce((sum, m) => sum + estimateTokens(m), 0);
-  const label = percent === null ? "Pi context" : "Pi history";
-  return `${label} ≈${((100 * tokens) / contextWindow).toFixed(1)}%`;
-}
-
-export function registerContextEstimate(pi: ExtensionAPI): void {
-  const update = (_event: unknown, ctx: ExtensionContext) => {
-    if (ctx.hasUI) ctx.ui.setStatus("cursor-sdk-context", contextLabel(ctx));
-  };
-  pi.on("session_start", update);
-  pi.on("session_compact", update);
-  pi.on("session_tree", update);
-  pi.on("model_select", update);
-  pi.on("agent_end", update);
-}
 
 export function registerContextUsage(pi: ExtensionAPI): StageUsage | undefined {
   if (typeof pi.appendUsage !== "function") return;
