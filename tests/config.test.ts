@@ -36,7 +36,7 @@ it("uses a frozen snapshot of only supported settings", () => {
     summaryThinking: "inherit",
     summaryTargetChars: 6000,
     textAgentIdleMs: 300000,
-    toolResultLimit: 16384,
+    toolResultLimit: 4096,
     maxBatch: null,
     rolloverAt: 32,
     maxCalls: 64,

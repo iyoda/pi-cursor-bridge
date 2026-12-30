@@ -26,7 +26,8 @@ import { openRun } from "./cursor-run.js";
 import { markRetryableTransportFailure, redact } from "./failures.js";
 import { createModelCatalog, type CatalogSource } from "./model-catalog.js";
 import type { ParkLoop } from "./park-loop.js";
-import { buildPrompt } from "./prompt.js";
+import { DEFAULT_CONFIG } from "./config.js";
+import { buildPrompt, shortenOldResults } from "./prompt.js";
 import type {
   CapturedCall,
   Complete,
@@ -230,11 +231,7 @@ export function createCursorSdkProvider(
   }) {
     const { apiKey, sessionId, reasoning, toolChoice } = options;
     const note = reviewTurn?.(context, model.provider, model.id) ?? "";
-    const replay = buildPrompt(
-      context,
-      deps.savings?.trimToolResults,
-      deps.savings?.toolResultLimit,
-    );
+    const replay = buildPrompt(context);
     const tools = toolChoice === "none" ? [] : replay.tools;
     const ticket = deps.parkLoop?.prepare({
       note,
@@ -272,13 +269,20 @@ export function createCursorSdkProvider(
 
   function renderPrompt({
     tools,
-    replay: { instructions, transcript },
+    replay,
     instructions: notes,
     ticket,
     lease,
   }: ReturnType<typeof openTurn>) {
     const delta = ticket?.delta ?? lease?.delta;
     if (delta !== undefined) return { prompt: delta };
+    const { instructions } = replay;
+    const transcript = deps.savings?.trimToolResults
+      ? shortenOldResults(
+          replay.transcript,
+          deps.savings.toolResultLimit ?? DEFAULT_CONFIG.toolResultLimit,
+        )
+      : replay.transcript;
     const promptTools = deps.savings?.compactToolDefinitions
       ? tools.map(({ name }) => ({ name }))
       : tools;

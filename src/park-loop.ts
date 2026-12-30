@@ -9,7 +9,12 @@ import {
 } from "@earendil-works/pi-ai";
 import { DEFAULT_CONFIG } from "./config.js";
 import { interrupted } from "./failures.js";
-import { hash, openTranscript, type Replay } from "./prompt.js";
+import {
+  fitCursorResult,
+  hash,
+  openTranscript,
+  type Replay,
+} from "./prompt.js";
 import type {
   CapturedCall,
   Complete,
@@ -235,8 +240,16 @@ function continueRun(input: Input, key: string, chain: Chain) {
       throw interrupted("handoff");
     throw interrupted("batch");
   }
-  if (input.note)
-    results.at(-1)!.result.content.push({ type: "text", text: input.note });
+  const { note } = input;
+  results.forEach(({ result }, i) => {
+    const added = note && i === results.length - 1;
+    if (!result.isError)
+      result.content = fitCursorResult(
+        result.content,
+        added ? Buffer.byteLength(`\n\n${note}`) : 0,
+      );
+    if (added) result.content.push({ type: "text", text: note });
+  });
   const delta = JSON.stringify(
     results.length === 1 ? results[0]!.result : results,
   );

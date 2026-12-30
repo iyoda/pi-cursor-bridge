@@ -2,13 +2,18 @@ import { describe, expect, it, vi } from "vitest";
 import { fauxAssistantMessage, normalizeContext } from "@earendil-works/pi-ai";
 import { SettingsManager } from "@earendil-works/pi-coding-agent";
 import { readFileSync } from "node:fs";
-import { buildPrompt } from "../src/prompt.js";
+import { isDeepStrictEqual } from "node:util";
+import {
+  buildPrompt,
+  fitCursorResult,
+  shortenOldResults,
+} from "../src/prompt.js";
 import {
   createCursorSdkProvider,
   type ProviderDependencies,
 } from "../src/provider.js";
 import type { CompletionRequest } from "../src/run-contract.js";
-import { model, tool } from "./kit.js";
+import { model, range, tool } from "./kit.js";
 
 const big = "始🙂".repeat(5000) + "終";
 const result = (toolCallId: string, isError = false, texts = [big]) => ({
@@ -20,16 +25,18 @@ const result = (toolCallId: string, isError = false, texts = [big]) => ({
   isError,
 });
 const user = { role: "user" as const, content: "continue", timestamp: 2 };
+const answer = fauxAssistantMessage("previous response");
+const newer = (count: number, bytes: number) =>
+  range(count).map((n) => result(`newer-${n}`, false, ["x".repeat(bytes)]));
 const context = normalizeContext({
   tools: [tool("read")],
   messages: [
     result("old"),
     result("error", true),
-    fauxAssistantMessage("previous response"),
-    result("not-answered"),
-    fauxAssistantMessage("previous response", { stopReason: "aborted" }),
+    answer,
+    ...newer(10, 6554),
+    answer,
     user,
-    result("recent"),
   ],
 });
 async function request(
@@ -63,21 +70,33 @@ async function request(
 }
 
 describe("Cursor usage savings", () => {
+  const shortened = (
+    messages: Parameters<typeof normalizeContext>[0]["messages"],
+    limit = 4096,
+  ) => {
+    const { transcript } = buildPrompt(normalizeContext({ messages }));
+    const sent = shortenOldResults(transcript, limit);
+    expect(sent).toHaveLength(transcript.length);
+    return sent.flatMap((entry, i) =>
+      entry.role === "toolResult" && !isDeepStrictEqual(entry, transcript[i])
+        ? [entry.toolCallId]
+        : [],
+    );
+  };
+
   it.each([16384, 16385, 1000000])(
     "preserves multipart separators and ASCII boundaries of a %i byte result",
     (size) => {
       const marker =
-        "\n[... historical tool output omitted from this request ...]\n";
+        "\n[... older tool output omitted from this request; if you need it and may call tools, fetch it again with a read-only call ...]\n";
       const old = result("old", false, ["a", "x".repeat(size - 4), "b"]);
       const { transcript } = buildPrompt(
-        normalizeContext({
-          messages: [old, fauxAssistantMessage("answer"), user],
-        }),
-        true,
+        normalizeContext({ messages: [old, ...newer(10, 6554), answer, user] }),
       );
-      const edge = "x".repeat((16384 - Buffer.byteLength(marker)) / 2 - 2);
+      const room = 16384 - Buffer.byteLength(marker);
+      const edge = "x".repeat(Math.floor(room / 2) - 2);
       const text = `a\n${edge}${marker}${edge}\nb`;
-      expect(transcript[0]).toMatchObject({
+      expect(shortenOldResults(transcript, 16384)[0]).toMatchObject({
         content: size === 16384 ? old.content : [{ type: "text", text }],
       });
     },
@@ -88,8 +107,8 @@ describe("Cursor usage savings", () => {
     async (toolResultLimit) => {
       const full = await request();
       const trimmed = await request({ trimToolResults: true, toolResultLimit });
-      expect(full.results).toEqual(
-        ["old", "error", "not-answered", "recent"].map((id) =>
+      expect(full.results.slice(0, 2)).toEqual(
+        ["old", "error"].map((id) =>
           expect.objectContaining({
             toolCallId: id,
             content: result(id).content,
@@ -99,7 +118,7 @@ describe("Cursor usage savings", () => {
       expect(trimmed.results.slice(1)).toEqual(full.results.slice(1));
       const { toolCallId, content } = trimmed.results[0]!;
       const { text } = content[0]!;
-      const limit = toolResultLimit ?? 16384;
+      const limit = toolResultLimit ?? 4096;
       expect(toolCallId).toBe("old");
       expect(text).toMatch(/^始🙂.*omitted.*終$/s);
       expect(text).not.toContain("�");
@@ -113,6 +132,59 @@ describe("Cursor usage savings", () => {
       );
     },
   );
+
+  it.each([
+    ["ten newer results hold 64 KiB", newer(10, 6554), ["old"]],
+    ["only nine newer results exist", newer(9, 8192), []],
+    ["newer results hold less than 64 KiB", newer(12, 5461), []],
+  ])("clips a result of the current turn when %s", (_, rest, expected) => {
+    expect(shortened([user, result("old"), ...rest, answer])).toEqual(expected);
+  });
+
+  it.each([
+    [40001, 0],
+    [39999, 10],
+    [52000, 0],
+  ])("shortens a %i byte result with %i reserved bytes", (size, reserved) => {
+    const { content } = result("sized", false, ["a", "x".repeat(size - 3)]);
+    const [part, ...rest] = fitCursorResult(content, reserved);
+    expect(rest).toEqual([]);
+    expect(part!.text).toMatch(
+      /^a\n\nx+\n\[\.\.\. middle of this tool result omitted .*\]\nx+$/,
+    );
+    const bytes = Buffer.byteLength(part!.text);
+    expect(bytes).toBeLessThanOrEqual(40000 - reserved);
+    expect(bytes).toBeGreaterThan(39998 - reserved);
+  });
+
+  it.each([
+    ["no parts", [], 0],
+    ["an empty part", [""], 0],
+    ["40,000 bytes", ["a", "x".repeat(39997)], 0],
+    ["52,001 bytes", ["a", "x".repeat(51998)], 0],
+    ["52,001 bytes and a note", ["a", "x".repeat(51998)], 500],
+  ])("keeps a result of %s unchanged", (_, texts, reserved) => {
+    const { content } = result("sized", false, texts);
+    expect(fitCursorResult(content, reserved)).toEqual(content);
+  });
+
+  it("keeps the results of the last two batches", () => {
+    const unseen = range(14).map((n) => result(`unseen-${n}`));
+    expect(shortened([user, result("seen"), answer, ...unseen, user])).toEqual([
+      "seen",
+    ]);
+    expect(
+      shortened([
+        user,
+        result("seen"),
+        answer,
+        ...unseen,
+        answer,
+        result("held"),
+        user,
+      ]),
+    ).toEqual(["seen"]);
+  });
 
   it("keeps SDK tools intact while sending only names in the replay; none stays none", async () => {
     const full = await request();

@@ -68,11 +68,7 @@ export function readConfig(
       300_000,
       integerIn(1000, 3_600_000),
     ),
-    toolResultLimit: read(
-      "TOOL_RESULT_LIMIT",
-      16_384,
-      integerIn(1024, 262_144),
-    ),
+    toolResultLimit: read("TOOL_RESULT_LIMIT", 4096, integerIn(1024, 262_144)),
     maxBatch,
     rolloverAt: Math.min(
       maxCalls,

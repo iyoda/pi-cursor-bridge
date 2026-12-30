@@ -136,7 +136,7 @@ The Cursor SDK may also write conversation transcripts under `$CURSOR_DATA_DIR/p
 No credential or model migration is required. Restart Pi after updating. These defaults change how requests reach Cursor:
 
 - **Tool execution:** `multi` keeps the SDK Run open while Pi handles permissions and execution. If a continuation fails, check what Pi already executed before sending another instruction. [Recovery steps](#if-continuation-is-interrupted).
-- **History:** the JSON replay retains up to 16 KiB of each eligible older result. Pi keeps the original history. Disable trimming if older output must be available in full.
+- **History:** the JSON replay retains up to 4 KiB of each older successful result. Pi keeps the original history. Disable trimming if older output must be available in full.
 - **Text only:** with no tools enabled, a compatible follow-up can reuse one idle Agent. This reduces the text sent by the bridge, not necessarily billed tokens.
 
 To restore the previous behavior for these three settings without downgrading, start a new Pi process with:
@@ -155,7 +155,7 @@ The extension reads these environment variables once at startup. Restart Pi afte
 | ---------------------------------------- | --------- | ------------------------------------------------------------------------------------- |
 | `PI_CURSOR_SDK_PARK_TOOL`                | `multi`   | `multi`, `1` or `0`; see tool handoff modes below                                     |
 | `PI_CURSOR_SDK_COMPACT_TOOL_DEFINITIONS` | `0`       | Keep names only in the JSON replay, not the SDK registration                          |
-| `PI_CURSOR_SDK_TRIM_TOOL_RESULTS`        | `1`       | Shorten successful historical text results in the replay                              |
+| `PI_CURSOR_SDK_TRIM_TOOL_RESULTS`        | `1`       | Shorten older successful text results in the replay                                   |
 | `PI_CURSOR_SDK_REUSE_TEXT_AGENT`         | `1`       | Reuse a compatible Agent for tool-free text follow-ups                                |
 | `PI_CURSOR_SDK_STABLE_PROMPT_PREFIX`     | `0`       | Put tool definitions before the transcript                                            |
 | `PI_CURSOR_SDK_RUN_LIMITS`               | `0`       | Forward an explicit output budget on supported accounts                               |
@@ -164,7 +164,7 @@ The extension reads these environment variables once at startup. Restart Pi afte
 | `PI_CURSOR_SDK_SUMMARY_THINKING`         | `inherit` | `inherit`, `off`, `minimal`, `low` or `medium`; only lower to a supported level       |
 | `PI_CURSOR_SDK_PAYLOAD_METRICS`          | `0`       | Emit per-send metrics on stderr                                                       |
 | `PI_CURSOR_SDK_TRACE`                    | `0`       | Enable attempt trace and SDK diagnostics                                              |
-| `PI_CURSOR_SDK_TOOL_RESULT_LIMIT`        | `16384`   | 1024–262144 UTF-8 bytes per eligible result, including the omission marker            |
+| `PI_CURSOR_SDK_TOOL_RESULT_LIMIT`        | `4096`    | 1024–262144 UTF-8 bytes per older result, including the omission marker               |
 | `PI_CURSOR_SDK_MAX_BATCH`                | unset     | Optional extra cap of 1–64 calls per `multi` batch                                    |
 | `PI_CURSOR_SDK_ROLLOVER_AT`              | auto (32) | 1–64 calls per `multi` Run before switching at a verified boundary                    |
 | `PI_CURSOR_SDK_MAX_ROLLOVERS`            | `3`       | 0–16 capacity switches per continuation chain; 0 disables them                        |
@@ -176,7 +176,10 @@ The extension reads these environment variables once at startup. Restart Pi afte
 
 ### Usage and trade-offs
 
-1. Limit `read` to relevant lines and ask for short command output first. Successful text-only results before the last normally completed assistant reply preceding the latest user message are shortened to at most 16 KiB each by default, preserving the beginning and end with an omission marker. Errors and current-turn results are unchanged. This only changes the Cursor payload, not Pi's history. Set `PI_CURSOR_SDK_TRIM_TOOL_RESULTS=0` when details in older results matter.
+1. Limit `read` to relevant lines and ask for short command output first. When the bridge sends the history to a new Agent, it shortens older successful results to at most 4 KiB each by default and keeps the beginning and end around an omission marker. This includes older results of the current turn, for example at a [Run rollover](#run-rollover). It sends the 10 newest results, at least the newest 64 KiB of results, results after the second-to-last assistant message, and errors in full. This only changes the Cursor payload, not Pi's history. Set `PI_CURSOR_SDK_TRIM_TOOL_RESULTS=0` when details in older results matter, or raise `PI_CURSOR_SDK_TOOL_RESULT_LIMIT`. With `PI_CURSOR_SDK_PARK_TOOL=0`, every request after a tool result is a full replay and the shortened part advances with each result, so consecutive prompts share a shorter prefix. If your model reads such prompts from a cache, compare both settings.
+
+   Separately, a successful result of 40,000 to 52,000 bytes that returns to an open Run is shortened to 40,000 bytes, including any loop warning. Errors stay complete. Cursor was observed to move larger results to a file, which the model then often read in an extra step. The bridge instead keeps the beginning and end and tells the model to fetch a smaller part. For `bash` output, that can mean running the command again. This range covers the 50 KiB cap of Pi's own tools. Larger results from other extensions pass unchanged, because their full text might not be available again. No setting changes these limits.
+
 2. For repeated transport failures, merge `retry` from [the example settings](examples/cursor-budget-settings.json) into Pi's project `.pi/settings.json`. It limits Pi's automatic agent retries to one without enabling retries if already disabled; use `retry.enabled: false` instead to disable automatic agent retries for that project. This setting is not Cursor-specific. SDK-internal agent retries remain disabled.
 3. For long `cursor-sdk/auto` sessions, optionally merge `compaction.modelOverrides` from the same example. It raises the reserve to compact earlier and reduces the raw history retained after compaction. Pi normally uses the selected model to summarize, so earlier compaction can increase usage in shorter sessions. These are starting values, not a usage limit. The settings example was checked with Pi 1.5.2. Do not replace unrelated existing settings.
 4. The replay includes the full description and parameter schema of every enabled tool, because the model cannot look them up in Cursor. `PI_CURSOR_SDK_COMPACT_TOOL_DEFINITIONS=1` keeps only the names in the replay. The SDK registration still has the schemas, but the model may not see enough to build valid arguments, so use it only for tools without parameters. Disable unneeded tools in Pi when a task does not require them.

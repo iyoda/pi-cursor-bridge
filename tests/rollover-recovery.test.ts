@@ -97,9 +97,21 @@ it.each<
             parameters: { properties: { n: { type: "integer" } } },
           },
         ]);
-        expect(Buffer.byteLength(prompt)).toBeGreaterThan(249000);
-        for (const n of range(29))
-          expect(prompt.includes(observation(n))).toBe(true);
+        const { transcript } = JSON.parse(prompt.split("\n", 1)[0]!) as {
+          transcript: { role: string; content: { text: string }[] }[];
+        };
+        const results = transcript.filter(({ role }) => role === "toolResult");
+        expect(results).toHaveLength(29);
+        for (const [n, { content }] of results.entries()) {
+          const { text } = content[0]!;
+          if (n >= 19) expect(text).toBe(observation(n));
+          else {
+            expect(text.startsWith(`result-${n}:テスト`)).toBe(true);
+            expect(text.endsWith(`テスト:end-${n}.`)).toBe(true);
+            expect(text).toContain("older tool output omitted");
+            expect(Buffer.byteLength(text)).toBeLessThanOrEqual(4096);
+          }
+        }
         for (const { local } of sdk.agents)
           expect(existsSync(local!.cwd!)).toBe(false);
         const [first, second] = usages.map(([, attempt]) => attempt);
