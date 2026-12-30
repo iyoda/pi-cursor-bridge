@@ -14,7 +14,7 @@ import type {
   CompletionResult,
 } from "../src/run-contract.js";
 import { emptyUsage } from "../src/usage.js";
-import { model, never, piRetries, tokens, tool } from "./kit.js";
+import { model, never, piRetries, tokens, tool, user } from "./kit.js";
 
 type Context = Parameters<typeof normalizeContext>[0];
 type Provider = ReturnType<typeof createCursorSdkProvider>;
@@ -25,11 +25,6 @@ type Refresh = Parameters<Provider["refreshModels"]>[0];
 const fails = (error: unknown) => async () => {
   throw error;
 };
-const user = (content: string) => ({
-  role: "user" as const,
-  content,
-  timestamp: 1,
-});
 const effort = (value: string, fast?: boolean) => [
   ...(fast === undefined ? [] : [{ id: "context", value: "1m" }]),
   { id: "effort", value },

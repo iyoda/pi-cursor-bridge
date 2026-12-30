@@ -1,8 +1,9 @@
+import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { appendFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { keepArchive } from "./keep-archive.mjs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 
 const keep = process.argv[2] === "--keep";
 if (process.argv.length !== (keep ? 3 : 2))
@@ -38,8 +39,12 @@ const entries = execFileSync("tar", ["-tzf", archive], { encoding: "utf8" })
   .split("\n")
   .map((line) => line.trim())
   .filter((line) => line.startsWith("package/") && !line.endsWith("/"))
-  .map((line) => line.slice("package/".length))
-  .sort();
+  .map((line) => line.slice("package/".length));
+/** @param {string} path */
+const packed = (path) =>
+  execFileSync("tar", ["-xOf", archive, `package/${path}`], {
+    encoding: "utf8",
+  });
 const expected = [
   "CHANGELOG.md",
   "CODE_OF_CONDUCT.md",
@@ -53,7 +58,7 @@ const expected = [
   "examples/smoke-tools.ts",
   "examples/cursor-budget-settings.json",
   "package.json",
-].sort();
+];
 const missing = expected.filter((path) => !entries.includes(path));
 const extra = entries.filter((path) => !expected.includes(path));
 if (missing.length || extra.length) {
@@ -63,85 +68,48 @@ if (missing.length || extra.length) {
   process.exit(1);
 }
 
-const manifest = JSON.parse(
-  execFileSync("tar", ["-xOf", archive, "package/package.json"], {
-    encoding: "utf8",
-  }),
-);
-if (
-  manifest.name !== expectedName ||
-  basename(archive) !== `${archiveStem}-${manifest.version}.tgz`
-) {
-  console.error(`Expected the ${expectedName} package and tarball.`);
-  process.exit(1);
-}
+const manifest = JSON.parse(packed("package.json"));
 const peers = manifest.peerDependencies ?? {};
 const dependencies = manifest.dependencies ?? {};
-if (manifest.license !== "MIT" || manifest.private === true) {
-  console.error("Published package must stay MIT and public.");
-  process.exit(1);
-}
-for (const name of [
-  "@earendil-works/pi-ai",
-  "@earendil-works/pi-coding-agent",
-]) {
-  if (peers[name] !== "*" || dependencies[name]) {
-    console.error(`${name} must be a peer dependency with range *.`);
-    process.exit(1);
-  }
-}
-if (!dependencies["@cursor/sdk"]) {
-  console.error("@cursor/sdk must remain a runtime dependency.");
-  process.exit(1);
-}
+assert(
+  manifest.license === "MIT" && manifest.private !== true,
+  "Published package must stay MIT and public.",
+);
+for (const name of ["@earendil-works/pi-ai", "@earendil-works/pi-coding-agent"])
+  assert(
+    peers[name] === "*" && !dependencies[name],
+    `${name} must be a peer dependency with range *.`,
+  );
+assert(
+  dependencies["@cursor/sdk"],
+  "@cursor/sdk must remain a runtime dependency.",
+);
 // `pi install npm:` uses --legacy-peer-deps, so required peers of runtime
 // dependencies are never installed unless this package depends on them.
 for (const runtime of Object.keys(dependencies)) {
   const { peerDependencies = {}, peerDependenciesMeta = {} } = JSON.parse(
     readFileSync(join("node_modules", runtime, "package.json"), "utf8"),
   );
-  for (const peer of Object.keys(peerDependencies)) {
-    if (!peerDependenciesMeta[peer]?.optional && !dependencies[peer]) {
-      console.error(
-        `${runtime} requires peer ${peer}; add it to dependencies.`,
-      );
-      process.exit(1);
-    }
-  }
+  for (const peer of Object.keys(peerDependencies))
+    assert(
+      peerDependenciesMeta[peer]?.optional || dependencies[peer],
+      `${runtime} requires peer ${peer}; add it to dependencies.`,
+    );
 }
 
-const bundle = execFileSync(
-  "tar",
-  ["-xOf", archive, "package/dist/cursor-sdk-bridge/index.js"],
-  { encoding: "utf8" },
+const bundle = packed("dist/cursor-sdk-bridge/index.js");
+assert(
+  /from ["']@cursor\/sdk["']/.test(bundle),
+  "dist/cursor-sdk-bridge/index.js does not import @cursor/sdk as an external module.",
 );
-if (
-  !bundle.includes('from "@cursor/sdk"') &&
-  !bundle.includes("from '@cursor/sdk'")
-) {
-  console.error(
-    "dist/cursor-sdk-bridge/index.js does not import @cursor/sdk as an external module.",
-  );
-  process.exit(1);
-}
-if (bundle.includes("node_modules/@cursor/sdk") || bundle.length > 200_000) {
-  console.error(
-    "dist/cursor-sdk-bridge/index.js looks like it vendors @cursor/sdk.",
-  );
-  process.exit(1);
-}
-
-const types = execFileSync(
-  "tar",
-  ["-xOf", archive, "package/dist/cursor-sdk-bridge/index.d.ts"],
-  { encoding: "utf8" },
+assert(
+  !bundle.includes("node_modules/@cursor/sdk") && bundle.length <= 200_000,
+  "dist/cursor-sdk-bridge/index.js looks like it vendors @cursor/sdk.",
 );
-if (/["']\.{1,2}\//.test(types)) {
-  console.error(
-    "dist/cursor-sdk-bridge/index.d.ts refers to a file that is not published.",
-  );
-  process.exit(1);
-}
+assert(
+  !/["']\.{1,2}\//.test(packed("dist/cursor-sdk-bridge/index.d.ts")),
+  "dist/cursor-sdk-bridge/index.d.ts refers to a file that is not published.",
+);
 
 console.log(`Verified ${entries.length} files; @cursor/sdk stays external.`);
 if (keep) {

@@ -260,12 +260,6 @@ export function ensureAuto(catalog: Catalog): Catalog {
   return catalog;
 }
 
-export function serializeSelections(
-  catalog: Catalog,
-): Record<string, CatalogEntry> {
-  return Object.fromEntries(catalog.entries);
-}
-
 function knownThinkingLevels<T extends z.ZodType>(value: T) {
   const shape = thinkingLevels.map((level) => [level, value.optional()]);
   return z.object(

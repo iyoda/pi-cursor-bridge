@@ -1,5 +1,4 @@
 import { createBatchState, type CallbackWait } from "./batch-state.js";
-import { exceedsCapacity, rolloverDue } from "./run-capacity.js";
 import { DEFAULT_CONFIG } from "./config.js";
 import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
@@ -66,15 +65,14 @@ export function createToolCapture(
   startBatch();
 
   const open = () => accepting && !signal.aborted;
-  const limitFor = (added = 0) =>
-    exceedsCapacity(
-      limits,
-      capturedIds.size - calls.length,
-      Math.max(
-        verified + evidence.announced - evidence.handed,
-        calls.length + added,
-      ),
+  function limitFor(added = 0): number | undefined {
+    const width = Math.max(
+      verified + evidence.announced - evidence.handed,
+      calls.length + added,
     );
+    if (capturedIds.size - calls.length + width > limits.maxCalls)
+      return limits.maxCalls;
+  }
   const needsGrace = (state = evidence.status()) =>
     state === "missing" || (state === "ready" && evidence.narrowed);
   function wakeIfSettled(state = evidence.status()) {
@@ -319,7 +317,7 @@ export function createToolCapture(
       const results = park!.pause(
         calls,
         preamble,
-        rolloverDue(limits, capturedIds.size),
+        capturedIds.size >= limits.rolloverAt,
       );
       evidence.handOff();
       executing = pending;
