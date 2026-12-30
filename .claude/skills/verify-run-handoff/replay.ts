@@ -29,7 +29,6 @@ const ROLLOVER_AT = 8;
 Object.assign(process.env, {
   PI_CURSOR_SDK_ROLLOVER_AT: String(ROLLOVER_AT),
   PI_CURSOR_SDK_MAX_ROLLOVERS: "1",
-  PI_CURSOR_SDK_CLEANUP_TIMEOUT_MS: "30000",
 });
 // Every Pi event that clears the loop, as index.ts wires it.
 const SESSION_EVENTS = [

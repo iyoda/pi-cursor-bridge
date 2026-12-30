@@ -15,6 +15,7 @@ import { sdkToolNames } from "./tool-names.js";
 const QUEUED_CAPTURE_TURNS = 8;
 const QUEUED_CAPTURE_LIMIT = 64;
 const BATCH_GRACE_MS = 250;
+const PREAMBLE_QUIET_MS = 1000;
 
 export function createToolCapture(
   request: CompletionRequest,
@@ -24,7 +25,6 @@ export function createToolCapture(
 ) {
   const { park } = request;
   const limits = request.captureLimits ?? DEFAULT_CONFIG;
-  const { preambleQuietMs, mcpWaitMs = DEFAULT_CONFIG.mcpWaitMs } = limits;
   const capturedIds = new Map<string, CapturedCall>();
   const startedIds = new Set<string>();
   const modelCalls = new Map<string, Omit<TokenUsage, "totalTokens">>();
@@ -99,7 +99,7 @@ export function createToolCapture(
         quiet = true;
         preambleOpen = false;
         wakePreamble();
-      }, preambleQuietMs);
+      }, PREAMBLE_QUIET_MS);
     };
     restartQuiet();
     while (accepting && !quiet && (preambleOpen || pendingDeltas))
@@ -151,13 +151,13 @@ export function createToolCapture(
       signal.removeEventListener("abort", interrupt);
       wakeBatch = undefined;
     }
-    const ordinary = left(Math.min(BATCH_GRACE_MS, preambleQuietMs));
+    const ordinary = left(BATCH_GRACE_MS);
     if (ordinary > 0) await pause(ordinary);
-    const extended = left(mcpWaitMs);
+    const extended = left(limits.mcpWaitMs);
     if (
       open() &&
       park?.multi &&
-      mcpWaitMs > BATCH_GRACE_MS &&
+      limits.mcpWaitMs > BATCH_GRACE_MS &&
       extended > 0 &&
       evidence.extendMcpWait()
     )

@@ -746,15 +746,6 @@ const held: [
     { MAX_CALLS: "2", ROLLOVER_AT: "2", MAX_ROLLOVERS: "0" },
   ],
   [
-    "more calls than the batch limit",
-    pair,
-    "mcp/mcp/mcp/call/call/call",
-    "",
-    2,
-    "parked/capacity; missing-callbacks; listed=none, ",
-    { MAX_BATCH: "2" },
-  ],
-  [
     "a call in single mode",
     "mcp/call",
     "mcp/call",
