@@ -29,6 +29,7 @@ export function createToolCapture(
   const capturedIds = new Map<string, CapturedCall>();
   const startedIds = new Set<string>();
   const rejectedIds = new Set<string>();
+  const repeatedIds = new Set<string>();
   const modelCalls = new Map<string, Omit<TokenUsage, "totalTokens">>();
   let accepting = true;
   let textOnly = false;
@@ -85,11 +86,10 @@ export function createToolCapture(
   }
   const needsGrace = (state = evidence.status()) =>
     state === "missing" || (state === "ready" && evidence.narrowed);
-  const canExtend = () => park !== undefined || evidence.awaitsRejection;
   function wakeIfSettled(state = evidence.status()) {
     if (
       evidence.extended
-        ? state !== "missing" || !evidence.hasPendingMcp() || !canExtend()
+        ? state !== "missing" || !evidence.hasPendingMcp()
         : !needsGrace(state)
     )
       wakeBatch?.(state === "missing" ? "ineligible" : state);
@@ -165,7 +165,7 @@ export function createToolCapture(
     const extended = left(limits.mcpWaitMs);
     if (
       open() &&
-      canExtend() &&
+      (park || evidence.awaitsRejection) &&
       limits.mcpWaitMs > BATCH_GRACE_MS &&
       extended > 0 &&
       evidence.extendMcpWait()
@@ -189,12 +189,12 @@ export function createToolCapture(
         idle = calls.length === seen ? idle + 1 : 0;
         if (
           (idle === QUEUED_CAPTURE_TURNS || turn === QUEUED_CAPTURE_LIMIT) &&
-          (park || evidence.hasListing || evidence.awaitsRejection) &&
+          (park || evidence.hasListing) &&
           open() &&
           needsGrace()
         ) {
           await waitForCallbacks();
-          if (calls.length !== seen || wait?.result?.end === "ready") idle = 0;
+          if (calls.length !== seen) idle = 0;
         }
       }
     } finally {
@@ -260,11 +260,16 @@ export function createToolCapture(
       marker &&
       (startedIds.has(update.callId) || !evidence.canHold(update.toolCall));
     let reused = marker && rejectedIds.has(update.callId);
+    if (
+      marker &&
+      (startedIds.has(update.callId) || capturedIds.has(update.callId))
+    )
+      repeatedIds.add(update.callId);
     if (marker) startedIds.add(update.callId);
     const before = evidence.rejected;
     evidence.observe(update);
     if (update.type === "tool-call-completed" && evidence.rejected > before) {
-      reused = capturedIds.has(update.callId);
+      reused = repeatedIds.has(update.callId);
       rejectedIds.add(update.callId);
     }
     conflictingCall ||= reused;

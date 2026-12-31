@@ -46,7 +46,6 @@ export function createBatchState(
   { events, late }: Trail = { events: [] },
 ) {
   const started = new Map<string, ToolCall>();
-  const startedBy = new Map<string, string>();
   const callbacks = new Map<
     string,
     { wireName: string; args: Record<string, unknown> }
@@ -57,6 +56,7 @@ export function createBatchState(
   let needsStarts = false;
   let followed = false;
   let sealed = false;
+  let unpaired = false;
   let changed: string | undefined;
   let listed: number | undefined;
   let plan: number | undefined;
@@ -240,7 +240,7 @@ export function createBatchState(
       !call ||
       completed?.type !== "mcp" ||
       completed.result?.status !== "error" ||
-      modelCallId !== startedBy.get(id) ||
+      modelCallId !== markerId ||
       !isDeepStrictEqual(completed.args, started.get(id)!.args)
     )
       return false;
@@ -254,10 +254,12 @@ export function createBatchState(
   function startStep(stepId: number) {
     note("step");
     if (step === stepId) return;
+    sealed &&= started.size > 0;
     if (!announced() && !(captured && (listed ?? step) !== undefined))
       listed = undefined;
     // Local SDK 1.7 closes a synthetic step at model-call-completed.
     else if (
+      rejected ||
       (extended && listedAfterStarts) ||
       phase !== "closed" ||
       stepId !== step! + 1
@@ -308,7 +310,10 @@ export function createBatchState(
     if (listed !== undefined && Math.max(started.size, captured) > listed)
       return "count-exceeded";
     if (phase === "awaiting-marker") return "missing-marker";
-    if (Math.max(listed ?? 0, started.size) > captured)
+    if (
+      Math.max(listed ?? 0, started.size) > captured ||
+      (rejected && listed === undefined)
+    )
       return "missing-callbacks";
     if (started.size || (needsStarts && captured)) {
       if (callbacks.size !== captured) return "unverified-tools";
@@ -316,6 +321,7 @@ export function createBatchState(
       if ((extended && !isCustomMcpGroup()) || !paired())
         return "unverified-tools";
     }
+    if (rejected && (unpaired || !markerId)) return "unverified-tools";
     if (phase !== "continued") return;
     if (completionId === null) return "multiple-completions";
     if (markerId === null) return "mixed-marker-models";
@@ -451,6 +457,7 @@ export function createBatchState(
       note("call");
       needsStarts ||= needsStart;
       captured++;
+      unpaired ||= !id || !started.has(id);
       if (id) callbacks.set(id, { wireName, args });
     },
     observe(update: InteractionUpdate) {
@@ -471,13 +478,13 @@ export function createBatchState(
           completionId = sameId(completionId, update.modelCallId);
           stepCompletionId = sameId(stepCompletionId, update.modelCallId);
           if (phase === "open") phase = "reported";
-          sealed ||= started.size > 0;
+          sealed = true;
           return;
         }
         case "step-started":
           return startStep(update.stepId);
         case "step-completed":
-          sealed ||= started.size > 0;
+          sealed = true;
           return endStep(update.stepId);
         case "tool-requests-listed":
           return list(update.callCount);
@@ -488,10 +495,7 @@ export function createBatchState(
           const previous = started.get(callId);
           if (previous && !isDeepStrictEqual(previous, toolCall))
             conflict ??= "unverified-tools";
-          else {
-            started.set(callId, toolCall);
-            startedBy.set(callId, modelCallId);
-          }
+          else started.set(callId, toolCall);
           if (phase === "awaiting-marker") phase = "continued";
         }
       }

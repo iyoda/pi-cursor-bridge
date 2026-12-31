@@ -71,6 +71,7 @@ const fixture = z.strictObject({
           "end",
           "mcp",
           "call",
+          "call:0",
           "extend",
           "mcp*",
           "failed*",
@@ -119,7 +120,7 @@ const scenarios: Record<
     2,
     null,
   ],
-  "unknown-tool.json": ["step/mcp/mcp*/list:2/call/failed*", 2, 1, null],
+  "unknown-tool.json": ["step/mcp/mcp*/list:2/call:0/failed*", 2, 1, null],
   "rollover-prefix.json": [
     "step/mcp/mcp/mcp/list:4/call/call/call",
     4,
@@ -169,14 +170,17 @@ it.each(recorded)("SDK %s: %s", (version, file) => {
   }
   const batch = createBatchState(new Set(["observe"]));
   let calls = 0;
+  let ids = 0;
   const events = steps
-    .map(([event]) => (event === "call" ? `call:cb${calls}=${calls++}` : event))
+    .map(([event]) => (event === "call" ? `call:cb${ids}=${ids++}` : event))
     .join("/");
   for (const [index, { update, call }] of [...trail(events)].entries()) {
     const [event, state] = steps[index]!;
     if (update) batch.observe(update);
-    else if (call) batch.capture(call.id, "observe", { n: call.n });
-    else {
+    else if (call) {
+      calls++;
+      batch.capture(call.id, "observe", { n: call.n });
+    } else {
       expect(source).toBe("synthetic");
       expect(batch.extendMcpWait()).toBe(true);
     }

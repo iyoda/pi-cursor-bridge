@@ -388,28 +388,11 @@ const unknownRows: Row[] = [
     { callbackWaits: 1, end: "ready", wait: "" },
   ],
   ["before a call", "step/mcp*:x/mcp:0/list:2/failed*:x/call", 1],
-  [
-    "before a start in the same turn",
-    "step/mcp:0/mcp*:x/call/~290/failed*:x/mcp:1/~15/call",
-    2,
-    ,
-    { end: "ready", wait: "" },
-  ],
   ["before the listing", "step/mcp/mcp*:x/failed*:x/list:2/call", 1],
   [
     "between two calls",
     "step/mcp:0/mcp*:x/mcp:1/list:3/call/failed*:x/~20/call",
     2,
-  ],
-  [
-    "beside a call of another model call",
-    "step/mcp:0@a/mcp*:x@b/list:2/call/failed*:x@b",
-    1,
-  ],
-  [
-    "before a call of another model call",
-    "step/mcp*:x@b/failed*:x@b/mcp:0@a/list:2/call",
-    1,
   ],
   ["alone before a call", `${alone("x")}/step/mcp:0/list:1/call`, 1],
   [
@@ -475,6 +458,61 @@ const unknownRows: Row[] = [
   ],
 ];
 const withheldRows: Row[] = [
+  ["no listing", "step/mcp/mcp*:x/call/failed*:x", 0, ["listed=none, "]],
+  [
+    "a start after the listed ones",
+    "step/mcp:0/mcp*:x/list:2/call/~290/failed*:x/mcp:1/~15/call",
+    0,
+    ["count-exceeded; "],
+  ],
+  [
+    "a call of another model call",
+    "step/mcp:0@a/mcp*:x@b/list:2/call/failed*:x@b",
+    0,
+    ["missing-callbacks; "],
+  ],
+  [
+    "an earlier error of another model call",
+    "step/mcp*:x@b/failed*:x@b/mcp:0@a/list:2/call",
+    0,
+    ["unverified-tools; "],
+  ],
+  [
+    "a start of two model calls",
+    "step/mcp*:x@a/mcp*:x@b/failed*:x@b/mcp:0@b/list:2/call",
+    0,
+    ["missing-callbacks; "],
+  ],
+  [
+    "a call before its start",
+    "step/call/mcp*:x/failed*:x/mcp/list:2",
+    0,
+    ["unverified-tools; "],
+  ],
+  [
+    "a call with another ID",
+    "step/mcp/mcp*:x/list:2/call:cb=0/failed*:x",
+    0,
+    ["unverified-tools; "],
+  ],
+  [
+    "a listing repeated in the next step",
+    "step/mcp*:x/list:2/failed*:x/usage/end/step/mcp:0/list:2/call",
+    0,
+    ["step-boundary; "],
+  ],
+  [
+    "an error after a usage report without starts",
+    "step/usage:a/mcp*:x/failed*:x/mcp:0/list:2/call",
+    0,
+    ["missing-callbacks; "],
+  ],
+  [
+    "a repeated start after a long wait",
+    "step/mcp:0/call:0/&/done:0/usage:a/end/step/mcp*:x/failed*:x/list:3/mcp:1/call:1/~410/mcp:0/call:cb=0",
+    1,
+    ["missing-callbacks; "],
+  ],
   [
     "an error after the usage of its step",
     "step/mcp/mcp*:x/list:2/call/usage/failed*:x/end",
@@ -1172,6 +1210,7 @@ it.each([
   ["call", `${alone("x")}/step/mcp:0/call:x=0`],
   ["start", `${alone("x")}/step/mcp:x=0/call`],
   ["repeated unknown tool", `${alone("x")}/${alone("x")}/step`],
+  ["repeated start", "step/mcp/mcp*:x/mcp*:x/list:2/call/failed*:x"],
 ])("stops a %s that reuses the ID of an unknown tool", async (_, trail) => {
   await observeWithPi(
     { wait: (turn) => turn.play(trail) },
@@ -1186,11 +1225,16 @@ it.each([
   );
 });
 
-it("stops an unknown tool that reuses the ID of an earlier call", async () => {
+it.each([
+  ["call", "step/call:0"],
+  ["start", "step/mcp:0/call:cb=0"],
+])("stops an unknown tool with the ID of an earlier %s", async (_, first) => {
   await observeWithPi(
     {
       wait: (turn) =>
-        turn.play("step/mcp/call/&/usage/end/step/mcp*:0/failed*:0/mcp:1/call"),
+        turn.play(
+          `${first}/&/usage/end/step/mcp*:0/failed*:0/mcp:1/list:2/call:1`,
+        ),
     },
     {},
     ({ sdk, last, executed }) => {
@@ -1246,7 +1290,12 @@ it("returns each result to its own call beside an unknown tool", async () => {
 
 it.each([
   ["a listed unknown tool", "step/mcp/mcp*:x/list:2/call/~500/failed*:x", [0]],
-  ["an unlisted unknown tool", "step/mcp/mcp*:x/call/~500/failed*:x", [0]],
+  ["an unlisted unknown tool", "step/mcp/mcp*:x/call/~500/failed*:x", []],
+  [
+    "calls crossed over two steps",
+    "step/list:4/mcp:0/mcp:1/mcp*:x/call:0/call:2/~410/failed*:x/usage/end/step/mcp:2/call:1",
+    [],
+  ],
   [
     "a call with the ID of an unknown tool",
     `${alone("x")}/step/mcp:0/call:x=0`,
@@ -1260,7 +1309,7 @@ it.each([
   ["a Pi tool", "step/mcp/mcp/list:2/call/~500/call", []],
   [
     "a Pi tool that joins an unknown one",
-    "step/mcp:0/mcp*:x/call/~290/mcp:1/failed*:x/~60/call",
+    "step/mcp:0/mcp*:x/list:2/call/~290/mcp:1/failed*:x/~60/call",
     [],
   ],
 ])("cancel and replay with a late answer: %s", async (_, trail, runs) => {

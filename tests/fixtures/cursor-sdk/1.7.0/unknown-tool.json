@@ -5,7 +5,7 @@
     ["mcp", "missing"],
     ["mcp*", "missing"],
     ["list:2", "missing"],
-    ["call", "missing"],
+    ["call:0", "missing"],
     ["failed*", "ready"]
   ],
   "announced": 2,
