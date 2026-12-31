@@ -54,10 +54,8 @@ export function readConfig(
       : automaticThreshold(maxCalls, maxBatch);
   const config = Object.freeze({
     parkTool,
-    compactToolDefinitions: flag("COMPACT_TOOL_DEFINITIONS", false),
     trimToolResults: flag("TRIM_TOOL_RESULTS", true),
     reuseTextAgent: flag("REUSE_TEXT_AGENT", true),
-    stablePrefix: flag("STABLE_PROMPT_PREFIX", false),
     runLimits: flag("RUN_LIMITS", false),
     payloadMetrics: flag("PAYLOAD_METRICS", false),
     trace: flag("TRACE", false),

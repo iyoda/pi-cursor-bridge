@@ -30,7 +30,7 @@ const textOnly = ["text-full", "text-default"].includes(variant);
 const historical = ["tools-full", "tools-default"].includes(variant);
 const compareDefaults = textOnly || historical;
 assert.ok(
-  ["baseline", "prefix", "park", "chain", "multi"].includes(variant) ||
+  ["baseline", "park", "chain", "multi"].includes(variant) ||
     capacityProbe ||
     recovery ||
     compareDefaults ||
@@ -98,19 +98,16 @@ if (process.argv[3] !== "--worker") {
           }),
           ...(variant === "tools-full" && {
             PI_CURSOR_SDK_TRIM_TOOL_RESULTS: "0",
-            PI_CURSOR_SDK_COMPACT_TOOL_DEFINITIONS: "0",
           }),
           ...(!stress &&
             !capacityProbe &&
             !recovery &&
             !compareDefaults && {
               PI_CURSOR_SDK_TRIM_TOOL_RESULTS: "0",
-              PI_CURSOR_SDK_COMPACT_TOOL_DEFINITIONS: "0",
               PI_CURSOR_SDK_REUSE_TEXT_AGENT: "0",
               PI_CURSOR_SDK_PARK_TOOL:
                 variant === "multi" ? "multi" : park ? "1" : "0",
             }),
-          PI_CURSOR_SDK_STABLE_PROMPT_PREFIX: variant === "prefix" ? "1" : "0",
           CURSOR_API_KEY: live
             ? process.env.CURSOR_API_KEY
             : "offline-placeholder",

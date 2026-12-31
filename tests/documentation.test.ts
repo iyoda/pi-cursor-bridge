@@ -16,10 +16,7 @@ it("documents every configuration default exactly once", () => {
         .map((cell) => cell.trim().replace(/^`(.*)`$/, "$1")),
     );
   const expected = Object.entries(DEFAULT_CONFIG).map(([key, value]) => {
-    const name =
-      key === "stablePrefix"
-        ? "STABLE_PROMPT_PREFIX"
-        : key.replace(/[A-Z]/g, "_$&").toUpperCase();
+    const name = key.replace(/[A-Z]/g, "_$&").toUpperCase();
     const label =
       key === "rolloverAt"
         ? `auto (${value})`
