@@ -31,11 +31,8 @@ const bare = mkdtempSync(join(tmpdir(), "pi-cursor-bare-"));
 try {
   const npm = process.env.npm_execpath;
   assert(npm, "Run through npm run install:check.");
-  /**
-   * @param {string} cwd
-   * @param {...string} specs
-   */
-  const install = (cwd, ...specs) =>
+  /** @param {...string} specs */
+  const install = (...specs) =>
     execFileSync(
       process.execPath,
       [
@@ -48,11 +45,10 @@ try {
         "--package-lock",
         ...specs,
       ],
-      { cwd, stdio: "inherit", timeout: 120_000 },
+      { cwd: root, stdio: "inherit", timeout: 120_000 },
     );
   writeJson(join(root, "package.json"), { private: true });
   install(
-    root,
     published,
     ...Object.keys(manifest.peerDependencies).map(
       (name) => `${name}@${piVersion ?? manifest.devDependencies[name]}`,
@@ -232,7 +228,7 @@ try {
   };
   assertRestored("published package");
   // Pi does not update local-path packages.
-  install(root, candidate);
+  install(candidate);
   assert.equal(installed().name, manifest.name);
   assert.equal(installed().version, manifest.version);
   const digest = createHash("sha512")
@@ -275,7 +271,19 @@ try {
   assert.doesNotMatch(list(), providerRow, "Plugin still loads after removal");
 
   writeJson(join(bare, "package.json"), { private: true });
-  install(bare, "--legacy-peer-deps", candidate);
+  execFileSync(
+    process.execPath,
+    [
+      npm,
+      "install",
+      "--legacy-peer-deps",
+      "--ignore-scripts",
+      "--no-audit",
+      "--no-fund",
+      candidate,
+    ],
+    { cwd: bare, stdio: "inherit", timeout: 120_000 },
+  );
   const barePi = join(bare, "pi");
   runPi(
     ["install", join(bare, "node_modules", manifest.name)],

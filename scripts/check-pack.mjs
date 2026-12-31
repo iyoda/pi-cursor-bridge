@@ -69,6 +69,8 @@ if (missing.length || extra.length) {
 }
 
 const manifest = JSON.parse(packed("package.json"));
+assert.equal(manifest.name, expectedName);
+assert.equal(manifest.version, version);
 const peers = manifest.peerDependencies ?? {};
 const dependencies = manifest.dependencies ?? {};
 assert(
@@ -99,7 +101,7 @@ for (const runtime of Object.keys(dependencies)) {
 
 const bundle = packed("dist/cursor-sdk-bridge/index.js");
 assert(
-  /from ["']@cursor\/sdk["']/.test(bundle),
+  /from (["'])@cursor\/sdk\1/.test(bundle),
   "dist/cursor-sdk-bridge/index.js does not import @cursor/sdk as an external module.",
 );
 assert(
