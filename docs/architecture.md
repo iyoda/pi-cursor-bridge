@@ -20,7 +20,7 @@ The extension depends on the provider, not the reverse. Keep `pi-coding-agent` i
 - `src/park-loop.ts` keeps Pi's side: the identity, history and batch that the next request must match, and whether a request has claimed the Run. The provider passes it the function that opens a Run.
 - `src/summary-watch.ts` observes the SDK summary stream of one Run. `src/bridge.ts` reads its status and drains it.
 - `src/model-catalog.ts` holds the catalog in use and refreshes it. The provider reads it once per request.
-- `src/usage.ts` reconciles SDK calls, converts token buckets, and calculates a proposed split without reading a Pi session. The provider accepts an optional `StageUsage` callback. Only `src/context-usage.ts` binds it to the extension API, commits the split, and shows the display-only history estimate. A standalone provider still emits full usage.
+- `src/usage.ts` reconciles SDK calls, converts token buckets, and calculates a proposed split without reading a Pi session. The provider accepts an optional `StageUsage` callback. Only `src/context-usage.ts` binds it to the extension API and commits the split. A standalone provider still emits full usage.
 - `src/compaction.ts` classifies Pi compaction and branch summaries and builds text-only prompts. It depends on Pi AI, not the coding-agent host. `src/index.ts` binds the lifecycle handlers.
 - `src/index.ts` composes the extension. `src/registration.ts`, `src/context-usage.ts`, `src/loop-guard.ts` and `src/trace-sink.ts` stay on the host side. The package still exports only the extension, not a standalone provider.
 
