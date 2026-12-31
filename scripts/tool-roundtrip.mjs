@@ -405,6 +405,24 @@ async function probe() {
     /** @type {import("../src/bridge.js").CompletionDependencies["createAgent"]} */
     const createFake = async (options) => ({
       async send(prompt, callbacks) {
+        if (historical && sends === 1) {
+          const [json = ""] = prompt.split("\n", 1);
+          /** @type {{ transcript: { toolCallId?: string; content: { text: string }[] }[] }} */
+          const { transcript } = JSON.parse(json);
+          const shortened = transcript.flatMap(({ toolCallId, content }) =>
+            toolCallId?.startsWith("previous-")
+              ? content.map(
+                  ({ text }) =>
+                    Buffer.byteLength(text) <= 4096 &&
+                    text.includes("older tool output omitted"),
+                )
+              : [],
+          );
+          assert.deepEqual(shortened, [
+            variant === "tools-default",
+            ...Array(10).fill(false),
+          ]);
+        }
         /** @type {import("../src/run-contract.js").BridgeRun["status"]} */
         let status = "running";
         /** @param {number} step */
@@ -574,6 +592,7 @@ async function probe() {
               model: model.id,
               timestamp: 1,
             };
+            const previous = [1440, ...Array(10).fill(286)];
             messages.splice(
               messages.findIndex((m) => m.role === "user"),
               0,
@@ -582,31 +601,33 @@ async function probe() {
                 content: "Previous task: collect synthetic data.",
                 timestamp: 1,
               },
-              {
-                ...assistant,
-                stopReason: "toolUse",
-                content: [
+              ...[previous.slice(0, 1), previous.slice(1)].flatMap(
+                (batch, at) => [
                   {
-                    type: "toolCall",
-                    id: "previous",
-                    name: tool,
-                    arguments: {},
+                    ...assistant,
+                    stopReason: /** @type {const} */ ("toolUse"),
+                    content: batch.map((_, i) => ({
+                      type: /** @type {const} */ ("toolCall"),
+                      id: `previous-${at + i}`,
+                      name: tool,
+                      arguments: {},
+                    })),
                   },
+                  ...batch.map((lines, i) => ({
+                    role: /** @type {const} */ ("toolResult"),
+                    toolName: tool,
+                    toolCallId: `previous-${at + i}`,
+                    isError: false,
+                    content: [
+                      {
+                        type: /** @type {const} */ ("text"),
+                        text: "synthetic sample data. ".repeat(lines),
+                      },
+                    ],
+                    timestamp: 1,
+                  })),
                 ],
-              },
-              {
-                role: "toolResult",
-                toolName: tool,
-                toolCallId: "previous",
-                isError: false,
-                content: [
-                  {
-                    type: "text",
-                    text: "synthetic sample data. ".repeat(1440),
-                  },
-                ],
-                timestamp: 1,
-              },
+              ),
               {
                 ...assistant,
                 stopReason: "stop",

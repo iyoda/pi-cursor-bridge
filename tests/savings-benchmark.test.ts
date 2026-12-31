@@ -4,8 +4,8 @@ import type { ProviderDependencies } from "../src/provider.js";
 import { fakeSdk, never, range } from "./kit.js";
 import { withOfflinePiSession } from "./offline-session.js";
 
-const turns = 6;
-const errorTurn = 4;
+const turns = 13;
+const errorTurn = 1;
 const isFollowUp = ({ n }: { n: number }) => n % 2 === 1;
 const callId = (turn: number) => `benchmark-call-${turn}`;
 const content = (turn: number) => [
@@ -167,13 +167,14 @@ async function measure(
         toolName: "synthetic_0",
         isError: index === errorTurn,
       });
-      if (!savings.trimToolResults || [turn, errorTurn].includes(index)) {
+      const recent = index >= results.length - 10;
+      if (!savings.trimToolResults || recent || index === errorTurn) {
         expect(result.content, label).toEqual(content(index));
         continue;
       }
       const { text } = result.content[0]!;
       expect(text, label).toMatch(
-        new RegExp(`^先${index}:.*historical tool output omitted.*:末$`, "s"),
+        new RegExp(`^先${index}:.*older tool output omitted.*:末$`, "s"),
       );
       expect(text, label).not.toContain("�");
       expect(utf8(text), label).toBeLessThanOrEqual(8192);

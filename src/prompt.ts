@@ -2,9 +2,11 @@ import { createHash } from "node:crypto";
 import {
   getCurrentSystemPrompt,
   getCurrentTools,
+  type TextContent,
+  type ToolResultMessage,
   type TranscriptContext,
+  type UserMessage,
 } from "@earendil-works/pi-ai";
-import { DEFAULT_CONFIG } from "./config.js";
 
 export const hash = (value: unknown) =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -27,9 +29,10 @@ export function openTranscript(entries: readonly unknown[]) {
 
 export type Replay = ReturnType<typeof buildPrompt>;
 
-const OMISSION =
-  "\n[... historical tool output omitted from this request ...]\n";
-
+const RECENT_RESULTS = 10;
+const RECENT_BYTES = 65_536;
+const OLD_OMISSION =
+  "\n[... older tool output omitted from this request; if you need it and may call tools, fetch it again with a read-only call ...]\n";
 function resultEdge(
   parts: readonly { text: string }[],
   fromEnd: boolean,
@@ -49,44 +52,60 @@ function resultEdge(
   return edge;
 }
 
-function clipToolResult(
-  parts: readonly { text: string }[],
-  limit: number,
-): string | undefined {
+function clipToolResult(parts: readonly { text: string }[], limit: number) {
   const start = resultEdge(parts, false, limit);
   if (start.length <= limit && Buffer.byteLength(start) <= limit)
     return undefined;
   const first = Buffer.from(start);
   const last =
     start.length <= limit ? first : Buffer.from(resultEdge(parts, true, limit));
-  const half = Math.floor((limit - Buffer.byteLength(OMISSION)) / 2);
+  const half = Math.floor((limit - Buffer.byteLength(OLD_OMISSION)) / 2);
   let head = half;
   let tail = last.length - half;
   while ((first[head]! & 0xc0) === 0x80) head--;
   while ((last[tail]! & 0xc0) === 0x80) tail++;
   return (
-    first.toString("utf8", 0, head) + OMISSION + last.toString("utf8", tail)
+    first.toString("utf8", 0, head) + OLD_OMISSION + last.toString("utf8", tail)
   );
 }
 
-export function buildPrompt(
-  context: TranscriptContext,
-  trimToolResults = false,
-  toolResultLimit = DEFAULT_CONFIG.toolResultLimit,
-) {
-  const latestUser = trimToolResults
-    ? context.messages.findLastIndex((message) => message.role === "user")
-    : -1;
-  // Steering can insert a user message before the model has seen a tool result.
-  const completedTurn =
-    latestUser < 0
-      ? -1
-      : context.messages.findLastIndex(
-          (message, index) =>
-            index < latestUser &&
-            message.role === "assistant" &&
-            message.stopReason === "stop",
-        );
+export function shortenOldResults(
+  transcript: Replay["transcript"],
+  limit: number,
+): Replay["transcript"] {
+  const [answered = -1] = transcript
+    .flatMap(({ role }, i) => (role === "assistant" ? [i] : []))
+    .slice(-2);
+  let results = 0;
+  let bytes = 0;
+  return transcript
+    .toReversed()
+    .map((entry, fromEnd) => {
+      if (entry.role !== "toolResult") return entry;
+      const recent = transcript.length - 1 - fromEnd > answered;
+      if (recent || results < RECENT_RESULTS || bytes < RECENT_BYTES) {
+        results++;
+        for (const { text } of entry.content) bytes += Buffer.byteLength(text);
+        return entry;
+      }
+      const text = entry.isError
+        ? undefined
+        : clipToolResult(entry.content, limit);
+      return text === undefined
+        ? entry
+        : { ...entry, content: [{ type: "text" as const, text }] };
+    })
+    .toReversed();
+}
+
+type Entry =
+  | { role: "user"; content: UserMessage["content"] }
+  | { role: "assistant"; content: unknown[] }
+  | (Pick<ToolResultMessage, "role" | "toolCallId" | "toolName" | "isError"> & {
+      content: TextContent[];
+    });
+
+export function buildPrompt(context: TranscriptContext) {
   for (const message of context.messages) {
     if (
       Array.isArray(message.content) &&
@@ -99,7 +118,7 @@ export function buildPrompt(
   }
   return {
     instructions: getCurrentSystemPrompt(context.messages),
-    transcript: context.messages.flatMap((message, index): unknown[] => {
+    transcript: context.messages.flatMap((message): Entry[] => {
       switch (message.role) {
         case "system":
           return [];
@@ -130,27 +149,16 @@ export function buildPrompt(
               }),
             },
           ];
-        case "toolResult": {
-          const content = message.content;
-          const clipped =
-            index < completedTurn &&
-            !message.isError &&
-            content.every((part) => part.type === "text")
-              ? clipToolResult(content, toolResultLimit)
-              : undefined;
+        case "toolResult":
           return [
             {
               role: message.role,
               toolCallId: message.toolCallId,
               toolName: message.toolName,
-              content:
-                clipped === undefined
-                  ? content
-                  : [{ type: "text", text: clipped }],
+              content: message.content.filter((part) => part.type === "text"),
               isError: message.isError,
             },
           ];
-        }
       }
     }),
     tools: getCurrentTools(context.messages),

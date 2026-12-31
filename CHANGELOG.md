@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Shorten older tool results in every full replay, including those of the current turn. Rollovers, retries and steering previously resent the results of the current turn in full. The 10 newest results, at least the newest 64 KiB, results after the second-to-last assistant message and errors stay complete. Older successful results keep at most 4 KiB instead of 16 KiB. Set `PI_CURSOR_SDK_TOOL_RESULT_LIMIT=16384` for longer excerpts, or `PI_CURSOR_SDK_TRIM_TOOL_RESULTS=0` to keep all results complete.
+
 ## [0.2.10]
 
 - Offer Cursor only Pi's tools, not its own MCP helper calls such as `get_mcp_tools`. The SDK does not report such calls to the bridge, and Cursor was observed counting `get_mcp_tools`. A batch that mixes one with Pi's calls could therefore stop with `missing-callbacks` or `listing-conflict`.

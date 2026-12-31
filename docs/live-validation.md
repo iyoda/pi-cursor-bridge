@@ -162,7 +162,7 @@ Run `npm test -- park-loop continuation-lifecycle config.test batch-state tool-b
 
 ## Large rollover regression (offline)
 
-Run `npm test -- rollover-recovery`. Real Pi 1.12.0 uses a synthetic Grok 256k catalog entry and a fake SDK. The fixture sets `PI_CURSOR_SDK_ROLLOVER_AT=29` to retain the original boundary. The tool returns roughly 250 KB of synthetic UTF-8 text across batches of 4, 5, 5, 5, 5 and 5. Confirm that the replacement includes all observations and that two additional callbacks 20 ms apart reach Pi together. Missing callbacks, an abort and transport failures before and after resuming the replacement must not cause another send. These scenarios are not live Grok results and cannot establish the cause of a past service failure.
+Run `npm test -- rollover-recovery`. Real Pi 1.12.0 uses a synthetic Grok 256k catalog entry and a fake SDK. The fixture sets `PI_CURSOR_SDK_ROLLOVER_AT=29` to retain the original boundary. The tool returns roughly 250 KB of synthetic UTF-8 text across batches of 4, 5, 5, 5, 5 and 5. Confirm that the replacement includes all 29 observations in order: the first 19 with their beginning, end and an omission marker, and the last 10 in full. Confirm also that two additional callbacks 20 ms apart reach Pi together. Missing callbacks, an abort and transport failures before and after resuming the replacement must not cause another send. These scenarios are not live Grok results and cannot establish the cause of a past service failure.
 
 `npm test -- tool-batches` replays the [reported `4/3/3` prefix](live-validation-results.md#reported-rollover-prefix-not-a-live-probe) after a synthetic rollover. With Pi retry enabled, a missing fourth pair must give `wait-end=deadline`; a terminal response during the wait must give `interrupted`. Neither may run the prefix, accept a late callback or send again. A delayed matching pair inside the same deadline releases all four together. The fixture uses shortened deadlines; the timing is synthetic.
 
@@ -172,7 +172,7 @@ Rehearse `node scripts/tool-roundtrip.mjs --rehearse steer` and `node scripts/to
 
 ## Comparing configuration defaults
 
-Run `node scripts/tool-roundtrip.mjs --rehearse tools-full`, then repeat with `tools-default`, `text-full` and `text-default`. The two tool arms inject an identical completed synthetic turn with 33,120 bytes of old text and compare full old results against the default 16 KiB cap, without changing the `multi` handoff. The text arms compare fresh Agents with a retained Agent and require exact marker recall. `text-default` must dispatch a delta. Each worker clears retained Agents before checking its private workspace.
+Run `node scripts/tool-roundtrip.mjs --rehearse tools-full`, then repeat with `tools-default`, `text-full` and `text-default`. The two tool arms inject an identical completed synthetic turn, with one old result of 33,120 bytes followed by ten of 6,578 bytes, and compare full old results against the default 4 KiB cap, without changing the `multi` handoff. The text arms compare fresh Agents with a retained Agent and require exact marker recall. `text-default` must dispatch a delta. Each worker clears retained Agents before checking its private workspace.
 
 For a separately approved live comparison using the preconditions above, replace `--rehearse` with `--live` once per arm. Allow at most six SDK sends total (1 + 1 + 2 + 2) and a usage lookup per Agent. Stop on the first failure. Rehearsals never use a real credential.
 

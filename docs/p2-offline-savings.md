@@ -1,6 +1,6 @@
 # P2: Offline prompt payload comparison
 
-The historical `oldResultsCap` and `combined` fixtures explicitly use 8 KiB for comparability. The extension now defaults to 16 KiB; see [live validation results](live-validation-results.md).
+The historical `oldResultsCap` and `combined` fixtures explicitly use 8 KiB for comparability. The extension now defaults to 4 KiB and keeps the newest results in full. The [live validation results](live-validation-results.md) were measured with the earlier 16 KiB default. The fixture grew from 6 to 13 user turns with that change, so do not compare its numbers with earlier reports.
 
 Run this from the repository after installing its dependencies:
 
@@ -10,7 +10,7 @@ P2_SAVINGS_REPORT=1 npm test -- --reporter=verbose tests/savings-benchmark.test.
 
 The `P2_SAVINGS` line contains only aggregate values as JSON. The test does not print it unless `P2_SAVINGS_REPORT` is set to `1`.
 
-The benchmark uses a real Pi session and bridge, replacing only the Cursor SDK Agent with a test double. The fixture has six user turns. Each turn makes a predetermined tool call and then responds to its result. The fixture includes five long successful results, one error result, and eight tools with long descriptions and schemas. The history includes Japanese text, emoji, and characters that require JSON escaping. Pi retries and auto-compaction are disabled. The benchmark compares each option independently against the baseline: putting tool definitions before history (`stablePrefix`), clipping old successful results (`oldResultsCap`), and reducing in-prompt tool definitions to names (`compactSchema`).
+The benchmark uses a real Pi session and bridge, replacing only the Cursor SDK Agent with a test double. The fixture has 13 user turns. Each turn makes a predetermined tool call and then responds to its result. The fixture includes 12 long successful results, of which the two oldest can be clipped, one error result, and eight tools with long descriptions and schemas. The history includes Japanese text, emoji, and characters that require JSON escaping. Pi retries and auto-compaction are disabled. The benchmark compares each option independently against the baseline: putting tool definitions before history (`stablePrefix`), clipping old successful results (`oldResultsCap`), and reducing in-prompt tool definitions to names (`compactSchema`).
 
 - `attempts`: calls to the fake Agent's `send()`, matched one-to-one with the bridge's measurement events.
 - `promptBytes`: total UTF-8 bytes of prompts passed to `send()`. `historyBytes`, `toolResultsBytes`, and `promptToolsBytes` measure selected parts of the prompts.

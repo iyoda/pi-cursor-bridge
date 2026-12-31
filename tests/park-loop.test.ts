@@ -1,7 +1,8 @@
 import { setImmediate as nextTurn } from "node:timers/promises";
 import type { SDKCustomToolResult } from "@cursor/sdk";
-import type { AssistantMessage } from "@earendil-works/pi-ai";
+import { type AssistantMessage, normalizeContext } from "@earendil-works/pi-ai";
 import { describe, expect, it, vi } from "vitest";
+import { buildPrompt, shortenOldResults } from "../src/prompt.js";
 import type { ProviderDependencies } from "../src/provider.js";
 import {
   fakeSdk,
@@ -1291,6 +1292,88 @@ describe("Run capacity", () => {
         expect(prompt.split(`"value-${n}"`)).toHaveLength(2);
     }
   });
+
+  const savings = { trimToolResults: true };
+  const long = (n: number) => {
+    const pad = "x".repeat(5000);
+    const text = `first-${n} ${pad} middle-${n} ${pad} last-${n}`;
+    return { ...result(n), content: [{ type: "text" as const, text }] };
+  };
+
+  it("sends unread results in full when a held call ends the Run", async () => {
+    const { name } = tools[1]!;
+    const { step, sdk } = open(
+      [],
+      { ROLLOVER_AT: 14 },
+      {
+        async wait(turn) {
+          if (turn.n) return { result: "done" };
+          const call = async (n: number) => {
+            await turn.delta({
+              type: "tool-call-started",
+              callId: `call-${n}`,
+              modelCallId: "m0",
+              toolCall: {
+                type: "mcp",
+                args: {
+                  providerIdentifier: "custom-user-tools",
+                  toolName: name,
+                  args: { n },
+                },
+              },
+            });
+            return turn.call(name, { n }, `call-${n}`);
+          };
+          held = () => void call(13).catch(() => {});
+          await Promise.all(range(13).map(call));
+          return new Promise(() => {});
+        },
+      },
+      undefined,
+      { savings },
+    );
+    let held = () => {};
+    const answer = (n: number) => ({ ...long(n), toolName: name });
+    expect(callsOf(await step())).toHaveLength(13);
+    held();
+    const late = await step(...range(13).map(answer));
+    expect(callsOf(late).map(({ id }) => id)).toEqual(["call-13"]);
+    expect((await step(answer(13))).stopReason).toBe("stop");
+    const { prompt } = sdk.turns[1]!;
+    for (const n of range(14)) expect(prompt).toContain(` middle-${n} `);
+  });
+
+  it.each([
+    ["nothing", "stop", ""],
+    ["a shortened result", "error", "(history)"],
+    ["a shortened result and steering", "error", "(restart)"],
+  ])(
+    "compares full results with %s changed",
+    async (change, stopReason, reason) => {
+      const batches = [range(13), [13], [14], [15]];
+      const pi = open([batches], {}, {}, undefined, { savings });
+      const old = long(12);
+      const parked = await exhaust(pi, batches.slice(0, 3), (n) =>
+        n === 12 ? old : long(n),
+      );
+      expect(callsOf(parked).map(({ id }) => id)).toEqual(["call-15"]);
+      const { transcript } = buildPrompt(
+        normalizeContext({ messages: pi.messages }),
+      );
+      expect(JSON.stringify(transcript)).toContain("middle-12");
+      expect(JSON.stringify(shortenOldResults(transcript, 4096))).not.toContain(
+        "middle-12",
+      );
+      if (change !== "nothing") {
+        const [part] = old.content;
+        part!.text = part!.text.replace("middle", "MIDDLE");
+      }
+      const steering = change.endsWith("steering") ? [user("adjust")] : [];
+      const reply = await pi.step(long(15), ...steering);
+      expect(reply.stopReason).toBe(stopReason);
+      expect(reply.errorMessage ?? "").toContain(reason);
+    },
+  );
 
   const over64 =
     "PI_CURSOR_SDK_MAX_CALLS=64, at least 65 requested in this Run";
