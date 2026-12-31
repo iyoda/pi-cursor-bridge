@@ -296,6 +296,21 @@ For a diagnosed continuation or replacement failure, `cursor-sdk-usage` and the 
 
 `performance.totalMs` runs from prompt preparation to bridge accounting, including payload hooks, completed park waits and synchronous cleanup, not deferred sweeps. Sums across overlapping attempts are **not** wall-clock session time. The report includes p50/p95 and sample counts. `parks` counts entries into park, including interrupted ones. `callbackWaitMs` holds up to 64 measured batch waits per attempt, one sample across grace and extension, not one per timer. An internal SDK summary is not a separate Pi send.
 
+The other `performance` fields are listed here. `null` means that the step did not run or was not measured, not that it took no time.
+
+| Field                 | Meaning                                                                                                                                                                               |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `promptMs`            | Building the prompt. Payload hooks are not included.                                                                                                                                  |
+| `schemaMs`            | Preparing the tool definitions that are registered with the SDK.                                                                                                                      |
+| `agentCreateMs`       | Creating the SDK Agent.                                                                                                                                                               |
+| `promptToFirstTextMs` | From the start of prompt preparation to the first non-empty SDK text delta. Rendering is not included.                                                                                |
+| `quietTimeout`        | Whether a quiet timer ended a wait for text that precedes a tool call.                                                                                                                |
+| `cancelMs`            | From the cancellation request to the end of the wait for it. This does not show that the cancellation succeeded.                                                                      |
+| `cleanupMs`           | Cleanup before the result is reported, including the cancellation. Do not add `cancelMs` to it. Later cleanup is not included.                                                        |
+| `cacheReadRatio`      | `cacheReadTokens / inputTokens` from SDK reports. It is `null` for an estimate, a missing report or zero input. To combine attempts, divide the sums instead of averaging the ratios. |
+
+`toolWaitMs` covers collecting the calls of a batch, not their execution by Pi. `parkMs` covers the wait for Pi's results, including approval prompts.
+
 Neither event contains prompts, tool arguments, tool names, or API keys. Payload sizes are not HTTP transfer sizes. Token counters are not billing records, and the plugin does not create a metrics file or send telemetry.
 
 ### Detailed SDK attempt trace
