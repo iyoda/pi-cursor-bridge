@@ -5,10 +5,10 @@ The provider ID remains **`cursor-sdk`**. The rename does not require migrating 
 
 **Upgrading from 0.1.x?** Version 0.2.0 changes tool handoff, historical results and text-only Agent reuse. See [migration and rollback](#upgrading-from-01x) and the [changelog](CHANGELOG.md).
 
-[Install](#requirements-and-startup) · [Authenticate](#authentication) · [Configuration](#configuration-and-defaults) · [Tool handoff and recovery](#tool-handoff-modes) · [Validation results](docs/live-validation-results.md)
+[Install](#requirements-and-startup) · [Authenticate](#authentication) · [Configuration](#configuration-and-defaults) · [Tool handoff and recovery](#tool-handoff-modes) · [Validation results](https://github.com/iyoda/pi-cursor-bridge/blob/master/docs/live-validation-results.md)
 
 See [CHANGELOG.md](CHANGELOG.md) for changes, [CONTRIBUTING.md](CONTRIBUTING.md) for development, [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) for participation, and [SECURITY.md](SECURITY.md) for vulnerability reports.
-The Cursor SDK is an agent SDK, not a model-inference API. This extension is a translation layer that keeps tool execution in Pi. See the [0.2.x provider contract](docs/architecture.md) for the current handoff rules.
+The Cursor SDK is an agent SDK, not a model-inference API. This extension is a translation layer that keeps tool execution in Pi. See the [0.2.x provider contract](https://github.com/iyoda/pi-cursor-bridge/blob/master/docs/architecture.md) for the current handoff rules.
 
 ## Requirements and startup
 
@@ -107,7 +107,7 @@ By default, `multi` keeps the SDK Run open while Pi executes tools. **To restore
 
 In cancel-and-replay mode, the bridge instead confirms cancellation before handing off the first batch to Pi. The next completion sends the updated history to a fresh Agent. If cancellation cannot be confirmed, no executable tool request is returned. If cancellation is confirmed but disposal fails, Pi can still receive the tool call.
 Workspace removal is best-effort; late SDK writes or process exit can leave files behind.
-See [architecture](docs/architecture.md) for the ownership and lifecycle rules.
+See [architecture](https://github.com/iyoda/pi-cursor-bridge/blob/master/docs/architecture.md) for the ownership and lifecycle rules.
 
 The Cursor SDK may also write conversation transcripts under `$CURSOR_DATA_DIR/projects` (default: `~/.cursor/projects`). The extension does not delete anything from this shared store. Treat transcripts and any leftover temporary workspace as private. To keep this extension's SDK data separate, set `CURSOR_DATA_DIR` to a dedicated private directory before starting Pi. If removing old records manually, verify they belong to your own runs first. See [SECURITY.md](SECURITY.md).
 
@@ -195,7 +195,7 @@ To try less reasoning during compaction or branch summarization without changing
 
 ## Tool handoff modes
 
-Set `PI_CURSOR_SDK_PARK_TOOL` before starting Pi. Restart after changing it. The new capacity defaults and large parallel batches have been tested offline only. See [earlier live results](docs/live-validation-results.md).
+Set `PI_CURSOR_SDK_PARK_TOOL` before starting Pi. Restart after changing it. The new capacity defaults and large parallel batches have been tested offline only. See [earlier live results](https://github.com/iyoda/pi-cursor-bridge/blob/master/docs/live-validation-results.md).
 
 - `0`: cancel and replay. Unrecognized explicit values also select this mode.
 - `1`: one tool per Run. A second or parallel call aborts this experiment.
@@ -203,7 +203,7 @@ Set `PI_CURSOR_SDK_PARK_TOOL` before starting Pi. Restart after changing it. The
 
 In `multi` and `1` modes, Pi receives the calls **without cancelling the Run**. SDK callbacks wait for the next matching Pi completion instead of replaying the conversation. `onPayload` sees the actual continuation: `{content, isError}` for one result or `[{id, result}, ...]` in capture order for several. Result delivery is all-or-nothing, but Pi tool execution is not transactional. **Do not blindly retry a side effect** if a later call fails. A duplicate ID, incomplete batch or exceeded limit stops the Run. A new call while Pi is executing waits for the next batch in `multi` and stops the Run in `1`. The Agent is disposed after the answer; reuse does not extend across user turns.
 
-Both continuation modes require a session ID, tools, a user turn and no forwarded output limit. With no active Run, a new user request without these prerequisites uses ordinary replay. There is one active reservation per extension. A competing provider request with another explicit session ID is rejected without cancelling the active owner. A session switch, incompatible history, credential, model, instructions, tool definitions, edited payload, SDK summary, interruption or competing same-session request invalidates the continuation. The idle deadline still applies while waiting for Pi. A completed Run reports its SDK total once. The cancelled Run’s observed usage is counted once on a verified replacement. With usage splitting enabled, a successful replacement moves that prior usage out of the context estimate even if it requests another tool. If the new Run has no report yet, Pi estimates from history as for any other parked tool request. If a request of the same session fails to continue or replace a parked Run, its error reply receives the observed usage once. This includes a tool limit error, an abort of that request, a failed payload hook, results that do not match and a tool that returned an image. The usage is omitted if you abort while Pi executes a tool. Accounting does not authorize a retry. Missing events can leave totals incomplete. See [measured trade-offs](docs/live-validation-results.md).
+Both continuation modes require a session ID, tools, a user turn and no forwarded output limit. With no active Run, a new user request without these prerequisites uses ordinary replay. There is one active reservation per extension. A competing provider request with another explicit session ID is rejected without cancelling the active owner. A session switch, incompatible history, credential, model, instructions, tool definitions, edited payload, SDK summary, interruption or competing same-session request invalidates the continuation. The idle deadline still applies while waiting for Pi. A completed Run reports its SDK total once. The cancelled Run’s observed usage is counted once on a verified replacement. With usage splitting enabled, a successful replacement moves that prior usage out of the context estimate even if it requests another tool. If the new Run has no report yet, Pi estimates from history as for any other parked tool request. If a request of the same session fails to continue or replace a parked Run, its error reply receives the observed usage once. This includes a tool limit error, an abort of that request, a failed payload hook, results that do not match and a tool that returned an image. The usage is omitted if you abort while Pi executes a tool. Accounting does not authorize a retry. Missing events can leave totals incomplete. See [measured trade-offs](https://github.com/iyoda/pi-cursor-bridge/blob/master/docs/live-validation-results.md).
 
 The local SDK can declare a count, finish generation, then report tools in the next step. The original count remains binding unless the new step independently identifies its MCP batch. For example, both 3 → 2 and 2 → 3 are possible. The second count must follow exactly that many MCP starts and precede all callbacks. The previous step must have no starts or callbacks, and the two steps must report distinct, nonempty model-call IDs. A changed listing arriving before the starts is rejected even if the callbacks later match it. This order is observed, not guaranteed by the SDK. Both counts are checked against the hard limits.
 
@@ -347,7 +347,7 @@ A rate limit hit while a run is in progress shows no details: the SDK reports ru
 
 Run `npm run check` to build and validate a temporary tarball offline. Follow with `npm run rehearse` to exercise the built extension with Pi. See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, the full offline suite and `npm run pack:check` to retain the archive.
 Tests replace the SDK boundary with fakes and do not perform billing, login, or real file-tool execution.
-Before using a real account, follow the [live validation checklist](docs/live-validation.md).
+Before using a real account, follow the [live validation checklist](https://github.com/iyoda/pi-cursor-bridge/blob/master/docs/live-validation.md).
 `examples/smoke-tools.ts` is for explicit loading only. Normal extension loading and CI do not load it.
 
 GitHub Actions checks Node.js 22.19.0, 24, and 26. Each job runs the test suite, exercises tool ownership through Pi CLI RPC with a fake SDK, checks the tarball, audits dependencies, and verifies that Pi can install, discover, and remove the packed extension without inference. Node 26 also runs all 15 offline rehearsals, including stress (`npm run rehearse -- --all`).
