@@ -22,7 +22,7 @@ Tests write SDK event sequences in the short notation that batch errors print, f
 
 Call `skipWaits()` from `tests/kit.ts` in a `describe` block or test file whose cases wait on deadlines or `~MS` pauses. It fakes `setTimeout`, `clearTimeout` and `performance`, and moves to the next timer once no file system or `setImmediate` work has been pending for 40 event loop turns. It does not see other real I/O, such as sockets or child processes, so do not use it for tests that depend on them. Under it, wait for a promise or a hook instead of polling with `vi.waitFor`, which can let an unrelated deadline fire first.
 
-After `npm run check`, use `npm run rehearse` for the baseline, multi, parallel, rollover and tool-change scenarios on the built extension. `npm run rehearse -- --all` runs the same 14 offline scenarios as Node 26 CI, including stress. Neither command accepts live mode or needs credentials. CI separately runs `npm audit` and the installation matrix; those can require registry access.
+After `npm run check`, use `npm run rehearse` for the baseline, multi, parallel, rollover and tool-change scenarios on the built extension. `npm run rehearse -- --all` runs the same 13 offline scenarios as Node 26 CI, including stress. Neither command accepts live mode or needs credentials. CI separately runs `npm audit` and the installation matrix; those can require registry access.
 
 The procedure for trying inference with a real account is the [live validation checklist](https://github.com/iyoda/pi-cursor-bridge/blob/master/docs/live-validation.md).
 Do not share API keys, conversation logs, or temporary workspaces.

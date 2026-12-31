@@ -35,7 +35,7 @@ export function readConfig(
     invalid?: T,
   ) => read(name, values[0], (raw) => values.find((v) => v === raw), invalid);
 
-  const parkTool = oneOf("PARK_TOOL", ["multi", "1", "0"], "0");
+  const parkTool = oneOf("PARK_TOOL", ["multi", "0"], "0");
   const summaryThinking = oneOf("SUMMARY_THINKING", [
     "inherit",
     "off",

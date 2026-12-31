@@ -408,7 +408,7 @@ export async function observeWithPi(
     grok = false,
     splitUsage = false,
     extend,
-    parkLoop = createParkLoop(true, readConfig(env).maxRollovers),
+    parkLoop = createParkLoop(readConfig(env).maxRollovers),
   }: {
     env?: Record<string, string | undefined>;
     execute?(n: number): unknown;
@@ -529,10 +529,7 @@ export function openChat(
       ]),
     ),
   );
-  const parkLoop = createParkLoop(
-    config.parkTool === "multi",
-    config.maxRollovers,
-  );
+  const parkLoop = createParkLoop(config.maxRollovers);
   const usages: Noted<"noteUsage"> = [];
   const provider = createCursorSdkRegistration({
     parkLoop,

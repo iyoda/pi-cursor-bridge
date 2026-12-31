@@ -30,7 +30,7 @@ const textOnly = ["text-full", "text-default"].includes(variant);
 const historical = ["tools-full", "tools-default"].includes(variant);
 const compareDefaults = textOnly || historical;
 assert.ok(
-  ["baseline", "park", "chain", "multi"].includes(variant) ||
+  ["baseline", "chain", "multi"].includes(variant) ||
     capacityProbe ||
     recovery ||
     compareDefaults ||
@@ -38,12 +38,7 @@ assert.ok(
 );
 const paired = endurance || variant === "chain" || variant === "multi";
 const park =
-  endurance ||
-  parallelBatch ||
-  variant === "park" ||
-  variant === "multi" ||
-  stress ||
-  historical;
+  endurance || parallelBatch || variant === "multi" || stress || historical;
 const rounds = stress ? 50 : textOnly ? 2 : 1,
   steps = endurance ? 12 : stress ? 3 : textOnly ? 0 : paired ? 2 : 1,
   width = stress || parallelBatch ? 2 : 1;
@@ -105,8 +100,7 @@ if (process.argv[3] !== "--worker") {
             !compareDefaults && {
               PI_CURSOR_SDK_TRIM_TOOL_RESULTS: "0",
               PI_CURSOR_SDK_REUSE_TEXT_AGENT: "0",
-              PI_CURSOR_SDK_PARK_TOOL:
-                variant === "multi" ? "multi" : park ? "1" : "0",
+              PI_CURSOR_SDK_PARK_TOOL: variant === "multi" ? "multi" : "0",
             }),
           CURSOR_API_KEY: live
             ? process.env.CURSOR_API_KEY

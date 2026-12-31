@@ -15,7 +15,6 @@ const parked = (reason: RunEnding["reason"], detail?: string) =>
 
 export function openRun(
   request: CompletionRequest,
-  multi: boolean,
   complete: Complete,
 ): CursorRun {
   const controller = new AbortController();
@@ -40,7 +39,6 @@ export function openRun(
   serve(request);
 
   const park: ParkClient = {
-    multi,
     invalidate(limit, reason, detail) {
       if (controller.signal.aborted) return;
       let error = interrupted();
@@ -84,7 +82,7 @@ export function openRun(
     pause(calls, text, due) {
       controller.signal.throwIfAborted();
       waiting = true;
-      turn.resolve({ calls: [...calls], text, rolloverDue: multi && due });
+      turn.resolve({ calls: [...calls], text, rolloverDue: due });
       return results.promise;
     },
   };

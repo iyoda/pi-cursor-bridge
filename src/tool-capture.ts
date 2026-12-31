@@ -156,7 +156,7 @@ export function createToolCapture(
     const extended = left(limits.mcpWaitMs);
     if (
       open() &&
-      park?.multi &&
+      park &&
       limits.mcpWaitMs > BATCH_GRACE_MS &&
       extended > 0 &&
       evidence.extendMcpWait()
@@ -180,7 +180,7 @@ export function createToolCapture(
         idle = calls.length === seen ? idle + 1 : 0;
         if (
           (idle === QUEUED_CAPTURE_TURNS || turn === QUEUED_CAPTURE_LIMIT) &&
-          (park?.multi || evidence.hasListing) &&
+          (park || evidence.hasListing) &&
           open() &&
           needsGrace()
         ) {
@@ -208,13 +208,9 @@ export function createToolCapture(
     const limit = limitFor(1);
     const late =
       toolCallId === undefined ? parked : capturedIds.has(toolCallId);
-    if (park && (late || limit || (!park.multi && capturedIds.size))) {
+    if (park && (late || limit)) {
       evidence.noteCall();
-      park.invalidate(
-        park.multi && !late ? limit : undefined,
-        "late-call",
-        evidence.detail,
-      );
+      park.invalidate(late ? undefined : limit, "late-call", evidence.detail);
       throw new Error("Duplicate, late, or excess Cursor tool request.");
     }
     const id = toolCallId ?? `pi-sdk-${randomUUID()}`;
@@ -239,7 +235,7 @@ export function createToolCapture(
   function observeBatch(update: InteractionUpdate) {
     const marker = update.type === "tool-call-started";
     const listing = update.type === "tool-requests-listed";
-    if (park?.multi && (parked || carried) && update.type === "step-started") {
+    if ((parked || carried) && update.type === "step-started") {
       const next = evidence.nextStep(update.stepId);
       if (next) {
         evidence = next;
@@ -251,17 +247,14 @@ export function createToolCapture(
       (startedIds.has(update.callId) || !evidence.canHold(update.toolCall));
     if (marker) startedIds.add(update.callId);
     evidence.observe(update);
-    const limit = park?.multi && (marker || listing) ? limitFor() : undefined;
+    const limit = park && (marker || listing) ? limitFor() : undefined;
     const state = evidence.status();
-    const mustStop = park?.multi
-      ? unexpected || evidence.contradictory
-      : marker || state !== "ready";
     if (textOnly && (marker || listing || update.type === "partial-tool-call"))
       park?.invalidate(undefined, "summary");
     else if (limit && listing && !parked && !calls.length)
       // The SDK can flush usage just after a listing.
       pendingLimit ??= setImmediate(() => park?.invalidate(limit));
-    else if (limit || (parked && mustStop))
+    else if (limit || (parked && (unexpected || evidence.contradictory)))
       park?.invalidate(
         limit,
         marker ? "late-marker" : "late-batch",

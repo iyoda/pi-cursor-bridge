@@ -74,7 +74,6 @@ export interface CursorRun {
 }
 
 export interface ParkClient {
-  multi: boolean;
   pause(
     calls: readonly CapturedCall[],
     text: string,

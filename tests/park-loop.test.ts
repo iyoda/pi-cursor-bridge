@@ -24,7 +24,6 @@ type Pi = ReturnType<typeof open>;
 type Ask = Parameters<Pi["ask"]>;
 type Settings = Parameters<typeof openChat>[1];
 
-const single = { PARK_TOOL: 1 };
 const oneCall = [[[0]]];
 const finished = ["send", "dispose"];
 const interrupted = ["send", "cancel", "dispose"];
@@ -89,7 +88,7 @@ async function exhaust({ step }: Pi, batches: number[][], answer = result) {
 describe("mismatched continuations", () => {
   type Parked = Awaited<ReturnType<typeof park>>;
   async function park(script?: Script, options?: Ask[1]) {
-    const pi = open(oneCall, single, script);
+    const pi = open(oneCall, {}, script);
     const controller = new AbortController();
     const { signal } = controller;
     const first = await pi.ask(pi.messages, { signal, ...options });
@@ -299,7 +298,7 @@ describe("mismatched continuations", () => {
         {
           async onPayload() {
             if (label.endsWith("late call"))
-              void pi.sdk.turns[0]!.call("read", {}, "late");
+              void pi.sdk.turns[0]!.call("read", {}, "call-0");
             else await cleaning.promise;
           },
         },
@@ -497,7 +496,7 @@ describe("mismatched continuations", () => {
   async function parkUnfinished(script?: Script, options?: Ask[1]) {
     const { first } = await park();
     const { finishing, textReuse } = holdReply(0);
-    const pi = open(oneCall, single, script, undefined, { textReuse });
+    const pi = open(oneCall, {}, script, undefined, { textReuse });
     const controller = new AbortController();
     const { signal } = controller;
     const opening = pi.ask(pi.messages, { signal, ...options });
@@ -763,21 +762,18 @@ describe("mismatched continuations", () => {
     expect(pi.sdk.log).toEqual(interrupted);
   });
 
-  it.each([{}, single])(
-    "continues an instruction that is followed by added tools, with %j",
-    async (settings) => {
-      const pi = open(oneCall, settings);
-      const asked = [...pi.messages, extra];
-      const first = await pi.ask(asked);
-      expect(first.stopReason).toBe("toolUse");
-      expect(pi.sdk.log).toEqual(["send"]);
-      expect(await pi.ask([...asked, first, result(0)])).toMatchObject({
-        stopReason: "stop",
-      });
-      expect(pi.answered()).toEqual([0]);
-      expect(pi.sdk.log).toEqual(finished);
-    },
-  );
+  it("continues an instruction that is followed by added tools", async () => {
+    const pi = open(oneCall);
+    const asked = [...pi.messages, extra];
+    const first = await pi.ask(asked);
+    expect(first.stopReason).toBe("toolUse");
+    expect(pi.sdk.log).toEqual(["send"]);
+    expect(await pi.ask([...asked, first, result(0)])).toMatchObject({
+      stopReason: "stop",
+    });
+    expect(pi.answered()).toEqual([0]);
+    expect(pi.sdk.log).toEqual(finished);
+  });
 
   it.each<[string, ...Ask[0]]>([
     ["nothing"],
@@ -787,7 +783,7 @@ describe("mismatched continuations", () => {
     "continues the tool results of another provider, followed by %s",
     async (_, ...update) => {
       const { first } = await park();
-      const pi = open(oneCall, single);
+      const pi = open(oneCall);
       const history: Ask[0] = [
         ...pi.messages,
         { ...first, provider: "other", model: "other" },
@@ -993,7 +989,7 @@ describe("mismatched continuations", () => {
 it.each([false, true])(
   "routes only the matching Pi delta to the SDK and returns a separate answer (error: %s)",
   async (isError) => {
-    const { step, ask, messages, received, sdk } = open(oneCall, single);
+    const { step, ask, messages, received, sdk } = open(oneCall);
     expect((await step()).stopReason).toBe("toolUse");
     expect(received).toEqual([]);
     expect(sdk.log).toEqual(["send"]);
@@ -1014,16 +1010,14 @@ it.each<[string, number[][], Settings?, Script?]>([
   [
     "a summary",
     [[0]],
-    single,
+    {},
     {
       async *stream() {
         yield { type: "summary", status: "completed" };
       },
     },
   ],
-  ["a parallel call when parking one", [[0, 1]], single],
-  ["a parallel call with the same ID", [[0, 0]], single],
-  ["a repeated ID after a resume when parking one", [[0], [0]], single],
+  ["a parallel call with the same ID", [[0, 0]]],
   ["a repeated ID after a resume", [[0], [0]]],
 ])("fails closed on %s", async (_, batches, settings, script) => {
   const { step, answered, sdk } = open([batches], settings, script);
@@ -1036,7 +1030,7 @@ it.each<[string, number[][], Settings?, Script?]>([
 });
 
 it("cancels a reserved continuation when two Pi results race", async () => {
-  const { step, ask, messages, received, sdk } = open(oneCall, single);
+  const { step, ask, messages, received, sdk } = open(oneCall);
   await step();
   messages.push(result(0));
   const hook = gate();
@@ -1052,7 +1046,7 @@ it("cancels a reserved continuation when two Pi results race", async () => {
 it.each(["aborted", "error"])(
   "keeps the owner alive when a different session is %s",
   async (stopReason) => {
-    const { step, ask, answered, sdk } = open(oneCall, single);
+    const { step, ask, answered, sdk } = open(oneCall);
     await step();
     const side = await ask([user("run the fixture")], {
       sessionId: "foreign",
@@ -1067,12 +1061,16 @@ it.each(["aborted", "error"])(
 
 it("does not dispatch a replacement if the session changes during cancellation", async () => {
   const cancelling = gate();
-  const { step, parkLoop, received, sdk } = open(oneCall, single, {
-    async cancel(turn) {
-      await cancelling.pass();
-      turn.status = "cancelled";
+  const { step, parkLoop, received, sdk } = open(
+    oneCall,
+    {},
+    {
+      async cancel(turn) {
+        await cancelling.pass();
+        turn.status = "cancelled";
+      },
     },
-  });
+  );
   await step();
   const reply = step(result(0), user("adjust"));
   await cancelling.reached;

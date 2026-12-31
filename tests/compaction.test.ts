@@ -29,7 +29,7 @@ async function withSummaries(
   automatic = false,
 ) {
   const summary = route({ summaryThinking: "low" });
-  const parkLoop = createParkLoop(true);
+  const parkLoop = createParkLoop();
   const textReuse = createTextReuse(1000);
   const prepare = vi.spyOn(parkLoop, "prepare");
   const begin = vi.spyOn(textReuse, "begin");

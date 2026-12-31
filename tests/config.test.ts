@@ -150,7 +150,7 @@ it.each<
   [
     "only recognized invalid settings, with conservative fallbacks",
     {
-      PARK_TOOL: "invalid",
+      PARK_TOOL: "1",
       REUSE_TEXT_AGENT: "yes",
       SUMMARY_THINKING: "high",
       TRACE: "true",
