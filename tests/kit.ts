@@ -143,7 +143,7 @@ export function* trail(
       ) ?? [];
     const number = event === "call" ? "call" : "start";
     const completed = event === "done" || event === "failed";
-    const n = Number(arg ?? id ?? numbers[number] - (completed ? 1 : 0));
+    const n = Number(arg ?? id ?? numbers[number] - (completed ? 1 : 0)) || 0;
     const callId = id && isNaN(Number(id)) ? id : `id-${id ?? n}`;
     if (event === "step")
       yield update({

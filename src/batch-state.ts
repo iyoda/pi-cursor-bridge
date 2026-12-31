@@ -46,6 +46,7 @@ export function createBatchState(
   { events, late }: Trail = { events: [] },
 ) {
   const started = new Map<string, ToolCall>();
+  const startedBy = new Map<string, string>();
   const callbacks = new Map<
     string,
     { wireName: string; args: Record<string, unknown> }
@@ -55,6 +56,7 @@ export function createBatchState(
   let rejected = 0;
   let needsStarts = false;
   let followed = false;
+  let sealed = false;
   let changed: string | undefined;
   let listed: number | undefined;
   let plan: number | undefined;
@@ -222,6 +224,7 @@ export function createBatchState(
 
   // The SDK answers a call to a tool that Pi did not offer without a callback.
   function unknownCall(id: string) {
+    if (late || sealed || phase === "continued") return;
     const tool = started.get(id);
     if (tool?.type !== "mcp" || !isCustomMcp(tool) || callbacks.has(id)) return;
     const { toolName, args = {} } = tool.args;
@@ -237,7 +240,7 @@ export function createBatchState(
       !call ||
       completed?.type !== "mcp" ||
       completed.result?.status !== "error" ||
-      modelCallId !== markerId ||
+      modelCallId !== startedBy.get(id) ||
       !isDeepStrictEqual(completed.args, started.get(id)!.args)
     )
       return false;
@@ -467,16 +470,14 @@ export function createBatchState(
           note("usage");
           completionId = sameId(completionId, update.modelCallId);
           stepCompletionId = sameId(stepCompletionId, update.modelCallId);
-          if (
-            phase === "open" ||
-            (phase === "continued" && rejected === started.size)
-          )
-            phase = "reported";
+          if (phase === "open") phase = "reported";
+          sealed ||= started.size > 0;
           return;
         }
         case "step-started":
           return startStep(update.stepId);
         case "step-completed":
+          sealed ||= started.size > 0;
           return endStep(update.stepId);
         case "tool-requests-listed":
           return list(update.callCount);
@@ -487,7 +488,10 @@ export function createBatchState(
           const previous = started.get(callId);
           if (previous && !isDeepStrictEqual(previous, toolCall))
             conflict ??= "unverified-tools";
-          else started.set(callId, toolCall);
+          else {
+            started.set(callId, toolCall);
+            startedBy.set(callId, modelCallId);
+          }
           if (phase === "awaiting-marker") phase = "continued";
         }
       }

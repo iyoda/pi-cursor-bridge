@@ -259,13 +259,15 @@ export function createToolCapture(
     const unexpected =
       marker &&
       (startedIds.has(update.callId) || !evidence.canHold(update.toolCall));
-    const reused = marker && rejectedIds.has(update.callId);
-    conflictingCall ||= reused;
+    let reused = marker && rejectedIds.has(update.callId);
     if (marker) startedIds.add(update.callId);
     const before = evidence.rejected;
     evidence.observe(update);
-    if (update.type === "tool-call-completed" && evidence.rejected > before)
+    if (update.type === "tool-call-completed" && evidence.rejected > before) {
+      reused = capturedIds.has(update.callId);
       rejectedIds.add(update.callId);
+    }
+    conflictingCall ||= reused;
     const limit = park && (marker || listing) ? limitFor() : undefined;
     const state = evidence.status();
     if (textOnly && (marker || listing || update.type === "partial-tool-call"))

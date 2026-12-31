@@ -208,9 +208,7 @@ export async function runCompletion(
   }
   if (capture.conflictingCall) {
     recordFailure(attempt);
-    throw new Error(
-      "Cursor reused a tool call ID with conflicting calls; no tools were handed off.",
-    );
+    throw reusedId();
   }
   const { calls, preamble: text } = capture;
   const reported = sumModelCallUsage(modelCalls);
@@ -219,6 +217,11 @@ export async function runCompletion(
   record(attempt, "tool-capture", source, usage);
   return { calls: [...calls], ...(text && { text }), usage };
 }
+
+const reusedId = () =>
+  new Error(
+    "Cursor reused a tool call ID with conflicting calls; no tools were handed off.",
+  );
 
 function agentOptions(
   { apiKey, model, tools }: CompletionRequest,
@@ -323,6 +326,7 @@ async function drive(
     signal.throwIfAborted();
   }
   checkBatch(result);
+  if (capture.conflictingCall) throw reusedId();
   return {
     calls: [],
     text: capture.fullText(result.result),

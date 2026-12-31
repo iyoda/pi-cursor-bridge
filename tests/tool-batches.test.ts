@@ -402,8 +402,13 @@ const unknownRows: Row[] = [
     2,
   ],
   [
-    "in a planned dispatch",
-    "step/list:2/usage:a/end/step/mcp/mcp*:x/list:2/call/failed*:x",
+    "beside a call of another model call",
+    "step/mcp:0@a/mcp*:x@b/list:2/call/failed*:x@b",
+    1,
+  ],
+  [
+    "before a call of another model call",
+    "step/mcp*:x@b/failed*:x@b/mcp:0@a/list:2/call",
     1,
   ],
   ["alone before a call", `${alone("x")}/step/mcp:0/list:1/call`, 1],
@@ -413,22 +418,6 @@ const unknownRows: Row[] = [
     2,
   ],
   ["alone before the reply", `${alone("x")}/step`, 0],
-  [
-    "beside a call in a planned dispatch with another completion",
-    "step/list:2/usage:a/end/step/mcp/mcp*:x/list:2/call/failed*:x/usage:b",
-    0,
-    ["multiple-completions; "],
-  ],
-  [
-    "alone in a planned dispatch before the reply",
-    "step/list:1/usage:a/end/step/mcp*:x/list:1/failed*:x/usage:b/end",
-    0,
-  ],
-  [
-    "alone in a planned dispatch before a call",
-    "step/list:1/usage:a/end/step/mcp*:x/list:1/failed*:x/usage:b/end/step/mcp:0@c/list:1/call",
-    1,
-  ],
   [
     "alone before a Pi tool that fails without a call",
     `${alone("x")}/step/mcp:0/mcp:1/list:2/call/failed:1`,
@@ -487,16 +476,52 @@ const unknownRows: Row[] = [
 ];
 const withheldRows: Row[] = [
   [
+    "an error after the usage of its step",
+    "step/mcp/mcp*:x/list:2/call/usage/failed*:x/end",
+    0,
+    ["missing-callbacks; "],
+  ],
+  [
+    "an error after the end of its step",
+    "step/mcp/mcp*:x/list:2/call/end/failed*:x",
+    0,
+    ["missing-callbacks; "],
+  ],
+  [
+    "a dispatch",
+    "step/list:2/usage:a/end/step/mcp/mcp*:x/list:2/call/failed*:x",
+    0,
+    ["missing-callbacks; "],
+  ],
+  [
+    "a dispatch with fewer calls",
+    "step/list:3/usage:a/end/step/mcp:0@b/mcp*:x@b/failed*:x@b/list:2/call",
+    0,
+    ["missing-callbacks; "],
+  ],
+  [
+    "a dispatch before a start in the next step",
+    "step/list:2/usage:a/end/step/mcp*:x@b/failed*:x@b/call:0/usage:a/end/step/mcp:0@b",
+    0,
+    ["step-boundary; "],
+  ],
+  [
+    "a dispatch in two steps",
+    "step/list:2/usage:a/end/step/mcp*:x@b/failed*:x@b/usage:b/end/step/mcp*:y@b/failed*:y@b/usage:c/end/step/mcp:0/call:0",
+    0,
+    ["step-boundary; "],
+  ],
+  [
     "an error in the next step",
     "step/mcp/mcp*:x/list:2/call/usage/end/step/failed*:x",
     0,
-    ["missing-marker; ", "captured=1, rejected=1; "],
+    ["missing-marker; ", "captured=1; "],
   ],
   [
     "an error in the next step without a call",
     "step/mcp*:x/list:1/usage/end/step/failed*:x/usage:b/end/finish",
     0,
-    ["missing-marker; ", "captured=0, rejected=1; "],
+    ["missing-marker; ", "captured=0; "],
   ],
   [
     "an error in the next step between its calls",
@@ -514,7 +539,7 @@ const withheldRows: Row[] = [
     "an error in the next step between crossed calls",
     "step/mcp:0/mcp*:x/call:1/usage/end/step/failed*:x/mcp:1/call:0",
     0,
-    ["unverified-tools; "],
+    ["missing-callbacks; "],
   ],
   [
     "an error two steps later",
@@ -907,15 +932,37 @@ const held: [
     2,
     "parked/late-call; ",
   ],
-  ["an unknown tool", pair, "mcp*:x/failed*:x", "", 2],
-  ["an unknown tool beside a call", pair, "mcp:2/mcp*:x/call/failed*:x", "", 3],
   [
-    "an unknown tool that fails after the results",
+    "an unknown tool",
     pair,
-    "mcp*:x",
-    "&/~300/failed*:x/stay",
+    "mcp*:x/failed*:x",
+    "",
     2,
-    "ambiguous-handoff",
+    "missing-callbacks; listed=none, started=3, captured=2; ",
+  ],
+  [
+    "an unknown tool with text around its error",
+    `step/${pair}`,
+    "usage/end/step/mcp*:x",
+    "~25/text/failed*:x/usage:b/end/step/text",
+    2,
+    "missing-callbacks; ",
+  ],
+  [
+    "an unknown tool and a repeated start",
+    `step/${pair}`,
+    "usage/end/step/mcp:2/mcp*:x/call:2",
+    "~20/failed*:x/usage:b/end/step/mcp:2/call:cb=2",
+    2,
+    "unverified-tools; ",
+  ],
+  [
+    "an unknown tool and calls crossed over two steps",
+    `step/${pair}`,
+    "usage/end/step/mcp:2@b/mcp:4@b/mcp*:x@b/failed*:x@b/call:3/usage:b/end",
+    "step/mcp:3@c/call:2/call:4",
+    2,
+    "missing-callbacks; ",
   ],
   [
     "an unknown tool that never fails",
@@ -924,31 +971,6 @@ const held: [
     "&/stay",
     2,
     "missing-callbacks; listed=none, started=3, captured=2; ",
-  ],
-  [
-    "an unknown tool alone in the next step",
-    `step/${pair}`,
-    "usage/end/step/mcp*:x/failed*:x/usage/end/step/mcp:2/call",
-    "",
-    3,
-  ],
-  [
-    "an unknown tool after the last call the Run allows",
-    pair,
-    "mcp*:x/failed*:x",
-    "",
-    2,
-    ,
-    { MAX_CALLS: "3", ROLLOVER_AT: "3", MAX_ROLLOVERS: "0" },
-  ],
-  [
-    "an unknown tool over the Run limit",
-    pair,
-    "mcp*:x/failed*:x/mcp*:y",
-    "",
-    2,
-    "parked/capacity; missing-callbacks; listed=none, started=4, captured=2, rejected=1; ",
-    { MAX_CALLS: "3", ROLLOVER_AT: "3", MAX_ROLLOVERS: "0" },
   ],
   [
     "a call over the Run limit",
@@ -992,6 +1014,7 @@ describe("late while Pi executes", () => {
                 },
                 open: late.open,
                 stay: never,
+                text: () => turn.text("text"),
                 returned: async () => {
                   while (!turn.returned.length) await nextTurn();
                 },
@@ -1148,6 +1171,7 @@ it.each([
 it.each([
   ["call", `${alone("x")}/step/mcp:0/call:x=0`],
   ["start", `${alone("x")}/step/mcp:x=0/call`],
+  ["repeated unknown tool", `${alone("x")}/${alone("x")}/step`],
 ])("stops a %s that reuses the ID of an unknown tool", async (_, trail) => {
   await observeWithPi(
     { wait: (turn) => turn.play(trail) },
@@ -1158,6 +1182,40 @@ it.each([
       expect(sdk.count("cancel")).toBe(1);
       expect(last.stopReason).toBe("error");
       expect(last.errorMessage).toContain("continuation invalidated");
+    },
+  );
+});
+
+it("stops an unknown tool that reuses the ID of an earlier call", async () => {
+  await observeWithPi(
+    {
+      wait: (turn) =>
+        turn.play("step/mcp/call/&/usage/end/step/mcp*:0/failed*:0/mcp:1/call"),
+    },
+    {},
+    ({ sdk, last, executed }) => {
+      expect(executed).toEqual([0]);
+      expect(sdk.count("send")).toBe(1);
+      expect(last.stopReason).toBe("error");
+      expect(last.errorMessage).toContain("late-batch");
+    },
+  );
+});
+
+it("stops a reply after a reused ID without a kept Run", async () => {
+  await observeWithPi(
+    {
+      wait: async (turn) => {
+        await turn.play(`${alone("x")}/${alone("x")}/step`);
+        await turn.text("A");
+        return { result: "A" };
+      },
+    },
+    { deps: { parkLoop: undefined } },
+    ({ sdk, last }) => {
+      expect(sdk.count("send")).toBe(1);
+      expect(last.stopReason).toBe("error");
+      expect(last.errorMessage).toContain("reused a tool call ID");
     },
   );
 });
