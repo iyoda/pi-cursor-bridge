@@ -42,7 +42,6 @@ import {
   type AttemptHooks,
 } from "./attempt-observer.js";
 import { createSummaryWatch } from "./summary-watch.js";
-export type { SendMetrics } from "./attempt-observer.js";
 
 export interface CompletionDependencies extends AttemptHooks {
   createAgent(options: AgentOptions): Promise<BridgeAgent>;

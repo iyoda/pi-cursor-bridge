@@ -169,6 +169,24 @@ describe("Cursor usage savings", () => {
     expect(disabled.sent.tools).toEqual([]);
   });
 
+  it("can place the tools before the transcript without changing the content", async () => {
+    const { sent } = await request();
+    const { sent: stable } = await request({ stablePrefix: true });
+    const [json, ...notes] = sent.prompt.split("\n");
+    const [stableJson, ...stableNotes] = stable.prompt.split("\n");
+    expect(JSON.parse(stableJson!)).toEqual(JSON.parse(json!));
+    expect(Object.keys(JSON.parse(json!))).toEqual([
+      "instructions",
+      "transcript",
+      "tools",
+    ]);
+    expect(stableNotes).toEqual(notes);
+    expect(Object.keys(JSON.parse(stableJson!)).slice(-2)).toEqual([
+      "tools",
+      "transcript",
+    ]);
+  });
+
   it("uses Pi's native retry and model-specific compaction settings", () => {
     const example = JSON.parse(
       readFileSync(

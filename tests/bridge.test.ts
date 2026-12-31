@@ -181,12 +181,11 @@ describe("finished runs", () => {
     await complete(sdk, { tools: [mutable] });
     field.type = "number";
     await complete(sdk, { tools: [mutable] });
-    expect(
-      sdk.agents.map(({ local }) => local!.customTools!.read!.inputSchema),
-    ).toEqual(
+    expect(sdk.agents.map(({ local }) => local!.customTools!.read)).toEqual(
       ["string", "number"].map((type) => ({
-        type: "object",
-        properties: { field: { type } },
+        description: mutable.description,
+        inputSchema: { type: "object", properties: { field: { type } } },
+        execute: expect.any(Function),
       })),
     );
   });
@@ -225,7 +224,10 @@ describe("attempt metrics", () => {
     const request = {
       prompt,
       promptBreakdown: null,
-      tools: [{ ...tool("private-tool"), description: "private-description" }],
+      tools: ["private-tool", "private-other"].map((name) => ({
+        ...tool(name),
+        description: "private-description",
+      })),
     };
     const sdk = hello({
       send: () => Promise.reject(new Error("private-error")),
@@ -240,7 +242,7 @@ describe("attempt metrics", () => {
       sdkCustomToolsJsonBytes: Buffer.byteLength(
         JSON.stringify(sdk.agents[0]!.local!.customTools),
       ),
-      toolCount: 1,
+      toolCount: 2,
     });
     expect(attempt).toEqual({
       attemptId: expect.any(String),

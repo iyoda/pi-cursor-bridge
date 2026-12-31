@@ -8,7 +8,7 @@ import type {
 import { randomUUID } from "node:crypto";
 import type { TokenUsage } from "@cursor/sdk";
 
-export interface SendMetrics {
+interface SendMetrics {
   promptBytes: number;
   promptBreakdown: PromptBreakdown | null;
   sdkCustomToolsJsonBytes: number;
