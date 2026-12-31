@@ -39,11 +39,11 @@ function count(n: number | undefined) {
   return n > MAX_WIDTH ? "over-64" : String(n);
 }
 
-type Trail = { events: string[]; late?: string[]; step?: number };
+type Trail = { events: string[]; late?: string[] };
 
 export function createBatchState(
   toolNames: ReadonlySet<string>,
-  { events, late, step }: Trail = { events: [] },
+  { events, late }: Trail = { events: [] },
 ) {
   const started = new Map<string, ToolCall>();
   const callbacks = new Map<
@@ -58,6 +58,7 @@ export function createBatchState(
   let changed: string | undefined;
   let listed: number | undefined;
   let plan: number | undefined;
+  let step: number | undefined;
   let conflict: BatchIssue | undefined;
   let extended = false;
   let listedAfterStarts = false;
@@ -230,13 +231,14 @@ export function createBatchState(
   const awaitsRejection = () =>
     started.size > captured &&
     [...started.keys()].filter(unknownCall).length === started.size - captured;
-  function rejects(id: string, completed: ToolCall) {
+  function rejects(id: string, completed: ToolCall, modelCallId: string) {
     const call = unknownCall(id);
     if (
       !call ||
       completed?.type !== "mcp" ||
       completed.result?.status !== "error" ||
-      completed.args?.toolName !== call.wireName
+      modelCallId !== markerId ||
+      !isDeepStrictEqual(completed.args, started.get(id)!.args)
     )
       return false;
     callbacks.set(id, call);
@@ -427,11 +429,6 @@ export function createBatchState(
         followed = true;
       }
     },
-    // The error for an unknown tool can open the step after its own.
-    afterRejection() {
-      if (followed && !issue())
-        return createBatchState(toolNames, { events, late, step });
-    },
     // Without starts for the handed-off calls, a start can be one of theirs.
     canHold: (tool: ToolCall) =>
       isCustomMcp(tool) && (!handed || started.size > 0),
@@ -458,8 +455,8 @@ export function createBatchState(
         case "partial-tool-call":
           return note("partial");
         case "tool-call-completed": {
-          const { callId, toolCall } = update;
-          if (rejects(callId, toolCall)) return note("rejected");
+          const { callId, toolCall, modelCallId } = update;
+          if (rejects(callId, toolCall, modelCallId)) return note("rejected");
           return note(
             toolCall?.type === "mcp" && toolCall.result?.status === "error"
               ? "failed"

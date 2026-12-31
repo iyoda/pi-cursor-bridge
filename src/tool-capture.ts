@@ -28,6 +28,7 @@ export function createToolCapture(
   const offered = new Set(wireNames);
   const capturedIds = new Map<string, CapturedCall>();
   const startedIds = new Set<string>();
+  const rejectedIds = new Set<string>();
   const modelCalls = new Map<string, Omit<TokenUsage, "totalTokens">>();
   let accepting = true;
   let textOnly = false;
@@ -36,7 +37,6 @@ export function createToolCapture(
   let conflictingCall = false;
   let repeatedModelCall = false;
   let pendingDeltas = 0;
-  let rejected = 0;
   let pendingLimit: ReturnType<typeof setImmediate> | undefined;
   let wakeBatch: ((end: CallbackWait["end"]) => void) | undefined;
   let wakePreamble = () => {};
@@ -49,7 +49,7 @@ export function createToolCapture(
   let evidence = createBatchState(offered);
   let wait: { start: number; result?: CallbackWait } | undefined;
   let preamble: string;
-  // The SDK's final text holds only what follows the last completed tool.
+  // The SDK's final text holds only what follows the last thinking or tool.
   let earlierText: string;
   let textSplit: boolean;
   let preambleOpen: boolean;
@@ -77,15 +77,19 @@ export function createToolCapture(
       verified + evidence.announced - evidence.handed,
       calls.length + added,
     );
-    if (capturedIds.size + rejected - calls.length + width > limits.maxCalls)
+    if (
+      capturedIds.size + rejectedIds.size - calls.length + width >
+      limits.maxCalls
+    )
       return limits.maxCalls;
   }
   const needsGrace = (state = evidence.status()) =>
     state === "missing" || (state === "ready" && evidence.narrowed);
+  const canExtend = () => park !== undefined || evidence.awaitsRejection;
   function wakeIfSettled(state = evidence.status()) {
     if (
       evidence.extended
-        ? state !== "missing" || !evidence.hasPendingMcp()
+        ? state !== "missing" || !evidence.hasPendingMcp() || !canExtend()
         : !needsGrace(state)
     )
       wakeBatch?.(state === "missing" ? "ineligible" : state);
@@ -161,14 +165,13 @@ export function createToolCapture(
     const extended = left(limits.mcpWaitMs);
     if (
       open() &&
-      (park || evidence.awaitsRejection) &&
+      canExtend() &&
       limits.mcpWaitMs > BATCH_GRACE_MS &&
       extended > 0 &&
       evidence.extendMcpWait()
     )
       await pause(extended);
   }
-  const settledWithoutCalls = () => open() && !calls.length && evidence.settled;
   async function collectBatch() {
     collecting = true;
     observer.start("toolWait");
@@ -191,13 +194,12 @@ export function createToolCapture(
           needsGrace()
         ) {
           await waitForCallbacks();
-          if (calls.length !== seen) idle = 0;
+          if (calls.length !== seen || wait?.result?.end === "ready") idle = 0;
         }
       }
     } finally {
       observer.stop("toolWait");
-      collecting = !settledWithoutCalls();
-      if (collecting) handoff.resolve(undefined);
+      handoff.resolve(undefined);
     }
   }
 
@@ -213,8 +215,10 @@ export function createToolCapture(
       throw new Error("Cursor run is text only.");
     }
     const limit = limitFor(1);
+    const reused = toolCallId !== undefined && rejectedIds.has(toolCallId);
+    conflictingCall ||= reused;
     const late =
-      toolCallId === undefined ? parked : capturedIds.has(toolCallId);
+      toolCallId === undefined ? parked : reused || capturedIds.has(toolCallId);
     if (park && (late || limit)) {
       evidence.noteCall();
       park.invalidate(late ? undefined : limit, "late-call", evidence.detail);
@@ -243,7 +247,7 @@ export function createToolCapture(
     const marker = update.type === "tool-call-started";
     const listing = update.type === "tool-requests-listed";
     if (
-      (parked || carried || evidence.settled || evidence.awaitsRejection) &&
+      (parked || carried || evidence.settled) &&
       update.type === "step-started"
     ) {
       const next = evidence.nextStep(update.stepId);
@@ -255,18 +259,13 @@ export function createToolCapture(
     const unexpected =
       marker &&
       (startedIds.has(update.callId) || !evidence.canHold(update.toolCall));
+    const reused = marker && rejectedIds.has(update.callId);
+    conflictingCall ||= reused;
     if (marker) startedIds.add(update.callId);
     const before = evidence.rejected;
     evidence.observe(update);
-    if (evidence.rejected > before) {
-      rejected += evidence.rejected - before;
-      textSplit = true;
-      const next = evidence.afterRejection();
-      if (next) {
-        evidence = next;
-        verified = calls.length;
-      }
-    }
+    if (update.type === "tool-call-completed" && evidence.rejected > before)
+      rejectedIds.add(update.callId);
     const limit = park && (marker || listing) ? limitFor() : undefined;
     const state = evidence.status();
     if (textOnly && (marker || listing || update.type === "partial-tool-call"))
@@ -274,18 +273,17 @@ export function createToolCapture(
     else if (limit && listing && !parked && !calls.length)
       // The SDK can flush usage just after a listing.
       pendingLimit ??= setImmediate(() => park?.invalidate(limit));
-    else if (limit || (parked && (unexpected || evidence.contradictory)))
+    else if (
+      limit ||
+      reused ||
+      (parked && (unexpected || evidence.contradictory))
+    )
       park?.invalidate(
         limit,
         marker ? "late-marker" : "late-batch",
         evidence.detail,
       );
     wakeIfSettled(state);
-    if (carried && settledWithoutCalls()) {
-      carried = false;
-      wait = undefined;
-      preambleOpen = true;
-    }
     if (!collecting || !preambleOpen) return;
     if (marker) closePreamble();
     else restartQuiet();
@@ -345,7 +343,7 @@ export function createToolCapture(
       const results = park!.pause(
         calls,
         preamble,
-        capturedIds.size + rejected >= limits.rolloverAt,
+        capturedIds.size + rejectedIds.size >= limits.rolloverAt,
       );
       evidence.handOff();
       executing = pending;
@@ -427,6 +425,11 @@ export function createToolCapture(
           hookFailed = true;
           throw error;
         }
+        if (
+          update.type === "thinking-delta" ||
+          update.type === "tool-call-completed"
+        )
+          textSplit = true;
         if (text && update.type === "text-delta") {
           if (textSplit) earlierText = preamble;
           textSplit = false;
