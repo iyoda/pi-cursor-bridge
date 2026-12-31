@@ -7,7 +7,7 @@ import type {
   TokenUsage,
 } from "@cursor/sdk";
 import type { Tool } from "@earendil-works/pi-ai";
-import type { CapacityLimit, RunCapacity } from "./run-capacity.js";
+import type { RunCapacity } from "./run-capacity.js";
 
 export interface PromptBreakdown {
   instructionsBytes: number;
@@ -81,11 +81,7 @@ export interface ParkClient {
     rolloverDue: boolean,
   ): Promise<SDKCustomToolResult[]>;
   readonly ending?: RunEnding;
-  invalidate(
-    limit?: CapacityLimit,
-    reason?: Invalidation,
-    detail?: string,
-  ): void;
+  invalidate(limit?: number, reason?: Invalidation, detail?: string): void;
   failPending(reason: RunLoss, usage?: TokenUsage): void;
   recordUsage(usage: TokenUsage): void;
   confirmCancellation(): void;
@@ -107,8 +103,7 @@ export interface CompletionRequest {
   tools: Tool[];
   signal?: AbortSignal;
   timeoutMs?: number;
-  cleanupTimeoutMs?: number;
-  captureLimits?: RunCapacity & { preambleQuietMs: number; mcpWaitMs?: number };
+  captureLimits?: RunCapacity & { mcpWaitMs: number };
   onDelta?: (
     event: Parameters<NonNullable<DeltaHandler>>[0],
     sdkSignal?: AbortSignal,

@@ -39,9 +39,6 @@ describe("deadline primitives", () => {
       await expect(
         runCompletion({ ...request, timeoutMs: ms }, deps),
       ).rejects.toThrow(/Deadline values/);
-      await expect(
-        runCompletion({ ...request, cleanupTimeoutMs: ms }, deps),
-      ).rejects.toThrow(/Deadline values/);
       expect(deps.createAgent).not.toHaveBeenCalled();
     },
   );

@@ -1251,26 +1251,10 @@ describe("Run capacity", () => {
     ["32 calls", {}, [[range(32)], []], []],
     ["64 calls", {}, [[range(64)], []], []],
     [
-      "no reservation for an explicit batch cap",
-      { MAX_BATCH: 5, ROLLOVER_AT: 4, MAX_CALLS: 6 },
+      "an explicit threshold",
+      { ROLLOVER_AT: 4, MAX_CALLS: 6 },
       [[range(2), range(3, 2)], []],
       [0, 1],
-    ],
-    [
-      "the 0.2.4 reserve for paired explicit caps",
-      { MAX_BATCH: 8, MAX_CALLS: 32 },
-      [
-        [
-          range(2),
-          range(4, 2),
-          range(6, 6),
-          range(4, 12),
-          range(8, 16),
-          range(5, 24),
-        ],
-        [range(4, 29)],
-      ],
-      [...range(24), ...range(4, 29)],
     ],
     [
       "room for the next batch under a small Run cap",
@@ -1399,21 +1383,7 @@ describe("Run capacity", () => {
       { MAX_CALLS: 1 },
       [[[0]], [[1]], [[2]], [[3]]],
       [4],
-      "PI_CURSOR_SDK_MAX_CALLS=1",
-    ],
-    [
-      "a batch over its cap",
-      { MAX_BATCH: 1 },
-      [[]],
-      [0, 1],
-      "PI_CURSOR_SDK_MAX_BATCH=1, at least 2 requested in this batch",
-    ],
-    [
-      "a later batch over its cap",
-      { MAX_BATCH: 2 },
-      [[[0]]],
-      [1, 2, 3],
-      "PI_CURSOR_SDK_MAX_BATCH=2",
+      "PI_CURSOR_SDK_MAX_CALLS=1, at least 2 requested in this Run",
     ],
   ])("withholds %s", async (_, settings, runs, excess, message) => {
     const last = runs.at(-1)!;
@@ -1427,7 +1397,7 @@ describe("Run capacity", () => {
   });
 
   it("does not add capacity settings to the model prompt", async () => {
-    const custom = { MAX_BATCH: 9, ROLLOVER_AT: 17, MAX_CALLS: 40 };
+    const custom = { ROLLOVER_AT: 17, MAX_CALLS: 40 };
     const [standard, changed] = [open(oneCall), open(oneCall, custom)];
     for (const pi of [standard, changed]) await exhaust(pi, [[0]]);
     const prompts = ({ sdk }: Pi) => sdk.turns.map(({ prompt }) => prompt);
@@ -1446,7 +1416,10 @@ describe("usage of retired Runs", () => {
   ];
 
   it("counts each model call once and adds the final Run totals", async () => {
-    const { step, usages } = open([[[0], [1]]], { MAX_CALLS: 2, MAX_BATCH: 1 });
+    const { step, usages } = open([[[0], [1]]], {
+      MAX_CALLS: 2,
+      ROLLOVER_AT: 2,
+    });
     expect((await step()).usage.totalTokens).toBe(0);
     expect((await step(result(0))).usage.totalTokens).toBe(0);
     expect((await step(result(1))).usage).toMatchObject({

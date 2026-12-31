@@ -106,7 +106,6 @@ export default function cursorSdkExtension(pi: ExtensionAPI): void {
         runCompletion(
           {
             ...request,
-            cleanupTimeoutMs: config.cleanupTimeoutMs,
             captureLimits: config,
           },
           {

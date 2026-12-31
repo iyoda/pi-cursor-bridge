@@ -4,7 +4,6 @@ import {
   RecoveryFailure,
 } from "./failures.js";
 import { sumModelCallUsage, verifiedLastCall } from "./usage.js";
-import { DEFAULT_CONFIG } from "./config.js";
 import { createToolCapture } from "./tool-capture.js";
 import {
   createRunOwner,
@@ -84,11 +83,11 @@ function estimateCaptureUsage(
 const timedOut = ({ reason }: AbortSignal) =>
   reason instanceof Error && reason.message === COMPLETION_TIMEOUT_ERROR;
 
+const CLEANUP_TIMEOUT_MS = 5000;
+
 function openAttempt(request: CompletionRequest, deps: CompletionDependencies) {
   const timeoutMs = request.timeoutMs ?? DEFAULT_COMPLETION_TIMEOUT_MS;
-  const cleanupMs = request.cleanupTimeoutMs ?? DEFAULT_CONFIG.cleanupTimeoutMs;
   validateTimeout(timeoutMs);
-  validateTimeout(cleanupMs);
   const deadline = abortAfter(
     timeoutMs,
     COMPLETION_TIMEOUT_ERROR,
@@ -106,7 +105,7 @@ function openAttempt(request: CompletionRequest, deps: CompletionDependencies) {
   const owner = createRunOwner({
     signal,
     observer,
-    cleanupMs,
+    cleanupMs: CLEANUP_TIMEOUT_MS,
     removal: deps.workspaceRemoval ?? defaultWorkspaceRemoval,
     rejectCallbacks: capture.release,
   });

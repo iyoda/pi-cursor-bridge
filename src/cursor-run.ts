@@ -45,10 +45,8 @@ export function openRun(
       if (controller.signal.aborted) return;
       let error = interrupted();
       if (limit) {
-        const { setting, maximum } = limit;
-        const scope = setting === "MAX_BATCH" ? "batch" : "Run";
         error = new Error(
-          `Cursor tool limit exceeded (PI_CURSOR_SDK_${setting}=${maximum}, at least ${maximum + 1} requested in this ${scope}); batch withheld, automatic replay suppressed. Check completed tools before continuing.`,
+          `Cursor tool limit exceeded (PI_CURSOR_SDK_MAX_CALLS=${limit}, at least ${limit + 1} requested in this Run); batch withheld, automatic replay suppressed. Check completed tools before continuing.`,
         );
         ending ??= {
           by: "limit",
