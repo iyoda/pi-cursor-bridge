@@ -10,6 +10,7 @@ import {
   piRetries,
   range,
   skipWaits,
+  sorted,
 } from "./kit.js";
 
 skipWaits();
@@ -400,7 +401,6 @@ describe.each([
       async ({ sdk, last, executed, usages }) => {
         if (trail.includes("~700")) await delay(250);
         const rolledOver = !error && runs >= 32;
-        const sorted = (ids: number[]) => ids.toSorted((a, b) => a - b);
         expect(sorted(executed)).toEqual(range(runs));
         expect(sorted(sdk.returned())).toEqual(range(rolledOver ? 0 : runs));
         expect(sdk.count("send")).toBe(rolledOver ? 2 : 1);
@@ -790,13 +790,10 @@ describe("late while Pi executes", () => {
           execute: (n) => (n === 0 ? late.pass() : "ok"),
         },
         ({ sdk, last, executed, usages }) => {
-          expect(executed.toSorted((a, b) => a - b)).toEqual(range(runs));
+          expect(sorted(executed)).toEqual(range(runs));
           expect(sdk.count("send")).toBe(1);
           expect(last.stopReason).toBe(error ? "error" : "stop");
-          if (!error)
-            expect(sdk.returned().toSorted((a, b) => a - b)).toEqual(
-              range(runs),
-            );
+          if (!error) expect(sorted(sdk.returned())).toEqual(range(runs));
           else {
             expect(last.errorMessage).toContain(error);
             if (error.startsWith("unverified-tools"))

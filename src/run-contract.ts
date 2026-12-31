@@ -7,7 +7,6 @@ import type {
   TokenUsage,
 } from "@cursor/sdk";
 import type { Tool } from "@earendil-works/pi-ai";
-import type { RunCapacity } from "./run-capacity.js";
 
 export interface PromptBreakdown {
   instructionsBytes: number;
@@ -102,7 +101,7 @@ export interface CompletionRequest {
   tools: Tool[];
   signal?: AbortSignal;
   timeoutMs?: number;
-  captureLimits?: RunCapacity & { mcpWaitMs: number };
+  captureLimits?: { maxCalls: number; rolloverAt: number; mcpWaitMs: number };
   onDelta?: (
     event: Parameters<NonNullable<DeltaHandler>>[0],
     sdkSignal?: AbortSignal,

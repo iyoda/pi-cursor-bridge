@@ -6,6 +6,7 @@ import {
 } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { expect, it } from "vitest";
+import { emptyUsage } from "../src/usage.js";
 import {
   model,
   never,
@@ -325,20 +326,7 @@ it("answers when the user selects a Cursor model while another provider's tool r
                   arguments: { n: 1 },
                 },
               ],
-              usage: {
-                input: 0,
-                output: 0,
-                cacheRead: 0,
-                cacheWrite: 0,
-                totalTokens: 0,
-                cost: {
-                  input: 0,
-                  output: 0,
-                  cacheRead: 0,
-                  cacheWrite: 0,
-                  total: 0,
-                },
-              },
+              usage: emptyUsage(),
               stopReason: "toolUse",
               timestamp: 1,
             };

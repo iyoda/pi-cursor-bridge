@@ -122,9 +122,7 @@ it("keeps the Run contract type-only and its consumers independent", () => {
   }
   const loop = program.getSourceFile(join(root, "park-loop.ts"))!;
   expect(loop.text).not.toContain("ParkClient");
-  for (const name of [contract, "usage.ts"]) {
-    const allowed = ["@cursor/sdk", "@earendil-works/pi-ai"];
-    if (name === contract) allowed.push("run-capacity.ts");
+  const allowed = ["@cursor/sdk", "@earendil-works/pi-ai"];
+  for (const name of [contract, "usage.ts"])
     for (const dep of graph.get(name)!) expect(allowed, name).toContain(dep);
-  }
 });
