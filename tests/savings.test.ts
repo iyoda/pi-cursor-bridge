@@ -159,6 +159,9 @@ describe("Cursor usage savings", () => {
     const full = await request();
     expect(full.tools).toEqual([tool("read")]);
     expect(full.sent.tools).toEqual([tool("read")]);
+    expect(full.sent.promptBreakdown!.promptToolsBytes).toBe(
+      Buffer.byteLength(JSON.stringify(full.tools)),
+    );
     const replay = JSON.parse(full.sent.prompt.split("\n")[0]!);
     expect(Object.keys(replay)).toEqual([
       "instructions",
