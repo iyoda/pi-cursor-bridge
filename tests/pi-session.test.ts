@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { loadExtension, withReplies } from "./kit.js";
+import { loadExtension, tokens, user, withReplies } from "./kit.js";
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -8,6 +8,36 @@ afterEach(() => {
 it.each(["0", "1"])("splits usage only if configured (split=%s)", (split) => {
   const { handlers } = loadExtension({ SPLIT_USAGE: split });
   expect(handlers.has("message_end")).toBe(split === "1");
+});
+
+it("lets Pi report context usage again after a compaction", async () => {
+  await withReplies(
+    () => ({ text: "offline reply", usage: tokens(1000, 20) }),
+    async ({ runtime, start }) => {
+      const { session, manager } = await start({
+        model: runtime.getModel("cursor-sdk", "auto")!,
+        thinkingLevel: "off",
+      });
+      const used = () => session.getContextUsage()!;
+      await session.prompt("First reply");
+      const answer = session.messages.at(-1)!;
+      if (answer.role !== "assistant") throw Error("No assistant message");
+      manager.appendMessage({
+        ...answer,
+        usage: { ...answer.usage, input: 522000, totalTokens: 522020 },
+      });
+      expect(used().tokens).toBe(522020);
+      expect(used().percent).toBeGreaterThan(100);
+
+      const kept = manager.appendMessage(user("Kept"));
+      manager.appendCompaction("Summary", kept, 20_000);
+      expect(used().percent).toBeNull();
+
+      await session.prompt("Continue");
+      expect(used().percent).toBeGreaterThan(0);
+      expect(used().percent).toBeLessThan(100);
+    },
+  );
 });
 
 it("ends a tool loop with retries enabled and accepts fresh input", async () => {
