@@ -2,7 +2,7 @@
 
 ## 0.2.x provider contract
 
-This page defines the current contract. The [README](../README.md) describes configuration and recovery. The [0.1.9 decision](architecture-v0.1.9.md) and [survey](tool-loop-survey.md) are historical, not acceptance criteria for the default mode.
+This page defines the current contract. The [README](../README.md) describes configuration and recovery.
 
 | Owner       | Responsibility                                                                                                                               |
 | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------- |

@@ -14,6 +14,14 @@ No new live inference was run for 0.2.7, 0.2.8 or 0.2.9. For 0.2.10, three probe
 | Fork, session change and compaction | Earlier CLI RPC checks exercised branching and summarization outside the current parked path.            | Lifecycle events and real Pi sessions with a fake SDK cover ownership and usage splitting. Switching a live parked session in the CLI remains unverified.                                                                                      |
 | Pi summaries and SDK summaries      | Earlier compaction runs predate the isolated route.                                                      | Pi 1.12.0 with fake SDK responses covers manual, automatic, split-turn and branch summaries, and text-only completion after a verified internal SDK summary. Live quality, timing, reduced Thinking and observer drain latency are unverified. |
 
+### Open checks
+
+In addition to the unverified items in the table, these are open. Each needs separate approval and the [preconditions](live-validation.md#preconditions-and-stop-conditions).
+
+- Shortening of older tool results by itself. Every live comparison so far combined it with compact tool definitions (names only in the replay), ran each arm once and used a larger limit than today's 4 KiB. Repeat the arms in alternating order.
+- Memory use in long sessions.
+- Long coding sessions with the current defaults that cross rollovers and use large parallel batches.
+
 ## Hidden helper calls in tool counts
 
 **Passed 2026-12-30 (JST).** Pi 1.12.0, Cursor SDK 1.7.0, `cursor-sdk/grok-4.7-256k`, Thinking medium, `multi` with `PI_CURSOR_SDK_MAX_ROLLOVERS=0`. Two isolated synthetic probes with the same prompt, one SDK send each, no retries. A scratch copy of the SDK recorded the kind of every tool start, including the ones that it drops.
