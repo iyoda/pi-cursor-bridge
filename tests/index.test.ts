@@ -189,6 +189,14 @@ describe("registration", () => {
 });
 
 describe("requests", () => {
+  it("does not pass a request's output budget to the SDK", async () => {
+    const sdk = stubSdk({ wait: async () => ({ result: "answer" }) });
+    const reply = await load({}).ask({ maxTokens: 4 });
+    expect(reply.stopReason).toBe("stop");
+    expect(sdk.turns).toHaveLength(1);
+    expect(sdk.turns[0]!.sent).not.toHaveProperty("limits");
+  });
+
   it.each([
     ["compaction", "session_compact"],
     ["compaction", "session_compact_failed"],
