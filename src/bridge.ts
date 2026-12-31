@@ -121,7 +121,7 @@ export async function runCompletion(
   const attempt = openAttempt(request, deps);
   const { deadline, signal, observer, capture, summaries, owner } = attempt;
   const { trace } = observer;
-  const { textReuse, maxOutputTokens } = request;
+  const { textReuse } = request;
 
   const findings: Findings = {};
   let completed: CompletionResult | undefined;
@@ -142,7 +142,6 @@ export async function runCompletion(
       toolCount: request.tools.length,
     }));
     const run = await owner.send(request.prompt, {
-      ...(maxOutputTokens !== undefined && { limits: { maxOutputTokens } }),
       onDelta: capture.onDelta,
     });
     trace({ phase: "run-acquired" });
@@ -170,7 +169,6 @@ export async function runCompletion(
         completed &&
         drained &&
         !signal.aborted &&
-        completed.stopReason !== "length" &&
         !summaries.status &&
         !capture.progress.tool &&
         completed.text?.trim()
@@ -198,9 +196,9 @@ export async function runCompletion(
       terminal: findings.terminal,
     });
   if (completed) {
-    const { usage, stopReason } = completed;
-    record(attempt, stopReason ?? "finished", "sdk-run", usage);
-    if (usage && !stopReason && !capture.repeatedModelCall) {
+    const { usage } = completed;
+    record(attempt, "finished", "sdk-run", usage);
+    if (usage && !capture.repeatedModelCall) {
       const last = verifiedLastCall(modelCalls, usage);
       if (last) completed.lastCall = last;
     }
@@ -251,7 +249,7 @@ async function drive(
   findings: Findings,
 ): Promise<CompletionResult | undefined> {
   const { request, signal, observer, capture, summaries, owner } = attempt;
-  const { park, recovery, maxOutputTokens } = request;
+  const { park, recovery } = request;
   const { calls } = capture;
   function checkBatch(result: RunResult | undefined) {
     const issue = capture.checkBatch(result ? "terminal" : "capture");
@@ -300,15 +298,6 @@ async function drive(
   }
   findings.terminal = result;
   signal.throwIfAborted();
-  if (
-    maxOutputTokens !== undefined &&
-    result?.status === "error" &&
-    result.error?.code === "run_limit_reached"
-  ) {
-    owner.ended();
-    const { result: text, usage } = result;
-    return { calls: [], stopReason: "length", text, usage };
-  }
   if (calls.length) {
     await untilAborted(capture.handoff, signal);
     signal.throwIfAborted();

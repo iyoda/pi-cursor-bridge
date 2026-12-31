@@ -360,21 +360,12 @@ describe("prompt", () => {
 });
 
 describe("request control", () => {
-  it.each([1, NaN])(
-    "keeps maxTokens %s local when SDK run limits are disabled",
-    async (maxTokens) => {
-      const h = harness();
-      expect((await h.run({ maxTokens })).message.stopReason).toBe("stop");
-      expect(h.sent().maxOutputTokens).toBeUndefined();
-    },
-  );
+  it.each([1, NaN])("keeps maxTokens %s local", async (maxTokens) => {
+    const h = harness();
+    expect((await h.run({ maxTokens })).message.stopReason).toBe("stop");
+    expect(h.sent()).not.toHaveProperty("maxOutputTokens");
+  });
   it.each<[Options, string]>([
-    ...[0, 1.5, Number.MAX_SAFE_INTEGER + 1].map(
-      (maxTokens): [Options, string] => [
-        { maxTokens },
-        "positive safe integer",
-      ],
-    ),
     [{ fetch: globalThis.fetch }, "Unsupported Cursor SDK request control"],
     [{ temperature: 0.5 }, "Unsupported Cursor SDK request control"],
     [{ deferred: true }, "Unsupported Cursor SDK request control"],
@@ -384,7 +375,7 @@ describe("request control", () => {
     [{ timeoutMs: 20, onPayload: never }, "timed out"],
     [{ onPayload: () => ({ prompt: 1 }) }, "must return { prompt: string }"],
   ])("refuses %j before dispatch", async (options, expected) => {
-    const h = harness({}, { useRunLimits: true });
+    const h = harness();
     const { types, message } = await h.run(options);
     expect(types).toEqual(["error"]);
     expect(message.errorMessage).toContain(expected);

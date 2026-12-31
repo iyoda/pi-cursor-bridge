@@ -89,7 +89,7 @@ it("ends a tool loop with retries enabled and accepts fresh input", async () => 
   );
 });
 
-it("sends the model and Thinking that Pi selects, and no limit that Pi did not set", async () => {
+it("sends the model and Thinking that Pi selects", async () => {
   await withReplies(
     () => ({ text: "offline reply" }),
     async ({ runtime, start, requests }) => {
@@ -125,12 +125,10 @@ it("sends the model and Thinking that Pi selects, and no limit that Pi did not s
           maxMode: false,
         },
       });
-      expect(
-        requests.map(({ model, maxOutputTokens }) => ({
-          model,
-          maxOutputTokens,
-        })),
-      ).toEqual([selection("true", "high"), selection("false", "medium")]);
+      expect(requests.map(({ model }) => ({ model }))).toEqual([
+        selection("true", "high"),
+        selection("false", "medium"),
+      ]);
       const entries = manager.getBranch();
       expect(entries).toEqual(
         expect.arrayContaining([
@@ -148,7 +146,6 @@ it("sends the model and Thinking that Pi selects, and no limit that Pi did not s
       expect(entries.map(({ type }) => type)).not.toContain("custom");
     },
     {
-      useRunLimits: true,
       listModels: async () => [
         {
           id: "test-model",

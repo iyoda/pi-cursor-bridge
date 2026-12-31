@@ -119,7 +119,7 @@ describe("mismatched continuations", () => {
     payload: ({ options }) =>
       (options.onPayload = () => ({ prompt: "changed" })),
     "late clear": ({ options, pi }) => (options.onPayload = pi.parkLoop.clear),
-    "output limit": ({ options }) => (options.toolChoice = "none"),
+    "tool choice none": ({ options }) => (options.toolChoice = "none"),
     "no tools": ({ context }) => (context.tools = []),
     clear: ({ pi }) => pi.parkLoop.clear(),
     overlap: ({ pi, messages }) => pi.ask(messages.slice(0, 1)),
@@ -178,7 +178,7 @@ describe("mismatched continuations", () => {
     "arguments",
     "payload",
     "late clear",
-    "output limit",
+    "tool choice none",
     "missing result",
     "unconfirmed",
     "cleanup",
@@ -698,7 +698,7 @@ describe("mismatched continuations", () => {
     expect((await resume(pi, "nothing")).usage.totalTokens).toBe(101);
   });
 
-  it.each(["output limit", "no tools"])(
+  it.each(["tool choice none", "no tools"])(
     "reports a lost Run after a separate request to results with %s",
     async (edit) => {
       const pi = await park(undefined, { timeoutMs: 100 });

@@ -99,7 +99,6 @@ export default function cursorSdkExtension(pi: ExtensionAPI): void {
       measurePayload: config.payloadMetrics,
       compaction,
       stageUsage: config.splitUsage ? registerContextUsage(pi) : undefined,
-      useRunLimits: config.runLimits,
       textReuse,
       parkLoop,
       savings: config,

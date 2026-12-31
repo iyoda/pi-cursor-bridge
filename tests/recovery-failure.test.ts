@@ -78,7 +78,6 @@ it.each<[unknown, string]>([
   ],
   [new AuthenticationError(high, { status: 403 }), "access"],
   [{ code: "PERMISSION_DENIED", message: `[${exhausted}] ${high}` }, "access"],
-  [{ code: "RUN_LIMIT_REACHED", message: high }, "run-budget"],
   [new Error("[CONTEXT_WINDOW_EXCEEDED] Error"), "context"],
   [{ code: "CONNECTION_STALLED" }, "transport"],
   [{ code: "econnreset" }, "transport"],

@@ -8,7 +8,6 @@ const mark = (event: string) => appendFileSync("events", `${event}\n`);
 export class AuthenticationError extends Error {}
 export class NetworkError extends Error {}
 export class RateLimitError extends Error {}
-export class RunLimitReachedError extends Error {}
 export class JsonlLocalAgentStore {}
 export const Cursor = { models: { list: async () => [] } };
 export const configureCursorSdk = () => {};

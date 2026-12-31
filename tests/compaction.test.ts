@@ -63,14 +63,14 @@ async function withSummaries(
       expect(prepare).toHaveBeenCalledTimes(normal);
       expect(begin).toHaveBeenCalledTimes(normal);
       for (const { prompt, model, summary, ...request } of requests) {
-        const { tools, park, textReuse, maxOutputTokens } = request;
+        const { tools, park, textReuse } = request;
         expect(model.params).toEqual([
           { id: "effort", value: summary ? "low" : "high" },
         ]);
         expect(prompt.includes("6000 characters")).toBe(!!summary);
         expect(prompt.includes("Harness notes")).toBe(!summary);
         if (summary)
-          expect({ tools, park, textReuse, maxOutputTokens }).toEqual({
+          expect({ tools, park, textReuse }).toEqual({
             tools: [],
           });
       }
@@ -79,7 +79,6 @@ async function withSummaries(
       compaction: summary,
       parkLoop,
       textReuse,
-      useRunLimits: true,
       listModels: async () => [
         {
           id: "model",
@@ -98,9 +97,7 @@ async function withSummaries(
 const checkpoint = "Offline checkpoint" + "x".repeat(8000) + " end";
 
 describe("in real Pi", () => {
-  it.each<
-    [string, "threshold" | "overflow", () => Partial<CompletionResult>, string?]
-  >([
+  it.each<[string, "threshold" | "overflow", () => Partial<CompletionResult>]>([
     [
       "a nearly full context",
       "threshold",
@@ -113,19 +110,9 @@ describe("in real Pi", () => {
         throw new Error("This request exceeds the context window.");
       },
     ],
-    [
-      "an answer cut off by its limit",
-      "overflow",
-      () => ({
-        text: "Partial answer",
-        stopReason: "length",
-        usage: tokens(100, 102),
-      }),
-      "Partial answer",
-    ],
   ])(
     "continues from an automatic checkpoint after %s",
-    async (_label, reason, work, cutOff) => {
+    async (_label, reason, work) => {
       await withSummaries(
         ({ summary, prompt }) => {
           if (summary) return { text: checkpoint };
@@ -134,67 +121,43 @@ describe("in real Pi", () => {
             ? work()
             : { text: "Step one done." };
         },
-        async ({ runtime, session, manager, requests }) => {
+        async ({ session, manager, requests }) => {
           const ends: object[] = [];
           session.subscribe((event) => {
             if (event.type === "compaction_end" && event.result)
               ends.push({ reason: event.reason, willRetry: event.willRetry });
           });
           await session.prompt("Finish step one.");
-          const stream = runtime.streamSimple.bind(runtime);
-          vi.spyOn(runtime, "streamSimple").mockImplementationOnce(
-            (model, context, options) =>
-              stream(model, context, { ...options, maxTokens: 64 }),
-          );
           await session.prompt("Perform step two.");
           await session.waitForIdle();
           const willRetry = reason === "overflow";
           expect(ends).toEqual([{ reason, willRetry }]);
           expect(saved(manager, "compaction")).toHaveLength(1);
           if (!willRetry) await session.prompt("Continue step two.");
-          const steps = requests.map(({ summary, prompt, maxOutputTokens }) => {
+          const steps = requests.map(({ summary, prompt }) => {
             if (summary) return summary;
-            if (maxOutputTokens === 64) return "limited";
-            return prompt.includes(checkpoint) ? "resumed" : "fresh";
+            if (prompt.includes(checkpoint)) return "resumed";
+            return prompt.includes("step two") ? "full" : "fresh";
           });
           // Pi can summarize both the history and the prefix of a split turn.
-          expect(steps.join(" ")).toMatch(
-            /^fresh limited( compaction)+ resumed$/,
-          );
+          expect(steps.join(" ")).toMatch(/^fresh full( compaction)+ resumed$/);
           expect(session.messages.at(-1)).toMatchObject({
             role: "assistant",
             stopReason: "stop",
             content: [{ type: "text", text: "Step two done." }],
           });
-          if (!cutOff) return;
-          expect(manager.getBranch()).toContainEqual(
-            expect.objectContaining({
-              message: expect.objectContaining({
-                stopReason: "length",
-                content: [{ type: "text", text: cutOff }],
-              }),
-            }),
-          );
-          for (const { prompt } of requests)
-            expect(prompt).not.toContain(cutOff);
-          expect(
-            JSON.stringify(manager.buildSessionProjection().messages),
-          ).not.toContain(cutOff);
         },
         true,
       );
     },
   );
 
-  it.each(["whole", "split", "cut off"])(
-    "saves a requested checkpoint only when it is complete: %s",
+  it.each(["whole", "split"])(
+    "saves a requested checkpoint: %s",
     async (mode) => {
       const previous = "previous checkpoint " + "古".repeat(40059);
       await withSummaries(
-        ({ summary }) => ({
-          text: summary ? checkpoint : "ok",
-          ...(summary && mode === "cut off" && { stopReason: "length" }),
-        }),
+        ({ summary }) => ({ text: summary ? checkpoint : "ok" }),
         async ({ session, manager, requests }) => {
           await session.prompt("Initial task");
           await session.prompt("Next task");
@@ -205,10 +168,7 @@ describe("in real Pi", () => {
             manager.appendCompaction(previous, id, 123456);
             await session.prompt("task in progress");
           }
-          const compacting = session.compact("Preserve my focus");
-          if (mode === "cut off")
-            await expect(compacting).rejects.toThrow(/incomplete/);
-          else await compacting;
+          await session.compact("Preserve my focus");
           await session.waitForIdle();
           const prompts = summaries(requests).map(({ prompt }) => prompt);
           expect(prompts).not.toEqual([]);
@@ -220,13 +180,10 @@ describe("in real Pi", () => {
               expect.stringContaining("task in progress"),
             ]);
           const checkpoints = saved(manager, "compaction");
-          expect(checkpoints).toHaveLength(
-            mode === "cut off" ? 0 : mode === "split" ? 2 : 1,
-          );
-          if (mode !== "cut off")
-            expect(checkpoints.at(-1)).toMatchObject({
-              summary: expect.stringContaining(checkpoint),
-            });
+          expect(checkpoints).toHaveLength(mode === "split" ? 2 : 1);
+          expect(checkpoints.at(-1)).toMatchObject({
+            summary: expect.stringContaining(checkpoint),
+          });
           await session.prompt("Continue");
         },
       );

@@ -1,9 +1,4 @@
-import {
-  AuthenticationError,
-  NetworkError,
-  RateLimitError,
-  RunLimitReachedError,
-} from "@cursor/sdk";
+import { AuthenticationError, NetworkError, RateLimitError } from "@cursor/sdk";
 import {
   isRetryableAssistantError,
   type AssistantMessage,
@@ -277,8 +272,6 @@ export function recoveryCategory(
       code === "unauthorized"
     )
       return "access";
-    if (error instanceof RunLimitReachedError || code === "run_limit_reached")
-      return "run-budget";
     if (
       code === "context_length_exceeded" ||
       code === "context_window_exceeded"

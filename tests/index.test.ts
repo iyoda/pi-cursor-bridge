@@ -10,15 +10,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { CatalogRefreshError } from "../src/catalog.js";
 import extension from "../src/index.js";
 import { createTraceSink } from "../src/trace-sink.js";
-import {
-  loadExtension,
-  model,
-  range,
-  stubSdk,
-  tokens,
-  tool,
-  user,
-} from "./kit.js";
+import { loadExtension, model, range, stubSdk, tool, user } from "./kit.js";
 import { withOfflinePiSession } from "./offline-session.js";
 
 type Write = (
@@ -197,39 +189,13 @@ describe("registration", () => {
 });
 
 describe("requests", () => {
-  it.each([undefined, "1"])(
-    "passes only the current request's output budget to an enabled SDK run (flag %s)",
-    async (flag) => {
-      const usage = tokens(8, 6, 2);
-      const sdk = stubSdk({
-        wait: async ({ sent }) =>
-          sent?.limits
-            ? {
-                status: "error",
-                result: "partial answer",
-                usage,
-                error: {
-                  code: "run_limit_reached",
-                  message: "Output budget reached.",
-                },
-              }
-            : { result: "answer", usage },
-      });
-      const { ask } = load({ RUN_LIMITS: flag });
-      expect(await ask({ maxTokens: 4 })).toMatchObject({
-        stopReason: flag ? "length" : "stop",
-        content: [{ type: "text", text: flag ? "partial answer" : "answer" }],
-        usage: { input: 6, cacheRead: 2, output: 6, totalTokens: 14 },
-      });
-      expect(await ask()).toMatchObject({ stopReason: "stop" });
-      const [limited, free, ...rest] = sdk.turns.map(({ sent }) => sent);
-      expect(limited?.limits).toEqual(
-        flag ? { maxOutputTokens: 4 } : undefined,
-      );
-      expect(free).not.toHaveProperty("limits");
-      expect(rest).toEqual([]);
-    },
-  );
+  it("does not pass a request's output budget to the SDK", async () => {
+    const sdk = stubSdk({ wait: async () => ({ result: "answer" }) });
+    const reply = await load({}).ask({ maxTokens: 4 });
+    expect(reply.stopReason).toBe("stop");
+    expect(sdk.turns).toHaveLength(1);
+    expect(sdk.turns[0]!.sent).not.toHaveProperty("limits");
+  });
 
   it.each([
     ["compaction", "session_compact"],
