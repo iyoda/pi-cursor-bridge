@@ -1383,7 +1383,7 @@ describe("Run capacity", () => {
       { MAX_CALLS: 1 },
       [[[0]], [[1]], [[2]], [[3]]],
       [4],
-      "PI_CURSOR_SDK_MAX_CALLS=1",
+      "PI_CURSOR_SDK_MAX_CALLS=1, at least 2 requested in this Run",
     ],
   ])("withholds %s", async (_, settings, runs, excess, message) => {
     const last = runs.at(-1)!;

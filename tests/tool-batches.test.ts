@@ -746,6 +746,15 @@ const held: [
     { MAX_CALLS: "2", ROLLOVER_AT: "2", MAX_ROLLOVERS: "0" },
   ],
   [
+    "more calls than the Run has left",
+    pair,
+    "mcp/mcp/mcp/call/call/call",
+    "",
+    2,
+    "parked/capacity; missing-callbacks; listed=none, ",
+    { MAX_CALLS: "4", ROLLOVER_AT: "4", MAX_ROLLOVERS: "0" },
+  ],
+  [
     "a call in single mode",
     "mcp/call",
     "mcp/call",
