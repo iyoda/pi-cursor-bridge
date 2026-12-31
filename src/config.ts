@@ -83,9 +83,10 @@ export function readConfig(
     mcpWaitMs: read("MCP_WAIT_MS", 6000, integerIn(250, 10_000)),
     cleanupTimeoutMs: read("CLEANUP_TIMEOUT_MS", 5000, integerIn(1000, 30_000)),
   });
+  const isKnown = (name: string) =>
+    known.has(process.platform === "win32" ? name.toUpperCase() : name);
   for (const name of Object.keys(env))
-    if (name.startsWith("PI_CURSOR_SDK_") && !known.has(name))
-      onUnknown?.(name);
+    if (/^PI_CURSOR_SDK_\w+$/i.test(name) && !isKnown(name)) onUnknown?.(name);
   return config;
 }
 
