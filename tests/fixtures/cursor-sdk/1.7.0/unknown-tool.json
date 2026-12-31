@@ -1,0 +1,14 @@
+{
+  "source": "observed",
+  "steps": [
+    ["step", "ready"],
+    ["mcp", "missing"],
+    ["mcp*", "missing"],
+    ["list:2", "missing"],
+    ["call", "missing"],
+    ["failed*", "ready"]
+  ],
+  "announced": 2,
+  "handoff": 1,
+  "failure": null
+}

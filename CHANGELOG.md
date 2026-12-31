@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Continue when Cursor's model calls a tool that Pi did not offer, for example after a typing error in the name. The SDK answers such a call with an error and does not pass it to the bridge, which previously waited for it, up to 6 seconds by default, and then stopped with `missing-callbacks`, without running the other calls of the batch. The other calls now run once the error arrives within that wait. The model gets the error only in the same Run: Pi's history, and so a new Run, does not contain the call. In `multi`, unknown calls count towards `PI_CURSOR_SDK_MAX_CALLS` and `PI_CURSOR_SDK_ROLLOVER_AT`. Batch errors show them as `rejected=N` and mark any other MCP call that the SDK reports as an error as `failed` instead of `done`.
 - Shorten older tool results in every full replay, including those of the current turn. Rollovers, retries and steering previously resent the results of the current turn in full. The 10 newest results, at least the newest 64 KiB, results after the second-to-last assistant message and errors stay complete. Older successful results keep at most 4 KiB instead of 16 KiB. Set `PI_CURSOR_SDK_TOOL_RESULT_LIMIT=16384` for longer excerpts, or `PI_CURSOR_SDK_TRIM_TOOL_RESULTS=0` to keep all results complete.
 - Leave `docs` out of the npm package, which unpacks to about a third less. The README links to the documents on GitHub.
 - Warn in the TUI at startup and reload when a `PI_CURSOR_SDK_*` environment variable is not a known setting, for example because of a typing error or because the setting was removed.

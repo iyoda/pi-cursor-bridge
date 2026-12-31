@@ -39,9 +39,12 @@ function count(n: number | undefined) {
   return n > MAX_WIDTH ? "over-64" : String(n);
 }
 
-type Trail = { events: string[]; late?: string[] };
+type Trail = { events: string[]; late?: string[]; step?: number };
 
-export function createBatchState({ events, late }: Trail = { events: [] }) {
+export function createBatchState(
+  toolNames: ReadonlySet<string>,
+  { events, late, step }: Trail = { events: [] },
+) {
   const started = new Map<string, ToolCall>();
   const callbacks = new Map<
     string,
@@ -49,12 +52,12 @@ export function createBatchState({ events, late }: Trail = { events: [] }) {
   >();
   let captured = 0;
   let handed = 0;
+  let rejected = 0;
   let needsStarts = false;
   let followed = false;
   let changed: string | undefined;
   let listed: number | undefined;
   let plan: number | undefined;
-  let step: number | undefined;
   let conflict: BatchIssue | undefined;
   let extended = false;
   let listedAfterStarts = false;
@@ -216,6 +219,33 @@ export function createBatchState({ events, late }: Trail = { events: [] }) {
     );
   }
 
+  // The SDK answers a call to a tool that Pi did not offer without a callback.
+  function unknownCall(id: string) {
+    const tool = started.get(id);
+    if (tool?.type !== "mcp" || !isCustomMcp(tool) || callbacks.has(id)) return;
+    const { toolName, args = {} } = tool.args;
+    if (toolName && !toolNames.has(toolName))
+      return { wireName: toolName, args };
+  }
+  const awaitsRejection = () =>
+    started.size > captured &&
+    [...started.keys()].filter(unknownCall).length === started.size - captured;
+  function rejects(id: string, completed: ToolCall) {
+    const call = unknownCall(id);
+    if (
+      !call ||
+      completed?.type !== "mcp" ||
+      completed.result?.status !== "error" ||
+      completed.args?.toolName !== call.wireName
+    )
+      return false;
+    callbacks.set(id, call);
+    captured++;
+    handed++;
+    rejected++;
+    return true;
+  }
+
   function startStep(stepId: number) {
     note("step");
     if (step === stepId) return;
@@ -328,7 +358,7 @@ export function createBatchState({ events, late }: Trail = { events: [] }) {
       paired();
     return [
       ...(found ? [found] : []),
-      `listed=${count(listed)}, started=${count(started.size)}, captured=${count(captured)}`,
+      `listed=${count(listed)}, started=${count(started.size)}, captured=${count(captured - rejected)}${rejected ? `, rejected=${count(rejected)}` : ""}`,
       ...(changed ? [`changed=${changed}`] : []),
       `events=${joined(events) || "none"}`,
       ...(late?.length ? [`late=${joined(late)}`] : []),
@@ -358,6 +388,12 @@ export function createBatchState({ events, late }: Trail = { events: [] }) {
     get handed() {
       return handed;
     },
+    get rejected() {
+      return rejected;
+    },
+    get awaitsRejection() {
+      return awaitsRejection();
+    },
     get settled() {
       return captured === handed && status() === "ready";
     },
@@ -385,11 +421,16 @@ export function createBatchState({ events, late }: Trail = { events: [] }) {
     nextStep(stepId: number) {
       if (phase !== "closed" || !started.size || stepId !== step! + 1) return;
       const found = issue();
-      if (!found) return createBatchState({ events, late });
+      if (!found) return createBatchState(toolNames, { events, late });
       if (found === "missing-callbacks" && started.size >= (listed ?? 0)) {
         step = stepId;
         followed = true;
       }
+    },
+    // The error for an unknown tool can open the step after its own.
+    afterRejection() {
+      if (followed && !issue())
+        return createBatchState(toolNames, { events, late, step });
     },
     // Without starts for the handed-off calls, a start can be one of theirs.
     canHold: (tool: ToolCall) =>
@@ -416,14 +457,26 @@ export function createBatchState({ events, late }: Trail = { events: [] }) {
       switch (update.type) {
         case "partial-tool-call":
           return note("partial");
-        case "tool-call-completed":
-          return note("done");
-        case "model-call-completed":
+        case "tool-call-completed": {
+          const { callId, toolCall } = update;
+          if (rejects(callId, toolCall)) return note("rejected");
+          return note(
+            toolCall?.type === "mcp" && toolCall.result?.status === "error"
+              ? "failed"
+              : "done",
+          );
+        }
+        case "model-call-completed": {
           note("usage");
           completionId = sameId(completionId, update.modelCallId);
           stepCompletionId = sameId(stepCompletionId, update.modelCallId);
-          if (phase === "open") phase = "reported";
+          if (
+            phase === "open" ||
+            (phase === "continued" && rejected === started.size)
+          )
+            phase = "reported";
           return;
+        }
         case "step-started":
           return startStep(update.stepId);
         case "step-completed":

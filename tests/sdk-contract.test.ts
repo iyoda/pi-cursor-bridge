@@ -72,6 +72,8 @@ const fixture = z.strictObject({
           "mcp",
           "call",
           "extend",
+          "mcp*",
+          "failed*",
         ]),
         z.enum(["ready", "missing", "conflict"]),
       ]),
@@ -117,6 +119,7 @@ const scenarios: Record<
     2,
     null,
   ],
+  "unknown-tool.json": ["step/mcp/mcp*/list:2/call/failed*", 2, 1, null],
   "rollover-prefix.json": [
     "step/mcp/mcp/mcp/list:4/call/call/call",
     4,
@@ -164,7 +167,7 @@ it.each(recorded)("SDK %s: %s", (version, file) => {
     const events = steps.map(([event]) => event).join("/");
     expect([events, announced, handoff, failure]).toEqual(scenarios[file]);
   }
-  const batch = createBatchState();
+  const batch = createBatchState(new Set(["observe"]));
   let calls = 0;
   const events = steps
     .map(([event]) => (event === "call" ? `call:cb${calls}=${calls++}` : event))

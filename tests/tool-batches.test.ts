@@ -376,7 +376,164 @@ const waitRows: Row[] = [
   { callbackWaits: 1, wait: "550", ...(metrics as object) },
 ]) as Row[];
 
+const alone = (id: string) =>
+  `step/mcp*:${id}/list:1/failed*:${id}/usage:${id}/end`;
+const unknownRows: Row[] = [
+  [
+    "beside a call",
+    "step/mcp/mcp*:x/list:2/call/~300/failed*:x",
+    1,
+    ,
+    { callbackWaits: 1, end: "ready", wait: "" },
+  ],
+  ["before a call", "step/mcp*:x/mcp:0/list:2/failed*:x/call", 1],
+  ["before the listing", "step/mcp/mcp*:x/failed*:x/list:2/call", 1],
+  [
+    "between two calls",
+    "step/mcp:0/mcp*:x/mcp:1/list:3/call/failed*:x/~20/call",
+    2,
+  ],
+  [
+    "in a planned dispatch",
+    "step/list:2/usage:a/end/step/mcp/mcp*:x/list:2/call/failed*:x",
+    1,
+  ],
+  ["alone before a call", `${alone("x")}/step/mcp:0/list:1/call`, 1],
+  [
+    "alone in two steps before a wider batch",
+    `${alone("x")}/${alone("y")}/step/mcp:0/mcp:1/list:2/call/call`,
+    2,
+  ],
+  ["alone before the reply", `${alone("x")}/step`, 0],
+  [
+    "beside a call, failing in the next step",
+    "step/mcp/mcp*:x/list:2/call/usage/end/step/failed*:x",
+    1,
+  ],
+  [
+    "alone, failing in the step of the reply",
+    "step/mcp*:x/list:1/usage/end/step/failed*:x/usage:b/end",
+    0,
+  ],
+  [
+    "alone, failing in the step of a call",
+    "step/mcp*:x/list:1/usage/end/step/failed*:x/mcp:0/list:1/call",
+    1,
+  ],
+  [
+    "beside another one that has not failed in the next step",
+    "step/mcp/mcp*:x/mcp*:y/list:3/call/usage/end/step/failed*:x",
+    0,
+    ["missing-callbacks; listed=3, started=3, captured=1, rejected=1; "],
+  ],
+  [
+    "beside a call, failing in the step of the next call",
+    "step/mcp:0/mcp*:x/list:2/call/usage/end/step/failed*:x/mcp:1/list:1/call",
+    2,
+  ],
+  [
+    "alone, failing in the step of a call and a delayed one",
+    "step/mcp*:x/list:1/usage/end/step/failed*:x/mcp:0/list:2/call/~300/mcp:1/call",
+    2,
+    ,
+    { end: "ready", wait: "" },
+  ],
+  [
+    "alone, failing in the step of a Pi tool that fails without a call",
+    "step/mcp*:x/list:1/usage/end/step/failed*:x/mcp:0/mcp:1/list:2/call/failed:1",
+    0,
+    ["missing-callbacks; ", "captured=1; ", "/call/failed; "],
+  ],
+  [
+    "beside a call in a planned dispatch with another completion",
+    "step/list:2/usage:a/end/step/mcp/mcp*:x/list:2/call/failed*:x/usage:b",
+    0,
+    ["multiple-completions; "],
+  ],
+  [
+    "alone in a planned dispatch before the reply",
+    "step/list:1/usage:a/end/step/mcp*:x/list:1/failed*:x/usage:b/end",
+    0,
+  ],
+  [
+    "alone in a planned dispatch before a call",
+    "step/list:1/usage:a/end/step/mcp*:x/list:1/failed*:x/usage:b/end/step/mcp:0@c/list:1/call",
+    1,
+  ],
+  [
+    "alone before a Pi tool that fails without a call",
+    `${alone("x")}/step/mcp:0/mcp:1/list:2/call/failed:1`,
+    0,
+    ["missing-callbacks; ", "captured=1; ", "/call/failed; "],
+  ],
+  [
+    "beside a missing call in a closed step",
+    "step/mcp/mcp*:x/mcp:1/list:3/call/usage/end/step/failed*:x",
+    0,
+    ["captured=1, rejected=1; "],
+  ],
+  [
+    "in the batch after a result",
+    "step/mcp/list:1/call/&/usage/end/step/mcp:1/mcp*:x/list:2/call/failed*:x",
+    2,
+  ],
+  [
+    "beside a missing call",
+    "step/mcp/mcp*:x/mcp:1/list:3/call/failed*:x",
+    0,
+    [
+      "missing-callbacks; listed=3, started=3, captured=1, rejected=1; events=step/mcp/mcp/mcp/list:3/call/rejected;",
+    ],
+  ],
+  [
+    "that has not failed",
+    "step/mcp/mcp*:x/list:2/call",
+    0,
+    ["missing-callbacks; listed=2, started=2, captured=1; "],
+  ],
+  [
+    "that succeeds",
+    "step/mcp/mcp*:x/list:2/call/done*:x",
+    0,
+    ["missing-callbacks; ", "/list:2/call/done; "],
+  ],
+  [
+    "that fails under another provider",
+    "step/mcp/mcp*:x!other/list:2/call/failed*:x!other",
+    0,
+    ["missing-callbacks; ", "/list:2/call/failed; "],
+  ],
+  [
+    "that fails without a start",
+    "step/mcp/list:2/call/failed*:x",
+    0,
+    ["missing-callbacks; ", "/list:2/call/failed; "],
+  ],
+  [
+    "that fails twice",
+    "step/mcp/mcp*:x/mcp:1/list:3/call/failed*:x/failed*:x",
+    0,
+    ["captured=1, rejected=1; ", "/rejected/failed; "],
+  ],
+  [
+    "whose failure names a Pi tool",
+    "step/mcp/mcp*:x/list:2/call/failed:x",
+    0,
+    ["missing-callbacks; ", "/list:2/call/failed; "],
+  ],
+];
+const failedRows: Row[] = [
+  [
+    "that never reached the bridge",
+    "step/mcp/mcp:1/list:2/call/failed:1",
+    0,
+    ["missing-callbacks; ", "/list:2/call/failed; "],
+  ],
+];
+
 describe.each([
+  ["an unknown tool", unknownRows],
+  ["a failed Pi tool", failedRows],
   ["one step", listedRows],
   ["split step", splitRows],
   ["dispatch", dispatchRows],
@@ -736,6 +893,69 @@ const held: [
     2,
     "parked/late-call; ",
   ],
+  ["an unknown tool", pair, "mcp*:x/failed*:x", "", 2],
+  ["an unknown tool beside a call", pair, "mcp:2/mcp*:x/call/failed*:x", "", 3],
+  [
+    "an unknown tool that fails after the results",
+    pair,
+    "mcp*:x",
+    "&/failed*:x/~500",
+    2,
+  ],
+  [
+    "an unknown tool that fails after the results, then a delayed call",
+    `step/${pair}`,
+    "usage/end/step/mcp*:x",
+    "&/~100/failed*:x/usage/end/step/mcp:2/list:1/~100/call:2",
+    3,
+  ],
+  [
+    "an unknown tool that fails after the results, then a delayed pair",
+    `step/${pair}`,
+    "usage/end/step/mcp*:x",
+    "&/~200/failed*:x/usage/end/step/mcp:2/mcp:3/list:2/call:2/~200/call:3",
+    4,
+  ],
+  [
+    "an unknown tool that never fails",
+    pair,
+    "mcp*:x",
+    "&/stay",
+    2,
+    "missing-callbacks; listed=none, started=3, captured=2; ",
+  ],
+  [
+    "an unknown tool alone in the next step",
+    `step/${pair}`,
+    "usage/end/step/mcp*:x/failed*:x/usage/end/step/mcp:2/call",
+    "",
+    3,
+  ],
+  [
+    "an unknown tool after the last call the Run allows",
+    pair,
+    "mcp*:x/failed*:x",
+    "",
+    2,
+    ,
+    { MAX_CALLS: "3", ROLLOVER_AT: "3", MAX_ROLLOVERS: "0" },
+  ],
+  [
+    "an unknown tool that fails in the next step beside its call",
+    `step/${pair}`,
+    "mcp*:x/usage/end/step/failed*:x/mcp:2/list:1/call",
+    "",
+    3,
+  ],
+  [
+    "an unknown tool over the Run limit",
+    pair,
+    "mcp*:x/failed*:x/mcp*:y",
+    "",
+    2,
+    "parked/capacity; missing-callbacks; listed=none, started=4, captured=2, rejected=1; ",
+    { MAX_CALLS: "3", ROLLOVER_AT: "3", MAX_ROLLOVERS: "0" },
+  ],
   [
     "a call over the Run limit",
     pair,
@@ -854,6 +1074,196 @@ describe("late while Pi executes", () => {
       },
     );
   });
+});
+
+it.each([
+  [
+    "text before and after it",
+    "step/A/mcp*:x/list:1/failed*:x/usage/end/step/B/usage:b/end",
+    "B",
+    "AB",
+  ],
+  ["no text after it", "step/A/mcp*:x/list:1/failed*:x/usage/end", "A", "A"],
+  [
+    "text around two of them",
+    `step/A/mcp*:x/list:1/failed*:x/usage/end/step/B/mcp*:y/list:1/failed*:y/usage:b/end/step/C/usage:c/end`,
+    "C",
+    "ABC",
+  ],
+  [
+    "two of them after the text",
+    `step/A/mcp*:x/mcp*:y/list:2/failed*:x/failed*:y/usage/end/step/B/usage:b/end`,
+    "B",
+    "AB",
+  ],
+  [
+    "text after a result",
+    "step/mcp:0/list:1/call/&/usage/end/step/A/mcp*:x/list:1/failed*:x/usage:b/end/step/B/usage:c/end",
+    "B",
+    "AB",
+  ],
+  [
+    "text in several parts",
+    "step/A/mcp*:x/list:1/failed*:x/usage/end/step/B/C/usage:b/end",
+    "BC",
+    "ABC",
+  ],
+  [
+    "a call between the texts",
+    "step/A/mcp*:x/list:1/failed*:x/usage/end/step/B/mcp:0/list:1/call/&/usage:b/end/step/C/usage:c/end",
+    "C",
+    "C",
+  ],
+  [
+    "an error after the results of an earlier call",
+    "step/mcp:0/list:1/call/late/usage/end/step/mcp*:x/open/&/~200/failed*:x/A/~100/B/usage:b/end",
+    "AB",
+    "AB",
+  ],
+])(
+  "keeps the reply around an unknown tool: %s",
+  async (_, trail, result, text) => {
+    const late = gate();
+    await observeWithPi(
+      {
+        wait: async (turn) => {
+          await turn.play(trail, {
+            ...Object.fromEntries(
+              ["A", "B", "C"].map((t) => [t, () => turn.text(t)]),
+            ),
+            late: () => {
+              turn.batchComplete = true;
+              return late.reached;
+            },
+            open: late.open,
+          });
+          return { result };
+        },
+      },
+      { execute: () => (trail.includes("/late/") ? late.pass() : "ok") },
+      async ({ last }) => {
+        expect(last.errorMessage).toBeUndefined();
+        expect(last.content.at(-1)).toMatchObject({ type: "text", text });
+      },
+    );
+  },
+);
+
+it.each([
+  ["a listed unknown tool", "step/mcp/mcp*:x/list:2/call/~500/failed*:x", [0]],
+  ["an unlisted unknown tool", "step/mcp/mcp*:x/call/~500/failed*:x", [0]],
+  ["a Pi tool", "step/mcp/mcp/list:2/call/~500/call", []],
+])("cancel and replay with a late answer: %s", async (_, trail, runs) => {
+  await observeWithPi(
+    {
+      wait: async (turn) => {
+        if (turn.n) return { result: "fresh answer" };
+        await turn.play(trail);
+      },
+    },
+    { deps: { parkLoop: undefined } },
+    async ({ sdk, last, executed }) => {
+      expect(sdk.returned()).toEqual([]);
+      expect(executed).toEqual(runs);
+      expect(last.stopReason).toBe(runs.length ? "stop" : "error");
+    },
+  );
+});
+
+it("keeps the text between a late error and the next call", async () => {
+  const late = gate();
+  await observeWithPi(
+    {
+      wait: (turn) =>
+        turn.play(
+          "step/mcp:0/call/late/usage/end/step/mcp*:x/open/&/~200/failed*:x/usage/end/step/A/mcp:1/list:1/call",
+          {
+            A: () => turn.text("A"),
+            late: () => {
+              turn.batchComplete = true;
+              return late.reached;
+            },
+            open: late.open,
+          },
+        ),
+    },
+    { execute: (n) => (n ? "ok" : late.pass()) },
+    async ({ session, executed }) => {
+      expect(executed).toEqual([0, 1]);
+      const replies = session.messages.flatMap((message) =>
+        message.role === "assistant"
+          ? [message.content.map(({ type }) => type)]
+          : [],
+      );
+      expect(replies).toEqual([["toolCall"], ["text", "toolCall"], ["text"]]);
+    },
+  );
+});
+
+it("accepts an SDK summary after an unknown tool", async () => {
+  const summary = gate();
+  await observeWithPi(
+    {
+      wait: async (turn) => {
+        await turn.play(
+          "step/mcp/list:1/call/&/usage/end/step/mcp*:x/list:1/failed*:x/usage:b/end/summary/~20/step/B/usage:c/end",
+          { summary: summary.open, B: () => turn.text("B") },
+        );
+        return { result: "B" };
+      },
+      async *stream() {
+        await summary.pass();
+        yield { type: "summary", status: "completed" };
+      },
+    },
+    {},
+    async ({ last, executed }) => {
+      expect(executed).toEqual([0]);
+      expect(last.errorMessage).toBeUndefined();
+      expect(last.content.at(-1)).toMatchObject({ type: "text", text: "B" });
+    },
+  );
+});
+
+it("counts unknown tools towards the replacement of a Run", async () => {
+  await observeWithPi(
+    {
+      wait: async (turn) => {
+        if (turn.n) return { result: "fresh answer" };
+        await turn.play("step/mcp/mcp*:x/list:2/call/failed*:x");
+      },
+    },
+    { env: { PI_CURSOR_SDK_ROLLOVER_AT: "2" } },
+    async ({ sdk, last, executed }) => {
+      expect(executed).toEqual([0]);
+      expect(sdk.returned()).toEqual([]);
+      expect(sdk.log).toEqual(["send", "cancel", "dispose", "send", "dispose"]);
+      expect(last.stopReason).toBe("stop");
+    },
+  );
+});
+
+it("stops a Run that only calls unknown tools", async () => {
+  await observeWithPi(
+    {
+      wait: (turn) =>
+        turn.play([1, 2, 3, 4].map((n) => alone(`x${n}`)).join("/")),
+    },
+    {
+      env: {
+        PI_CURSOR_SDK_MAX_CALLS: "3",
+        PI_CURSOR_SDK_ROLLOVER_AT: "3",
+        PI_CURSOR_SDK_MAX_ROLLOVERS: "0",
+      },
+    },
+    async ({ sdk, last, executed }) => {
+      expect(executed).toEqual([]);
+      expect(sdk.count("send")).toBe(1);
+      expect(sdk.count("cancel")).toBe(1);
+      expect(last.errorMessage).toContain("PI_CURSOR_SDK_MAX_CALLS=3");
+      expect(piRetries(last.errorMessage)).toBe(false);
+    },
+  );
 });
 
 it.each([
