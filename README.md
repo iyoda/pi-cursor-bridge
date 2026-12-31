@@ -303,7 +303,7 @@ The other `performance` fields are listed here. `null` means that the step did n
 | `promptMs`            | Building the prompt. Payload hooks are not included.                                                                                                                                  |
 | `schemaMs`            | Preparing the tool definitions that are registered with the SDK.                                                                                                                      |
 | `agentCreateMs`       | Creating the SDK Agent.                                                                                                                                                               |
-| `promptToFirstTextMs` | From the start of prompt preparation to the first non-empty SDK text delta. Rendering is not included.                                                                                |
+| `promptToFirstTextMs` | From the start of prompt preparation to the first accepted non-empty SDK text delta. Rendering is not included.                                                                       |
 | `quietTimeout`        | Whether a quiet timer ended a wait for text that precedes a tool call.                                                                                                                |
 | `cancelMs`            | From the cancellation request to the end of the wait for it. This does not show that the cancellation succeeded.                                                                      |
 | `cleanupMs`           | Cleanup before the result is reported, including the cancellation. Do not add `cancelMs` to it. Later cleanup is not included.                                                        |

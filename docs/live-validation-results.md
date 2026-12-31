@@ -16,9 +16,9 @@ No new live inference was run for 0.2.7, 0.2.8 or 0.2.9. For 0.2.10, three probe
 
 ### Open checks
 
-Each of these needs separate approval and the [preconditions](live-validation.md#preconditions-and-stop-conditions).
+In addition to the unverified items in the table, these are open. Each needs separate approval and the [preconditions](live-validation.md#preconditions-and-stop-conditions).
 
-- Shortening of older tool results by itself. Both live comparisons combined it with compact tool definitions, ran each arm once and used a larger limit than today's 4 KiB. Repeat the arms in alternating order.
+- Shortening of older tool results by itself. Every live comparison so far combined it with compact tool definitions (names only in the replay), ran each arm once and used a larger limit than today's 4 KiB. Repeat the arms in alternating order.
 - Memory use in long sessions.
 - Long coding sessions with the current defaults that cross rollovers and use large parallel batches.
 

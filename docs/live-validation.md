@@ -10,7 +10,7 @@ The steps and template below are a procedure for recording results. They do not 
 - The SDK does not guarantee an output-token or billing cap. The deadline does not guarantee that billing stops.
 - Use an empty working directory that contains no real work files or secrets.
 - Do not paste the key into arguments, prompts, or records. Use `CURSOR_API_KEY` or Pi login.
-- Before a long or repeated trial, also fix the time limit, the target repository and the allowed tools.
+- Before a long or repeated trial, also fix the time limit, the allowed tools and the target repository, which must be a disposable copy without real work files or secrets.
 - Stop if an unexpected tool appears, requests repeat without limit, or cancellation fails.
 - Treat any leftover `pi-cursor-sdk-*` workspace and SDK transcripts under the dedicated `CURSOR_DATA_DIR` as confidential.
 
