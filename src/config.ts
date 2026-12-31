@@ -8,13 +8,16 @@ const integerIn = (min: number, max: number) => (raw: string) => {
 export function readConfig(
   env: NodeJS.ProcessEnv = process.env,
   onInvalid?: (name: string) => void,
+  onUnknown?: (name: string) => void,
 ) {
+  const known = new Set<string>();
   function read<T>(
     name: string,
     fallback: T,
     parse: (raw: string) => T | undefined,
     invalid = fallback,
   ): T {
+    known.add(`PI_CURSOR_SDK_${name}`);
     const raw = env[`PI_CURSOR_SDK_${name}`];
     if (raw === undefined) return fallback;
     const value = parse(raw);
@@ -49,7 +52,7 @@ export function readConfig(
     env.PI_CURSOR_SDK_MAX_CALLS === undefined
       ? 32
       : automaticThreshold(maxCalls, maxBatch);
-  return Object.freeze({
+  const config = Object.freeze({
     parkTool,
     compactToolDefinitions: flag("COMPACT_TOOL_DEFINITIONS", false),
     trimToolResults: flag("TRIM_TOOL_RESULTS", true),
@@ -80,6 +83,11 @@ export function readConfig(
     mcpWaitMs: read("MCP_WAIT_MS", 6000, integerIn(250, 10_000)),
     cleanupTimeoutMs: read("CLEANUP_TIMEOUT_MS", 5000, integerIn(1000, 30_000)),
   });
+  const isKnown = (name: string) =>
+    known.has(process.platform === "win32" ? name.toUpperCase() : name);
+  for (const name of Object.keys(env))
+    if (/^PI_CURSOR_SDK_\w+$/i.test(name) && !isKnown(name)) onUnknown?.(name);
+  return config;
 }
 
 export type BridgeConfig = ReturnType<typeof readConfig>;

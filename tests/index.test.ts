@@ -131,30 +131,47 @@ describe("registration", () => {
     expect(list).toHaveBeenCalledWith({ apiKey: "test-key" });
   });
 
-  it("only warns about invalid setting names on TUI startup or reload", async () => {
-    const { fire } = load({
-      PARK_TOOL: "PRIVATE_VALUE",
-      MAX_CALLS: "0",
-      SUMMARY_THINKING: "PRIVATE_VALUE_LEVEL",
-    });
-    const notify = vi.fn();
-    const start = (mode: string, reason: string, hasUI = true) =>
-      fire(
-        "session_start",
-        { reason },
-        { mode, hasUI, ui: { notify, setStatus() {} } },
-      );
-    for (const mode of ["rpc", "json", "print"]) await start(mode, "startup");
-    await start("tui", "startup", false);
-    for (const reason of ["resume", "new", "fork"]) await start("tui", reason);
-    expect(notify).not.toHaveBeenCalled();
-    for (const reason of ["startup", "reload"]) await start("tui", reason);
-    const warning = [
-      "Cursor SDK: invalid settings; using fallbacks for PI_CURSOR_SDK_PARK_TOOL, PI_CURSOR_SDK_SUMMARY_THINKING, PI_CURSOR_SDK_MAX_CALLS.",
-      "warning",
-    ];
-    expect(notify.mock.calls).toEqual([warning, warning]);
-  });
+  const invalidWarning =
+    "invalid settings; using fallbacks for PI_CURSOR_SDK_PARK_TOOL, PI_CURSOR_SDK_SUMMARY_THINKING, PI_CURSOR_SDK_MAX_CALLS.";
+  const unknownWarning =
+    "unknown or removed settings ignored: PI_CURSOR_SDK_REMOVED.";
+  const invalidSettings = {
+    PARK_TOOL: "PRIVATE_VALUE",
+    MAX_CALLS: "0",
+    SUMMARY_THINKING: "PRIVATE_VALUE_LEVEL",
+  };
+  it.each([
+    ["no", { MAX_CALLS: "3" }, undefined],
+    ["invalid", invalidSettings, invalidWarning],
+    ["unknown", { REMOVED: "PRIVATE_VALUE" }, unknownWarning],
+    [
+      "invalid and unknown",
+      { ...invalidSettings, REMOVED: "PRIVATE_VALUE" },
+      `${invalidWarning} ${unknownWarning}`,
+    ],
+  ])(
+    "warns about %s setting names only on TUI startup or reload",
+    async (_, settings, warning) => {
+      for (const name of Object.keys(process.env))
+        if (name.startsWith("PI_CURSOR_SDK_")) vi.stubEnv(name, undefined);
+      const { fire } = load(settings);
+      const notify = vi.fn();
+      const start = (mode: string, reason: string, hasUI = true) =>
+        fire(
+          "session_start",
+          { reason },
+          { mode, hasUI, ui: { notify, setStatus() {} } },
+        );
+      for (const mode of ["rpc", "json", "print"]) await start(mode, "startup");
+      await start("tui", "startup", false);
+      for (const reason of ["resume", "new", "fork"])
+        await start("tui", reason);
+      expect(notify).not.toHaveBeenCalled();
+      for (const reason of ["startup", "reload"]) await start("tui", reason);
+      const call = [`Cursor SDK: ${warning}`, "warning"];
+      expect(notify.mock.calls).toEqual(warning ? [call, call] : []);
+    },
+  );
 
   it.each([
     [undefined, "Request independent calls together"],

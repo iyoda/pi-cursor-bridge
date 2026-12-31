@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, onTestFinished } from "vitest";
 import {
   DEFAULT_CONFIG,
   readConfig,
@@ -11,10 +11,13 @@ function read(settings: Record<string, string | undefined>) {
     value,
   ]);
   const invalid: string[] = [];
-  const config = readConfig(Object.fromEntries(env), (name) => {
-    invalid.push(name);
-  });
-  return { config, invalid: invalid.sort() };
+  const unknown: string[] = [];
+  const config = readConfig(
+    Object.fromEntries(env),
+    (name) => invalid.push(name),
+    (name) => unknown.push(name),
+  );
+  return { config, invalid: invalid.sort(), unknown };
 }
 
 it("uses a frozen snapshot of only supported settings", () => {
@@ -65,6 +68,7 @@ it.each([
       expect(read({ [name]: String(n) })).toMatchObject({
         config: { [field]: n },
         invalid: [],
+        unknown: [],
       });
     for (const value of [
       "",
@@ -81,9 +85,38 @@ it.each([
       expect(read({ [name]: value }), value).toMatchObject({
         config: { [field]: fallback ?? DEFAULT_CONFIG[field] },
         invalid: [name],
+        unknown: [],
       });
   },
 );
+
+it.each([
+  [
+    "linux",
+    ["pi_cursor_sdk_payload_metrics", "PI_CURSOR_SDK_OLD", "pi_cursor_sdk_old"],
+  ],
+  ["win32", ["PI_CURSOR_SDK_OLD", "pi_cursor_sdk_old"]],
+])("reports every setting without effect on %s", (platform, expected) => {
+  const original = Object.getOwnPropertyDescriptor(process, "platform")!;
+  onTestFinished(() => {
+    Object.defineProperty(process, "platform", original);
+  });
+  Object.defineProperty(process, "platform", { ...original, value: platform });
+  const unknown: string[] = [];
+  const env = Object.fromEntries(
+    [
+      "PI_CURSOR_SDK_MAX_CALLS",
+      "pi_cursor_sdk_payload_metrics",
+      "PI_CURSOR_SDK_OLD",
+      "pi_cursor_sdk_old",
+      "PI_CURSOR_SDK_OLD\nWarning: forged",
+      "CURSOR_API_KEY",
+      "MY_PI_CURSOR_SDK_OLD",
+    ].map((name) => [name, "1"]),
+  );
+  readConfig(env, undefined, (name) => unknown.push(name));
+  expect(unknown).toEqual(expected);
+});
 
 it.each([
   [64, 32],
@@ -185,7 +218,11 @@ it.each<
     { rolloverAt: 30 },
   ],
 ])("reads %s", (_, settings, config, invalid = []) => {
-  expect(read(settings)).toMatchObject({ config, invalid });
+  expect(read(settings)).toMatchObject({
+    config,
+    invalid,
+    unknown: "UNKNOWN" in settings ? ["PI_CURSOR_SDK_UNKNOWN"] : [],
+  });
 });
 
 it("accepts 0 as no summary target", () => {

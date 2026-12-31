@@ -18,10 +18,19 @@ import { createTraceSink } from "./trace-sink.js";
 export default function cursorSdkExtension(pi: ExtensionAPI): void {
   registerContextEstimate(pi);
   const invalid: string[] = [];
-  const config = readConfig(process.env, (name) =>
-    invalid.push(`PI_CURSOR_SDK_${name}`),
+  const unknown: string[] = [];
+  const config = readConfig(
+    process.env,
+    (name) => invalid.push(`PI_CURSOR_SDK_${name}`),
+    (name) => unknown.push(name),
   );
-  if (invalid.length) {
+  const warnings = [
+    invalid.length &&
+      `invalid settings; using fallbacks for ${invalid.join(", ")}.`,
+    unknown.length &&
+      `unknown or removed settings ignored: ${unknown.join(", ")}.`,
+  ].filter(Boolean);
+  if (warnings.length) {
     pi.on("session_start", ({ reason }, ctx) => {
       if (
         ctx.mode !== "tui" ||
@@ -29,10 +38,7 @@ export default function cursorSdkExtension(pi: ExtensionAPI): void {
         (reason !== "startup" && reason !== "reload")
       )
         return;
-      ctx.ui.notify(
-        `Cursor SDK: invalid settings; using fallbacks for ${invalid.join(", ")}.`,
-        "warning",
-      );
+      ctx.ui.notify(`Cursor SDK: ${warnings.join(" ")}`, "warning");
     });
   }
   // Process-wide SDK setting: set it only on opt-in, never reset a host value.
