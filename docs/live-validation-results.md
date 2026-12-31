@@ -46,7 +46,7 @@ A third probe on the same day tested that change with the same versions and mode
 | A tool that Pi did not offer     | `step/mcp/mcp/list:2/call/done` | No callback. An error result for the unknown tool 0.48 s after the listing. Stopped: `missing-callbacks`. |
 | A Pi tool with invalid arguments | Both calls reached the bridge   | Pi's validation error went back to the model, which finished the reply.                                   |
 
-The fix itself was not checked live. A text reply around an unknown call and other models were not observed.
+**Passed with the fix, 2027-01-01 (JST).** Same setup, one send of the first prompt. The error for the unknown tool arrived 0.50 s after the listing, then Pi ran the valid call. The model quoted both results, including `Unknown custom tool: lookup`, and the text before the calls stayed in the reply. An unknown call alone in a step, one during Pi's execution and other models were not observed.
 
 ## Reported rollover prefix (not a live probe)
 
