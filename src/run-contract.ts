@@ -136,6 +136,7 @@ export interface CompletionResult {
   rolloverDue?: boolean;
   text?: string;
   answered?: boolean;
+  textLost?: boolean;
   usage?: TokenUsage;
   lastCall?: Omit<TokenUsage, "totalTokens">;
 }

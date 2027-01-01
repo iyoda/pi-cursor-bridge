@@ -32,6 +32,10 @@ const dispatch = (plan: number, width: number, id = "usage") =>
 const own = "start@usage/call";
 const capacity = ["PI_CURSOR_SDK_MAX_CALLS=64"];
 const settled = "step/A/mcp:0/list:1/call/&/done:0/usage/end";
+const appended = {
+  type: "user-message-appended",
+  userMessage: { type: "user_message", session_id: "s", text: "u" },
+};
 const replies = ({ messages }: AgentSession) =>
   messages.flatMap((message) =>
     message.role === "assistant"
@@ -1464,11 +1468,7 @@ it.each([
             ["A", "B", "C"].map((t) => [t, () => turn.text(t)]),
           ),
           think: () => turn.think("hm"),
-          user: () =>
-            turn.delta({
-              type: "user-message-appended",
-              userMessage: { type: "user_message", session_id: "s", text: "u" },
-            }),
+          user: () => turn.delta(appended),
         });
         return { result };
       },
@@ -1525,7 +1525,26 @@ it.each<[string, string, string, string[], string?]>([
   ["at the end", "step/A/lost", "A-", ["A-"]],
   ["as the only text", "step/lost", "-", ["-"]],
   ["after a result", `${settled}/step/lost`, "-", ["A", "-"]],
+  ["twice at the end", "step/A/lost/lost", "A--", ["A--"]],
+  ["before thinking", "step/A/lost/think", "A-", ["A-"]],
+  [
+    "before a result",
+    "step/lost/mcp:0/list:1/call/&/done:0/step/A",
+    "A",
+    ["", "A"],
+  ],
   ["inside a text", "step/A/lost/B", "A-B", ["AB"], disagreed],
+  ["before another text", "step/A/lost/think/B", "B", ["AB"], disagreed],
+  ["before an empty text", "step/A/lost/think/empty", "", ["A"], disagreed],
+  ["in two texts", "step/A/lost/think/lost", "-", ["A"], disagreed],
+  [
+    "in two texts after a user message",
+    "step/A/lost/user/lost",
+    "-",
+    ["A"],
+    disagreed,
+  ],
+  ["in a repeated text", "step/A/think/lost/B", "AB", ["AB"], disagreed],
   [
     "inside a text after a result",
     `${settled}/step/B/lost/C`,
@@ -1541,7 +1560,10 @@ it.each<[string, string, string, string[], string?]>([
           ...Object.fromEntries(
             ["A", "B", "C"].map((t) => [t, () => turn.text(t)]),
           ),
+          think: () => turn.think("hm"),
+          user: () => turn.delta(appended),
           lost: () => turn.text("-").catch(() => {}),
+          empty: () => turn.text(""),
         });
         return { result };
       },

@@ -67,6 +67,9 @@ export function createToolCapture(
   // if tools or thinking followed it.
   let lastText = "";
   let textSplit = false;
+  // Pi did not get a part of this message. The SDK's final text can restore it
+  // only in the last text.
+  let missing: "nothing" | "last-text" | "earlier-text";
   function reserveIds() {
     for (const ids of [startedIds, capturedIds.keys()])
       for (const id of ids) reservedIds.add(id);
@@ -77,6 +80,7 @@ export function createToolCapture(
     handoff = Promise.withResolvers();
     wait = undefined;
     preamble = "";
+    missing = "nothing";
     preambleOpen = !carried;
     sawOutput = collecting = parked = false;
   }
@@ -326,7 +330,10 @@ export function createToolCapture(
       return preamble;
     },
     reply(finalText = "") {
-      if (!finalText.startsWith(lastText)) return { text: finalText };
+      const agrees = finalText.startsWith(lastText);
+      if (missing === "earlier-text" || (missing === "last-text" && !agrees))
+        return { text: finalText, textLost: true };
+      if (!agrees) return { text: finalText };
       return {
         text: preamble + finalText.slice(lastText.length),
         ...(resumed && lastText.trim() && { answered: true }),
@@ -441,7 +448,10 @@ export function createToolCapture(
           : "";
       if (TEXT_BREAKS.has(update.type)) textSplit = true;
       if (text && update.type === "text-delta") {
-        if (textSplit) lastText = "";
+        if (textSplit) {
+          lastText = "";
+          if (missing === "last-text") missing = "earlier-text";
+        }
         textSplit = false;
       }
       try {
@@ -453,6 +463,8 @@ export function createToolCapture(
           await request.onDelta?.(event, signal);
         } catch (error) {
           hookFailed = true;
+          if (text && update.type === "text-delta" && missing === "nothing")
+            missing = "last-text";
           throw error;
         }
         if (update.type === "text-delta") {

@@ -155,13 +155,13 @@ function createReply(model: Model<Api>) {
     append,
     textParts,
     fullText,
-    finish({ text = "", answered, usage, calls }: CompletionResult) {
+    finish({ text = "", answered, textLost, usage, calls }: CompletionResult) {
       const streamed = fullText();
       const agrees = text.startsWith(streamed);
       if (agrees) append("text", text.slice(streamed.length));
       endBlock();
       if (usage) addUsage(message.usage, usage);
-      if (text && !agrees)
+      if (textLost || (text && !agrees))
         throw new Error("Cursor final text disagreed with streamed text.");
       if (!calls.length && !answered && !fullText().trim())
         throw new Error("Cursor finished without an answer or tool call.");
