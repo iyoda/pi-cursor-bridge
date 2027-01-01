@@ -15,10 +15,16 @@ const QUEUED_CAPTURE_TURNS = 8;
 const QUEUED_CAPTURE_LIMIT = 64;
 const BATCH_GRACE_MS = 250;
 const PREAMBLE_QUIET_MS = 1000;
+type DeltaEvent = Parameters<NonNullable<CompletionRequest["onDelta"]>>[0];
 const TEXT_BREAKS = new Set<InteractionUpdate["type"]>([
   "thinking-delta",
   "tool-call-completed",
   "user-message-appended",
+]);
+const HELD = new Set<InteractionUpdate["type"]>([
+  ...TEXT_BREAKS,
+  "text-delta",
+  "thinking-completed",
 ]);
 
 export function createToolCapture(
@@ -55,12 +61,15 @@ export function createToolCapture(
   let evidence = createBatchState(offered);
   let wait: { start: number; result?: CallbackWait } | undefined;
   let preamble: string;
-  // The SDK's final text holds only what follows the last thinking or tool.
+  // The SDK's final text holds only what follows the last of TEXT_BREAKS.
   let earlierText: string;
   // If the model writes nothing after the tool results, the SDK's final text is
   // the last text before them, which an earlier message showed.
   let lastText = "";
   let lastTextEnded = false;
+  // Like lastText, but with text that Pi did not get.
+  let sdkText = "";
+  const held: DeltaEvent[] = [];
   let textSplit: boolean;
   let preambleOpen: boolean;
   let sawOutput: boolean;
@@ -74,16 +83,19 @@ export function createToolCapture(
     for (const ids of [startedIds, capturedIds.keys()])
       for (const id of ids) reservedIds.add(id);
   }
+  function startMessage() {
+    preamble = earlierText = "";
+    textSplit = sawOutput = false;
+  }
   function startBatch() {
     carried = calls.length > 0 || !evidence.settled;
     if (!carried) evidence = createBatchState(offered);
     handoff = Promise.withResolvers();
     wait = undefined;
-    preamble = earlierText = "";
-    textSplit = false;
     preambleOpen = !carried;
-    sawOutput = collecting = parked = false;
+    collecting = parked = false;
   }
+  startMessage();
   startBatch();
 
   const open = () => accepting && !signal.aborted;
@@ -311,6 +323,36 @@ export function createToolCapture(
     else restartQuiet();
   }
 
+  async function deliver(event: DeltaEvent) {
+    const { update } = event;
+    const text =
+      update.type === "text-delta" || update.type === "thinking-delta"
+        ? update.text
+        : "";
+    if (TEXT_BREAKS.has(update.type)) lastTextEnded = true;
+    if (text && update.type === "text-delta") {
+      if (lastTextEnded) lastText = sdkText = "";
+      lastTextEnded = false;
+      sdkText += text;
+      observer.firstText();
+    }
+    if (text) sawOutput = true;
+    refresh();
+    try {
+      await request.onDelta?.(event, signal);
+    } catch (error) {
+      hookFailed = true;
+      throw error;
+    }
+    if (TEXT_BREAKS.has(update.type)) textSplit = true;
+    if (text && update.type === "text-delta") {
+      if (textSplit) earlierText = preamble;
+      textSplit = false;
+      preamble += text;
+      lastText += text;
+    }
+  }
+
   return {
     calls,
     modelCalls,
@@ -376,7 +418,33 @@ export function createToolCapture(
       executing = pending;
       pending = [];
       calls.length = verified = 0;
+      startMessage();
       return results;
+    },
+    get holdsOutput() {
+      return held.length > 0;
+    },
+    async showHeld() {
+      resumed = true;
+      for (let event; (event = held.shift());) {
+        const { update } = event;
+        if (
+          update.type === "text-delta" &&
+          !preamble &&
+          !lastTextEnded &&
+          sdkText
+        ) {
+          if (!update.text.trim()) {
+            sdkText += update.text;
+            continue;
+          }
+          // The tool call cut this text. `pi -p` prints only the last message,
+          // so show the text from its start.
+          event = { update: { ...update, text: sdkText + update.text } };
+          lastText = sdkText = "";
+        }
+        await deliver(event);
+      }
     },
     get resumed() {
       return resumed;
@@ -424,9 +492,7 @@ export function createToolCapture(
         ]),
       );
     },
-    async onDelta(
-      event: Parameters<NonNullable<CompletionRequest["onDelta"]>>[0],
-    ) {
+    async onDelta(event: DeltaEvent) {
       const { update } = event;
       const visible = preambleOpen;
       pendingDeltas++;
@@ -437,37 +503,10 @@ export function createToolCapture(
         }
         observeBatch(update);
       }
-      if (TEXT_BREAKS.has(update.type)) lastTextEnded = true;
-      if (update.type === "text-delta" && update.text) {
-        if (lastTextEnded) lastText = "";
-        lastTextEnded = false;
-      }
       try {
-        if (!open() || !visible) return;
-        const text =
-          update.type === "text-delta" || update.type === "thinking-delta"
-            ? update.text
-            : "";
-        if (text) sawOutput = true;
-        if (text && update.type === "text-delta") observer.firstText();
-        refresh();
-        try {
-          await request.onDelta?.(event, signal);
-        } catch (error) {
-          hookFailed = true;
-          throw error;
-        }
-        if (
-          update.type === "thinking-delta" ||
-          update.type === "tool-call-completed"
-        )
-          textSplit = true;
-        if (text && update.type === "text-delta") {
-          if (textSplit) earlierText = preamble;
-          textSplit = false;
-          preamble += text;
-          lastText += text;
-        }
+        if (!open()) return;
+        if (visible) await deliver(event);
+        else if (HELD.has(update.type)) held.push(event);
       } finally {
         if (!--pendingDeltas) wakePreamble();
       }
