@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Remove the reuse of Cursor Agents between turns without tools, with `PI_CURSOR_SDK_REUSE_TEXT_AGENT` and `PI_CURSOR_SDK_TEXT_AGENT_IDLE_MS`. It was on by default. Follow-ups in a conversation without active tools now send the whole history to a new Agent, as with `PI_CURSOR_SDK_REUSE_TEXT_AGENT=0`. `cursor-sdk-send`, `cursor-sdk-usage` and `cursor-sdk-trace` no longer contain `sendMode`, and the trace phase `agent-retained` is gone.
+- Remove the reuse of Cursor Agents between turns without tools, with `PI_CURSOR_SDK_REUSE_TEXT_AGENT` and `PI_CURSOR_SDK_TEXT_AGENT_IDLE_MS`. It was on by default. Follow-ups in a conversation without active tools now send the whole history to a new Agent, as with `PI_CURSOR_SDK_REUSE_TEXT_AGENT=0`. If such a follow-up fails with a transient error, for example `503 Service Unavailable`, Pi can now retry it. `cursor-sdk-send`, `cursor-sdk-usage` and `cursor-sdk-trace` no longer contain `sendMode`, and the trace phase `agent-retained` is gone.
 
 ## [0.2.11]
 

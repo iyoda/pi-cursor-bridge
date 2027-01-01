@@ -294,7 +294,8 @@ describe("requests", () => {
     );
     expect(sdk.agents).toHaveLength(2);
     expect(sdk.count("dispose")).toBe(2);
-    expect(sdk.turns[1]!.prompt).toContain("original fixture");
+    for (const text of ["original fixture", '"text":"OK"', "follow-up"])
+      expect(sdk.turns[1]!.prompt).toContain(text);
   });
 });
 
@@ -675,7 +676,7 @@ it.each([
   "thinking_level_select",
 ])("stops the open Run on %s", async (event) => {
   const sdk = stubSdk({ wait: (turn) => turn.play("start:0/call:0") });
-  const { provider, fire } = loadExtension();
+  const { provider, fire } = loadExtension({ PARK_TOOL: "multi" });
   const context = { messages: [user("Observe")], tools: [tool("observe")] };
   const reply = await provider.streamSimple!(model, normalizeContext(context), {
     apiKey: "fake",
