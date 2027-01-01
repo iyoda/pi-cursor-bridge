@@ -164,7 +164,10 @@ export function createRunOwner({
     }
     rejectCallbacks();
     if (target) {
-      const dispose = () => (disposal ??= disposeAgent(target, cleanupMs));
+      const dispose = () => {
+        disposal ??= disposeAgent(target, cleanupMs);
+        return disposal;
+      };
       if (await attempt(dispose)) trace({ phase: "agent-disposed" });
     }
     const path = workspace;
@@ -210,7 +213,10 @@ export function createRunOwner({
       return acquire(
         target.send(...message),
         (lateRun) => cleanup(target, lateRun),
-        (value) => (run = value),
+        (value) => {
+          run = value;
+          return value;
+        },
       );
     },
     ended() {

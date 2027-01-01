@@ -51,8 +51,10 @@ type Withheld = Pick<RecoveryDiagnostic, "batch">;
 type Findings = { terminal?: RunResult; withheld?: Withheld };
 
 class ParkedRunEnded extends Error {
-  constructor(readonly reason: RunLoss) {
+  readonly reason: RunLoss;
+  constructor(reason: RunLoss) {
     super("Cursor ended while awaiting a Pi tool result.");
+    this.reason = reason;
   }
 }
 

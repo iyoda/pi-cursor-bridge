@@ -25,10 +25,12 @@ type BatchIssue =
   | "missing-callbacks";
 
 export class IncompleteBatchError extends Error {
-  constructor(readonly detail: string) {
+  readonly detail: string;
+  constructor(detail: string) {
     super(
       `Cursor tool batch incomplete or inconsistent (${detail}); batch withheld, automatic replay suppressed. Check completed tools before continuing.`,
     );
+    this.detail = detail;
   }
 }
 
@@ -455,7 +457,8 @@ export function createBatchState(
     hasPendingMcp,
     extendMcpWait() {
       if (status() !== "missing" || !hasPendingMcp()) return false;
-      return (extended = true);
+      extended = true;
+      return true;
     },
     capture(
       id: string | undefined,

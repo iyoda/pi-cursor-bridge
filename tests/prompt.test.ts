@@ -8,6 +8,14 @@ import { buildPrompt } from "../src/prompt.js";
 import { tool } from "./kit.js";
 
 describe("Pi transcript replay", () => {
+  it("keeps a message with an unknown role, so that it changes the history", () => {
+    const unknown = { role: "custom", content: "added", timestamp: 1 };
+    const { transcript } = buildPrompt(
+      normalizeContext({ messages: [unknown as never] }),
+    );
+    expect(transcript).toEqual([unknown]);
+  });
+
   it("replays system section and tool updates into the current state", () => {
     const prompt = buildPrompt(
       normalizeContext({

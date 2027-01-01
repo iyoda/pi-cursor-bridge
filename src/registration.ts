@@ -16,7 +16,7 @@ export function createCursorSdkRegistration(
     name: "Cursor SDK",
     api: CURSOR_SDK_API,
     baseUrl: CURSOR_SDK_BASE_URL,
-    apiKey: "${CURSOR_API_KEY}",
+    apiKey: "$CURSOR_API_KEY",
     models: [...provider.getModels()],
     oauth: {
       name: "Cursor SDK (official browser login)",

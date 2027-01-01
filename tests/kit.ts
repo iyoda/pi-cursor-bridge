@@ -200,12 +200,21 @@ export class Turn {
   status: BridgeRun["status"] = "running";
   readonly returned: number[] = [];
   batchComplete = true;
+  readonly n: number;
+  readonly prompt: string;
+  readonly options: AgentOptions;
+  readonly sent: SendOptions;
   constructor(
-    readonly n: number,
-    readonly prompt: string,
-    readonly options: AgentOptions,
-    readonly sent: SendOptions,
-  ) {}
+    n: number,
+    prompt: string,
+    options: AgentOptions,
+    sent: SendOptions,
+  ) {
+    this.n = n;
+    this.prompt = prompt;
+    this.options = options;
+    this.sent = sent;
+  }
   async delta(update: object) {
     await this.sent?.onDelta?.({ update: update as InteractionUpdate });
   }
