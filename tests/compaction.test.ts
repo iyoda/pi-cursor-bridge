@@ -6,7 +6,6 @@ import type {
   CompletionRequest,
   CompletionResult,
 } from "../src/run-contract.js";
-import { createTextReuse } from "../src/text-reuse.js";
 import { tokens, tool, user, withReplies } from "./kit.js";
 
 type OfflinePi = Parameters<Parameters<typeof withReplies>[1]>[0];
@@ -27,9 +26,7 @@ async function withSummaries(
 ) {
   const summary = createCompactionRoute();
   const parkLoop = createParkLoop();
-  const textReuse = createTextReuse(1000);
   const prepare = vi.spyOn(parkLoop, "prepare");
-  const begin = vi.spyOn(textReuse, "begin");
   let started: Pi;
   await withReplies(
     (request) => ({
@@ -58,14 +55,13 @@ async function withSummaries(
       await run({ ...pi, ...started });
       const normal = requests.length - summaries(requests).length;
       expect(prepare).toHaveBeenCalledTimes(normal);
-      expect(begin).toHaveBeenCalledTimes(normal);
       for (const { prompt, model, summary, ...request } of requests) {
-        const { tools, park, textReuse } = request;
+        const { tools, park } = request;
         expect(model.params).toEqual([{ id: "effort", value: "high" }]);
         expect(prompt.includes("6000 characters")).toBe(!!summary);
         expect(prompt.includes("Harness notes")).toBe(!summary);
         if (summary)
-          expect({ tools, park, textReuse }).toEqual({
+          expect({ tools, park }).toEqual({
             tools: [],
           });
       }
@@ -73,7 +69,6 @@ async function withSummaries(
     {
       compaction: summary,
       parkLoop,
-      textReuse,
       listModels: async () => [
         {
           id: "model",

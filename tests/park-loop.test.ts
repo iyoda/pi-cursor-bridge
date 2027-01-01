@@ -85,6 +85,28 @@ async function exhaust({ step }: Pi, batches: number[][], answer = result) {
   return step(...answers);
 }
 
+it("reports the usage of a replaced Run once when the tool-free replacement fails", async () => {
+  const pi = open(
+    oneCall,
+    {},
+    {
+      send(turn) {
+        if (turn.n) throw Error("replacement failed");
+      },
+    },
+  );
+  await pi.step();
+  const removal = {
+    role: "system" as const,
+    content: "",
+    timestamp: 0,
+    toolsRemoved: tools.map(({ name }) => ({ name })),
+  };
+  const reply = await pi.step(result(0), removal);
+  expect(reply.stopReason).toBe("error");
+  expect(reply.usage.totalTokens).toBe(101);
+});
+
 describe("mismatched continuations", () => {
   type Parked = Awaited<ReturnType<typeof park>>;
   async function park(script?: Script, options?: Ask[1]) {
@@ -477,122 +499,6 @@ describe("mismatched continuations", () => {
       });
     },
   );
-
-  function holdReply(held: number) {
-    const finishing = gate();
-    let replies = 0;
-    const textReuse: ProviderDependencies["textReuse"] = {
-      clear: async () => {},
-      begin: () => ({
-        delta: undefined,
-        transport: undefined,
-        finish: async () => {
-          if (replies++ === held) await finishing.pass();
-        },
-      }),
-    };
-    return { finishing, textReuse };
-  }
-  async function parkUnfinished(script?: Script, options?: Ask[1]) {
-    const { first } = await park();
-    const { finishing, textReuse } = holdReply(0);
-    const pi = open(oneCall, {}, script, undefined, { textReuse });
-    const controller = new AbortController();
-    const { signal } = controller;
-    const opening = pi.ask(pi.messages, { signal, ...options });
-    await finishing.reached;
-    return {
-      ...pi,
-      results: [...pi.messages, first, result(0)],
-      abortOpening() {
-        controller.abort();
-        finishing.open();
-        return opening;
-      },
-    };
-  }
-
-  it("reports a loss once when the opening reply is aborted after the results took it", async () => {
-    const cleaning = gate();
-    const pi = await parkUnfinished(
-      { dispose: cleaning.pass },
-      { timeoutMs: 100 },
-    );
-    await cleaning.reached;
-    const reply = pi.ask(pi.results);
-    await nextTurn();
-    cleaning.open();
-    expect((await reply).usage.totalTokens).toBe(101);
-    expect(await pi.abortOpening()).toMatchObject({
-      stopReason: "aborted",
-      usage: { totalTokens: 0 },
-    });
-  });
-
-  it.each([
-    ["results", []],
-    ["steering", [user("adjust")]],
-  ])(
-    "reports the usage to the %s that hold the Run when the opening reply is aborted",
-    async (_, added) => {
-      const pi = await parkUnfinished();
-      const hook = gate();
-      const holder = pi.ask([...pi.results, ...added], {
-        onPayload: () => hook.pass(),
-      });
-      await hook.reached;
-      expect(await pi.abortOpening()).toMatchObject({
-        stopReason: "aborted",
-        usage: { totalTokens: 0 },
-      });
-      hook.open();
-      expect(await holder).toMatchObject({
-        stopReason: "error",
-        usage: { totalTokens: 101 },
-      });
-    },
-  );
-
-  it("reports the usage to the results that hold the Run when an earlier batch's reply is aborted", async () => {
-    const batches = [[[0], [1]]];
-    const settings = { PARK_TOOL: "multi" };
-    const twin = open(batches, settings);
-    const first = await twin.step();
-    const second = await twin.step(result(0));
-    const { finishing, textReuse } = holdReply(1);
-    const pi = open(batches, settings, {}, undefined, { textReuse });
-    await pi.ask(pi.messages);
-    const controller = new AbortController();
-    const history = [...pi.messages, first, result(0)];
-    const earlier = pi.ask(history, { signal: controller.signal });
-    await finishing.reached;
-    const hook = gate();
-    const holder = pi.ask([...history, second, result(1)], {
-      onPayload: () => hook.pass(),
-    });
-    await hook.reached;
-    controller.abort();
-    finishing.open();
-    expect(await earlier).toMatchObject({
-      stopReason: "aborted",
-      usage: { totalTokens: 0 },
-    });
-    hook.open();
-    expect(await holder).toMatchObject({
-      stopReason: "error",
-      usage: { totalTokens: 203 },
-    });
-    await twin.parkLoop.clear();
-  });
-
-  it("reports the usage on the opening reply when nothing else holds the Run", async () => {
-    const pi = await parkUnfinished();
-    expect(await pi.abortOpening()).toMatchObject({
-      stopReason: "aborted",
-      usage: { totalTokens: 101 },
-    });
-    expect((await pi.ask(pi.results)).usage.totalTokens).toBe(0);
-  });
 
   it("does not report the usage of a compacted Run to another session", async () => {
     const pi = await park();

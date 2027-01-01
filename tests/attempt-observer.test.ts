@@ -17,7 +17,7 @@ it("does not measure the payload without a send sink", () => {
   const measure = vi.fn(unmeasured);
   const noteTrace = vi.fn();
   const observer = createAttemptObserver({ noteTrace });
-  observer.dispatch(false, measure);
+  observer.dispatch(measure);
   observer.firstText();
   observer.firstText();
   observer.recordUsage(finished);
@@ -40,7 +40,7 @@ it("measures from prompt start and excludes estimated usage from the cache ratio
     { noteUsage },
     { promptStartedAt: 100, promptMs: 2 },
   );
-  observer.dispatch(true, unmeasured);
+  observer.dispatch(unmeasured);
   clock.mockReturnValue(127);
   observer.firstText();
   observer.start("toolWait");
@@ -70,7 +70,7 @@ it("measures from prompt start and excludes estimated usage from the cache ratio
 it("counts each wait once across phases and keeps a bounded per-batch distribution", () => {
   const noteUsage = vi.fn();
   const observer = createAttemptObserver({ noteUsage });
-  observer.dispatch(false, unmeasured);
+  observer.dispatch(unmeasured);
   for (const wait of range(65, 11)) {
     observer.measured.callbackWaits++;
     observer.noteWait({ end: "deadline", elapsedMs: 1 });

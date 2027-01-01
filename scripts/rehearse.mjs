@@ -10,8 +10,6 @@ const extra = [
   "stress",
   "tools-full",
   "tools-default",
-  "text-full",
-  "text-default",
   "steer",
   "long-multi",
 ];
