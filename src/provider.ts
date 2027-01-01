@@ -1,4 +1,5 @@
 import {
+  type InteractionUpdate,
   type ModelSelection,
   type SdkLoginOptions,
   type SdkLoginResult,
@@ -128,6 +129,11 @@ function createReply(model: Model<Api>) {
     Object.assign(content[contentIndex]!, { [kind]: text });
     push({ type: `${kind}_delta`, contentIndex, delta });
   }
+  function show(update: InteractionUpdate, gap = "") {
+    if (update.type === "text-delta") append("text", gap + update.text);
+    if (update.type === "thinking-delta") append("thinking", update.text);
+    if (update.type === "thinking-completed") endBlock();
+  }
   function call({ id, name, arguments: args }: CapturedCall) {
     const contentIndex = content.length;
     const toolCall = { type: "toolCall" as const, id, name, arguments: args };
@@ -151,8 +157,7 @@ function createReply(model: Model<Api>) {
   return {
     stream,
     message,
-    endBlock,
-    append,
+    show,
     textParts,
     fullText,
     finish({ text = "", answered, usage, calls }: CompletionResult) {
@@ -376,7 +381,8 @@ export function createCursorSdkProvider(
         signal,
         timeoutMs,
         onRunUsage: recordUsage,
-        async onDelta({ update }, sdkSignal) {
+        showHeld: reply.show,
+        async onDelta({ update }, sdkSignal, gap) {
           if (!acceptingDeltas) return;
           signal.throwIfAborted();
           const hook = options.onProviderStreamEvent;
@@ -387,10 +393,7 @@ export function createCursorSdkProvider(
             );
           if (!acceptingDeltas) return;
           signal.throwIfAborted();
-          if (update.type === "text-delta") reply.append("text", update.text);
-          if (update.type === "thinking-delta")
-            reply.append("thinking", update.text);
-          if (update.type === "thinking-completed") reply.endBlock();
+          reply.show(update, gap);
         },
       };
       const result = ticket

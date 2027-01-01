@@ -92,7 +92,8 @@ export function openRun(
         ...request,
         signal: controller.signal,
         park,
-        onDelta: (event, signal) => target.onDelta?.(event, signal),
+        onDelta: (...args) => target.onDelta?.(...args),
+        showHeld: (...args) => target.showHeld?.(...args),
       }),
     )
     .finally(() => {

@@ -296,7 +296,6 @@ async function drive(
   }
   findings.terminal = result;
   signal.throwIfAborted();
-  if (result?.status === "finished") await capture.heldShown;
   if (calls.length) {
     await untilAborted(capture.handoff, signal);
     signal.throwIfAborted();
