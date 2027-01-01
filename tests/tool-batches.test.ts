@@ -1447,10 +1447,16 @@ it.each([
     ["A", "A"],
   ],
   [
-    "the end of a text that a call interrupted",
+    "a text whose end arrived while a call waited",
     "step/A/mcp:0/list:1/call/B/&/done:0/usage/end/step/think/usage:b/end",
     "AB",
-    ["A", "B"],
+    ["A", "AB"],
+  ],
+  [
+    "nothing after text that thinking split",
+    "step/A/think/B/mcp:0/list:1/call/&/done:0/usage/end/step/think/usage:b/end",
+    "B",
+    ["AB", ""],
   ],
   [
     "nothing after text that a user message split",

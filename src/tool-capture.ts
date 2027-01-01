@@ -330,13 +330,8 @@ export function createToolCapture(
       return preamble;
     },
     reply(finalText = "") {
-      if (
-        !preamble &&
-        !hookFailed &&
-        lastText.trim() &&
-        finalText.startsWith(lastText)
-      )
-        return { text: finalText.slice(lastText.length), answered: true };
+      if (!preamble && lastText.trim() && finalText === lastText)
+        return { answered: true };
       return { text: finalText && earlierText + finalText };
     },
     get progress() {
