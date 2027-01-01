@@ -26,6 +26,7 @@ export function createToolCapture(
   const limits = request.captureLimits ?? DEFAULT_CONFIG;
   const capturedIds = new Map<string, CapturedCall>();
   const startedIds = new Set<string>();
+  const settledIds = new Set<string>();
   const modelCalls = new Map<string, Omit<TokenUsage, "totalTokens">>();
   let accepting = true;
   let textOnly = false;
@@ -53,9 +54,14 @@ export function createToolCapture(
   let carried: boolean;
   // Held calls that were complete when their step closed.
   let verified = 0;
+  function renewEvidence(next: typeof evidence) {
+    evidence = next;
+    for (const ids of [startedIds, capturedIds.keys()])
+      for (const id of ids) settledIds.add(id);
+  }
   function startBatch() {
     carried = calls.length > 0 || !evidence.settled;
-    if (!carried) evidence = createBatchState();
+    if (!carried) renewEvidence(createBatchState());
     handoff = Promise.withResolvers();
     wait = undefined;
     preamble = "";
@@ -205,7 +211,9 @@ export function createToolCapture(
     }
     const limit = limitFor(1);
     const late =
-      toolCallId === undefined ? parked : capturedIds.has(toolCallId);
+      toolCallId === undefined
+        ? parked
+        : capturedIds.has(toolCallId) || settledIds.has(toolCallId);
     if (park && (late || limit)) {
       evidence.noteCall();
       park.invalidate(late ? undefined : limit, "late-call", evidence.detail);
@@ -236,10 +244,11 @@ export function createToolCapture(
     if ((parked || carried) && update.type === "step-started") {
       const next = evidence.nextStep(update.stepId);
       if (next) {
-        evidence = next;
+        renewEvidence(next);
         verified = calls.length;
       }
     }
+    const repeated = marker && settledIds.has(update.callId);
     const unexpected =
       marker &&
       (startedIds.has(update.callId) || !evidence.canHold(update.toolCall));
@@ -252,7 +261,11 @@ export function createToolCapture(
     else if (limit && listing && !parked && !calls.length)
       // The SDK can flush usage just after a listing.
       pendingLimit ??= setImmediate(() => park?.invalidate(limit));
-    else if (limit || (parked && (unexpected || evidence.contradictory)))
+    else if (
+      limit ||
+      repeated ||
+      (parked && (unexpected || evidence.contradictory))
+    )
       park?.invalidate(
         limit,
         marker ? "late-marker" : "late-batch",
