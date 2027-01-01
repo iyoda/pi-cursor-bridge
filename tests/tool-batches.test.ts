@@ -1591,7 +1591,8 @@ it.each<[string, string, string, string[], string?]>([
     ["A", "BC"],
     disagreed,
   ],
-])("keeps text whose hook fails %s", async (_, trail, result, texts, error) => {
+  ["in thinking after a result", `${settled}/step/lostThought`, "A", ["A", ""]],
+])("keeps text if a hook fails %s", async (_, trail, result, texts, error) => {
   await observeWithPi(
     {
       wait: async (turn) => {
@@ -1601,7 +1602,9 @@ it.each<[string, string, string, string[], string?]>([
           ),
           think: () => turn.think("hm"),
           user: () => turn.delta(appended),
-          lost: () => turn.text("-").catch(() => {}),
+          lost: () => expect(turn.text("-")).rejects.toThrow("hook failed"),
+          lostThought: () =>
+            expect(turn.think("-")).rejects.toThrow("hook failed"),
         });
         return { result };
       },
