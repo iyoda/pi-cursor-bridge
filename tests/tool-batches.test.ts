@@ -1423,6 +1423,12 @@ it.each([
   ],
   ["thinking without a tool", "step/A/think/B/usage/end", "B", ["AB"]],
   [
+    "thinking after the last text",
+    "step/A/think/B/think/usage/end",
+    "B",
+    ["AB"],
+  ],
+  [
     "only thinking after a result",
     "step/A/mcp:0/list:1/call/&/done:0/usage/end/step/think/usage:b/end",
     "A",
