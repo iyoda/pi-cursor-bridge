@@ -1471,6 +1471,12 @@ it.each([
     ["A", "AB"],
   ],
   [
+    "nothing after the second of two texts",
+    "step/A/mcp:0/list:1/call/&/done:0/usage/end/step/B/mcp:1/list:1/call/&/done:1/usage:b/end/step/usage:c/end",
+    "B",
+    ["A", "B", ""],
+  ],
+  [
     "nothing after a text in several parts",
     "step/think/A/B/mcp:0/list:1/call/&/done:0/usage/end/step/think/usage:b/end",
     "AB",
@@ -1614,30 +1620,53 @@ it.each<[string, string, string, string[], string?]>([
   );
 });
 
-it("reports text that it did not show while a call waited", async () => {
-  await observeWithPi(
-    {
-      wait: async (turn) => {
-        await turn.play(
-          "step/A/mcp:0/list:1/call/B/&/done:0/usage/end/step/C/user/D",
-          {
+it.each([
+  [
+    "fails",
+    "a user message follows",
+    "step/A/mcp:0/list:1/call/B/&/done:0/usage/end/step/C/user/D",
+    "D",
+    ["A", "CD"],
+    disagreed,
+  ],
+  [
+    "fails",
+    "the next answer starts before the tool completes",
+    "step/A/mcp:0/list:1/call/B/&/done:0/usage/end/step/C/mcp:1/list:1/call/&/D/done:1/usage:b/end",
+    "CD",
+    ["A", "C", "D"],
+    disagreed,
+  ],
+  [
+    "shows it",
+    "the answer starts like the earlier text",
+    "step/A/mcp:0/list:1/call/B/&/A/done:0/usage/end",
+    "ABA",
+    ["A", "ABA"],
+  ],
+])(
+  "%s if text arrived while a call waited and %s",
+  async (_, __, trail, result, texts, error?: string) => {
+    await observeWithPi(
+      {
+        wait: async (turn) => {
+          await turn.play(trail, {
             ...Object.fromEntries(
               ["A", "B", "C", "D"].map((t) => [t, () => turn.text(t)]),
             ),
             user: () => turn.delta(appended),
-          },
-        );
-        return { result: "D" };
+          });
+          return { result };
+        },
       },
-    },
-    {},
-    ({ session, last, executed }) => {
-      expect(executed).toEqual([0]);
-      expect(last.errorMessage).toBe(disagreed);
-      expect(replies(session)).toEqual(["A", "CD"]);
-    },
-  );
-});
+      {},
+      ({ session, last }) => {
+        expect(last.errorMessage).toBe(error);
+        expect(replies(session)).toEqual(texts);
+      },
+    );
+  },
+);
 
 it.each(["", " "])("reports a Run that wrote only %j", async (text) => {
   await observeWithPi(

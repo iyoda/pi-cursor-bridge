@@ -61,7 +61,6 @@ export function createToolCapture(
   // the last text before them, which an earlier message showed.
   let lastText = "";
   let lastTextEnded = false;
-  let shownText = "";
   let textSplit: boolean;
   let preambleOpen: boolean;
   let sawOutput: boolean;
@@ -80,7 +79,6 @@ export function createToolCapture(
     if (!carried) evidence = createBatchState(offered);
     handoff = Promise.withResolvers();
     wait = undefined;
-    shownText = lastText;
     preamble = earlierText = "";
     textSplit = false;
     preambleOpen = !carried;
@@ -332,8 +330,13 @@ export function createToolCapture(
       return preamble;
     },
     reply(finalText = "") {
-      if (!hookFailed && shownText.trim() && finalText.startsWith(shownText))
-        return { text: finalText.slice(shownText.length), answered: true };
+      if (
+        !preamble &&
+        !hookFailed &&
+        lastText.trim() &&
+        finalText.startsWith(lastText)
+      )
+        return { text: finalText.slice(lastText.length), answered: true };
       return { text: finalText && earlierText + finalText };
     },
     get progress() {
@@ -441,7 +444,7 @@ export function createToolCapture(
       }
       if (TEXT_BREAKS.has(update.type)) lastTextEnded = true;
       if (update.type === "text-delta" && update.text) {
-        if (lastTextEnded) lastText = shownText = "";
+        if (lastTextEnded) lastText = "";
         lastTextEnded = false;
       }
       try {
