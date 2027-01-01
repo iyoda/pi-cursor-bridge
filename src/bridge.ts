@@ -323,7 +323,11 @@ async function drive(
     signal.throwIfAborted();
   }
   checkBatch(result);
-  return { calls: [], text: result.result, usage: result.usage };
+  return {
+    calls: [],
+    text: capture.fullText(result.result),
+    usage: result.usage,
+  };
 }
 
 function diagnose(

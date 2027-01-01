@@ -37,6 +37,17 @@ These two probes do not show that the model knows the tool parameters. The repla
 
 A third probe on the same day tested that change with the same versions and model, one SDK send and no retry. The prompt described four parallel calls to two synthetic tools without naming any parameter. One tool takes an array of objects. The model used every parameter name correctly, including the nested ones. It made no hidden call, the server listed 4, and Pi executed 4 of 4 without a validation error. The SDK reported 16,897 tokens.
 
+## Calls to unknown tools
+
+**Observed 2027-01-01 (JST).** Pi 1.12.0, Cursor SDK 1.7.0, `cursor-sdk/grok-4.7-256k`, `multi` with `PI_CURSOR_SDK_MAX_ROLLOVERS=0`, bridge before the fix. Two isolated synthetic probes, one SDK send each, no retries. The prompt asked for one valid and one faulty call in the same step.
+
+| Faulty call                      | Events                          | Result                                                                                                    |
+| -------------------------------- | ------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| A tool that Pi did not offer     | `step/mcp/mcp/list:2/call/done` | No callback. An error result for the unknown tool 0.48 s after the listing. Stopped: `missing-callbacks`. |
+| A Pi tool with invalid arguments | Both calls reached the bridge   | Pi's validation error went back to the model, which finished the reply.                                   |
+
+**Passed with the fix, 2027-01-01 (JST).** Same setup, one send of the first prompt. The error for the unknown tool arrived 0.50 s after the listing, then Pi ran the valid call. The model quoted both results, including `Unknown custom tool: lookup`, and the text before the calls stayed in the reply. An unknown call alone in a step, one during Pi's execution and other models were not observed.
+
 ## Reported rollover prefix (not a live probe)
 
 A user-reported bridge diagnostic during rollover showed `step/mcp/mcp/mcp/list:4/call/call/call`: four requests listed, three MCP starts and three callbacks captured (`4/3/3`). Only that order and those counts are marked `observed` in the [SDK 1.7.0 fixture](../tests/fixtures/cursor-sdk/1.7.0/rollover-prefix.json). The diagnostic did not establish the elapsed wait, why it ended, or whether a fourth pair arrived later.
