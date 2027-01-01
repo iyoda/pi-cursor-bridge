@@ -1,0 +1,46 @@
+name: Pi port
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: pi-port-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # Not part of ci-ok: a change in Pi must not block a fix here.
+  port:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "26"
+      - run: npm ci --ignore-scripts
+      # Pull requests use the pinned Pi version, so their result depends only on the change.
+      - id: pi
+        env:
+          MAIN: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+        run: |
+          version=$(node -p "require('./package.json').devDependencies['@earendil-works/pi-coding-agent']")
+          if [ "$MAIN" = true ]; then ref=main; else ref="v$version"; fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v7
+        with:
+          repository: earendil-works/pi
+          ref: ${{ steps.pi.outputs.ref }}
+          path: pi
+          persist-credentials: false
+      - run: npm ci --ignore-scripts
+        working-directory: pi
+      - run: npm run port:check -- pi

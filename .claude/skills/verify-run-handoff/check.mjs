@@ -267,7 +267,7 @@ const BREAKS = [
   {
     guard: "every call of a batch gets its result",
     file: "src/tool-capture.ts",
-    from: "executing.forEach(({ resolve }, i) => resolve(values[i]!));",
+    from: "for (const [i, { resolve }] of executing.entries()) resolve(values[i]!);",
     to: "executing[0]!.resolve(values[0]!);",
   },
   {

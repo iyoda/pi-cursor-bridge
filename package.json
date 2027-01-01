@@ -60,7 +60,8 @@
     "check": "npm run check:build && node scripts/check-pack.mjs",
     "pack:check": "npm run check:build && node scripts/check-pack.mjs --keep",
     "rehearse": "node scripts/rehearse.mjs",
-    "install:check": "node scripts/check-install.mjs"
+    "install:check": "node scripts/check-install.mjs",
+    "port:check": "node scripts/check-pi-port.mjs"
   },
   "dependencies": {
     "@cursor/sdk": "1.7.0",
