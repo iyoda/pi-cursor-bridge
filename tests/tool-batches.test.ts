@@ -1871,6 +1871,112 @@ it("leaves an answer as it is if only an unknown tool ended while a call waits",
   );
 });
 
+it.each([
+  ["no output", "", "", "B"],
+  ["text", "A", "", "A\n\nB"],
+  ["text that goes on", "A", "A", "AB"],
+])(
+  "sends Pi the same events after held output: %s",
+  async (_, heldText, before, text) => {
+    const finished = Promise.withResolvers<void>();
+    const events: string[] = [];
+    await observeWithPi(
+      {
+        wait: async (turn) => {
+          await turn.play(
+            `step/mcp:0/list:1/call/${heldText && "think/A/"}finished/~5/${before ? "" : "done:0/"}B/C`,
+            {
+              think: () => turn.think("hm"),
+              A: () => turn.text("A"),
+              B: () => turn.text("B"),
+              C: () => turn.text("C"),
+              finished() {
+                turn.batchComplete = true;
+                return finished.promise;
+              },
+            },
+          );
+          return { result: `${before}BC` };
+        },
+      },
+      {
+        prepare({ agent }) {
+          agent.subscribe((event) => {
+            if (event.type !== "message_update") return;
+            const update = event.assistantMessageEvent;
+            events.push(
+              "delta" in update
+                ? `${update.type} ${update.delta}`
+                : update.type,
+            );
+          });
+        },
+        execute: async () => {
+          finished.resolve();
+          return "";
+        },
+      },
+      ({ session, last }) => {
+        expect(last.errorMessage).toBeUndefined();
+        expect(replies(session)).toEqual(["", `${text}C`]);
+        expect(events.slice(3)).toEqual([
+          "text_start",
+          `text_delta ${text}`,
+          "text_delta C",
+          "text_end",
+        ]);
+      },
+    );
+  },
+);
+
+it("runs the next call on time if Pi's listeners are slow", async () => {
+  const finished = Promise.withResolvers<void>();
+  await observeWithPi(
+    {
+      wait: async (turn) => {
+        await turn.play(
+          "step/mcp:0/list:1/call/think/think/first/~5/step/mcp:1",
+          {
+            think: () => turn.think("hm"),
+            first() {
+              turn.batchComplete = true;
+              return finished.promise;
+            },
+          },
+        );
+        turn.batchComplete = true;
+        const call = turn.call("observe", { n: 1 }, "id-1");
+        await Promise.race([call, delay(300)]);
+        await turn.text('{"id":"account-');
+        await call;
+        await turn.play("done:1", {});
+        await turn.text('42"}');
+        return { result: '42"}' };
+      },
+    },
+    {
+      prepare({ agent }) {
+        agent.subscribe(async (event) => {
+          if (
+            event.type === "message_update" &&
+            event.assistantMessageEvent.type === "thinking_delta"
+          )
+            await delay(400);
+        });
+      },
+      execute: async () => {
+        finished.resolve();
+        return "";
+      },
+    },
+    ({ session, last }) => {
+      expect(last.errorMessage).toBeUndefined();
+      expect(session.getLastAssistantText()).toBe('{"id":"account-42"}');
+    },
+  );
+});
+
 it("does not pass held output to a hook", async () => {
   const finished = Promise.withResolvers<void>();
   const seen: string[] = [];

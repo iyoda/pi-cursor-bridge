@@ -339,7 +339,7 @@ export function createToolCapture(
       observer.firstText();
     }
     if (text) sawOutput = true;
-    refresh();
+    if (!wasHeld) refresh();
     return gap;
   }
   function accept(update: InteractionUpdate, gap: string) {
