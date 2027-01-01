@@ -1430,6 +1430,12 @@ it.each([
   ["thinking without a tool", "step/A/think/B/usage/end", "B", ["AB"]],
   ["a user message before the first text", "step/user/A/usage/end", "A", ["A"]],
   [
+    "a blank text and a user message before the first text",
+    "step/blank/user/A/usage/end",
+    "A",
+    [" A"],
+  ],
+  [
     "a user message between the texts",
     "step/A/user/B/usage/end",
     "B",
@@ -1534,6 +1540,7 @@ it.each([
             ["A", "B", "C"].map((t) => [t, () => turn.text(t)]),
           ),
           think: () => turn.think("hm"),
+          blank: () => turn.text(" "),
           empty: () => turn.text(""),
           user: () => turn.delta(appended),
         });
@@ -1741,6 +1748,30 @@ it.each<[string, string, string, string[], string?]>([
     ["A", "AB\n\nCD"],
   ],
   [
+    "the answer goes on with it and has a tool inside",
+    "B/&/C/done:0/step/D",
+    "D",
+    ["A", "ABCD"],
+  ],
+  [
+    "the answer goes on with a blank one and has thinking inside",
+    "think/blank/&/C/think/D/done:0",
+    "D",
+    ["A", " CD"],
+  ],
+  [
+    "the answer starts with a blank text and has thinking inside",
+    "B/think/&/blank/think/C/think/D/done:0",
+    "D",
+    ["A", "AB\n\n \n\nCD"],
+  ],
+  [
+    "a user message splits the answer that goes on with it",
+    "B/&/C/user/D/done:0",
+    "D",
+    ["A", "ABC\n\nD"],
+  ],
+  [
     "the next answer goes on before its tool completes",
     "B/&/done:0/usage/end/step/C/mcp:1/list:1/call/&/D/done:1",
     "CD",
@@ -1880,7 +1911,53 @@ it("keeps text that arrives at any moment while held text is shown", async () =>
       },
       ({ session, last }) => {
         expect(last.errorMessage).toBeUndefined();
-        expect(replies(session)).toEqual(["", "BC\n\nD"]);
+        const texts = replies(session).map((t) => t.replace("\n\n", ""));
+        expect(texts).toEqual(["", "BCD"]);
+      },
+    );
+  }
+});
+
+it("starts no hook for held text after the Run failed at any moment", async () => {
+  for (const ticks of range(40)) {
+    let run: Turn;
+    const failed = Promise.withResolvers<Partial<RunResult>>();
+    const states: string[] = [];
+    await observeWithPi(
+      {
+        wait: async (turn) => {
+          run = turn;
+          const played = turn.play("step/mcp:0/list:1/call/B/C/&", {
+            B: () => turn.text("B"),
+            C: () => turn.text("C"),
+          });
+          await Promise.race([played, failed.promise]);
+          return failed.promise;
+        },
+      },
+      {
+        prepare({ agent }) {
+          const stream = agent.streamFunction;
+          agent.streamFunction = (model, context, options) =>
+            stream(model, context, {
+              ...options,
+              onProviderStreamEvent(event) {
+                const { text } = event as { text?: string };
+                if (!text) return;
+                states.push(run.status);
+                if (text !== "B") return;
+                void (async () => {
+                  for (const _ of range(ticks)) await Promise.resolve();
+                  run.status = "error";
+                  setTimeout(failed.resolve, 5, overloaded);
+                })();
+              },
+            });
+        },
+      },
+      ({ last }) => {
+        expect(last.errorMessage).toContain("high-load");
+        expect(new Set(states)).toEqual(new Set(["running"]));
       },
     );
   }

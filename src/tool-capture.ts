@@ -357,7 +357,7 @@ export function createToolCapture(
     if (update.type === "user-message-appended") needsGap = true;
     if (text && update.type === "text-delta") {
       if (textSplit) earlierText = preamble + gap;
-      needsGap = wasHeld || (needsGap && !textSplit);
+      if (text.trim()) needsGap = wasHeld;
       textSplit = false;
       preamble += gap + text;
       lastText += text;
