@@ -31,6 +31,21 @@ const dispatch = (plan: number, width: number, id = "usage") =>
   `list:${plan}/usage:${id}/end/step${wide("mcp", width)}/list:${width}`;
 const own = "start@usage/call";
 const capacity = ["PI_CURSOR_SDK_MAX_CALLS=64"];
+const settled = "step/A/mcp:0/list:1/call/&/done:0/usage/end";
+const appended = {
+  type: "user-message-appended",
+  userMessage: { type: "user_message", session_id: "s", text: "u" },
+};
+const replies = ({ messages }: AgentSession) =>
+  messages.flatMap((message) =>
+    message.role === "assistant"
+      ? [
+          message.content
+            .map((part) => (part.type === "text" ? part.text : ""))
+            .join(""),
+        ]
+      : [],
+  );
 
 const listedRows: Row[] = [
   ...[2, 32, 64].map((n): Row => [
@@ -1407,6 +1422,78 @@ it.each([
     ["ABC"],
   ],
   ["thinking without a tool", "step/A/think/B/usage/end", "B", ["AB"]],
+  [
+    "only thinking after a result",
+    "step/A/mcp:0/list:1/call/&/done:0/usage/end/step/think/usage:b/end",
+    "A",
+    ["A", ""],
+  ],
+  [
+    "only thinking after a result and an unknown tool",
+    "step/A/mcp:0/mcp*:x/list:2/call/failed*:x/&/done:0/usage/end/step/think/usage:b/end",
+    "A",
+    ["A", ""],
+  ],
+  [
+    "nothing after two results",
+    "step/A/mcp:0/list:1/call/&/done:0/usage/end/step/mcp:1/list:1/call/&/done:1/usage:b/end/step/usage:c/end",
+    "A",
+    ["A", "", ""],
+  ],
+  [
+    "the same text after a result",
+    "step/A/mcp:0/list:1/call/&/done:0/usage/end/step/A/usage:b/end",
+    "A",
+    ["A", "A"],
+  ],
+  [
+    "a text whose end arrived while a call waited",
+    "step/A/mcp:0/list:1/call/B/&/done:0/usage/end/step/think/usage:b/end",
+    "AB",
+    ["A", "AB"],
+  ],
+  [
+    "nothing after text that thinking split",
+    "step/A/think/B/mcp:0/list:1/call/&/done:0/usage/end/step/think/usage:b/end",
+    "B",
+    ["AB", ""],
+  ],
+  [
+    "nothing after text that a user message split",
+    "step/A/user/B/mcp:0/list:1/call/&/done:0/usage/end/step/think/usage:b/end",
+    "B",
+    ["AB", ""],
+  ],
+  [
+    "text that starts like an earlier one while a call waited",
+    "step/A/mcp:0/list:1/call/think/A/B/&/done:0/usage/end/step/think/usage:b/end",
+    "AB",
+    ["A", "AB"],
+  ],
+  [
+    "a longer text that starts like the one before the result",
+    "step/A/mcp:0/list:1/call/&/done:0/usage/end/step/A/B/usage:b/end",
+    "AB",
+    ["A", "AB"],
+  ],
+  [
+    "nothing after the second of two texts",
+    "step/A/mcp:0/list:1/call/&/done:0/usage/end/step/B/mcp:1/list:1/call/&/done:1/usage:b/end/step/usage:c/end",
+    "B",
+    ["A", "B", ""],
+  ],
+  [
+    "nothing after a text in several parts",
+    "step/think/A/B/mcp:0/list:1/call/&/done:0/usage/end/step/think/usage:b/end",
+    "AB",
+    ["AB", ""],
+  ],
+  [
+    "text that only the result contains",
+    "step/A/mcp:0/list:1/call/&/done:0/usage/end/step/think/usage:b/end",
+    "B",
+    ["A", "B"],
+  ],
 ])("keeps the whole reply: %s", async (_, trail, result, texts) => {
   await observeWithPi(
     {
@@ -1416,6 +1503,7 @@ it.each([
             ["A", "B", "C"].map((t) => [t, () => turn.text(t)]),
           ),
           think: () => turn.think("hm"),
+          user: () => turn.delta(appended),
         });
         return { result };
       },
@@ -1423,16 +1511,7 @@ it.each([
     {},
     async ({ session, last }) => {
       expect(last.errorMessage).toBeUndefined();
-      const replies = session.messages.flatMap((message) =>
-        message.role === "assistant"
-          ? [
-              message.content
-                .map((part) => (part.type === "text" ? part.text : ""))
-                .join(""),
-            ]
-          : [],
-      );
-      expect(replies).toEqual(texts);
+      expect(replies(session)).toEqual(texts);
     },
   );
 });
@@ -1472,6 +1551,146 @@ it.each([
       expect(sdk.count("send")).toBe(1);
       expect(last.stopReason).toBe("error");
       expect(last.errorMessage).toContain("late-marker");
+    },
+  );
+});
+
+const disagreed = "Cursor final text disagreed with streamed text.";
+it.each<[string, string, string, string[], string?]>([
+  ["at the end", "step/A/lost", "A-", ["A-"]],
+  ["as the only text", "step/lost", "-", ["-"]],
+  ["after a result", `${settled}/step/lost`, "-", ["A", "-"]],
+  [
+    "before the last result",
+    "step/A/lost/mcp:0/list:1/call/&/done:0/step/think",
+    "A-",
+    ["A", "A-"],
+  ],
+  ["twice at the end", "step/A/lost/lost", "A--", ["A--"]],
+  ["before thinking", "step/A/lost/think", "A-", ["A-"]],
+  [
+    "before a result",
+    "step/lost/mcp:0/list:1/call/&/done:0/step/A",
+    "A",
+    ["", "A"],
+  ],
+  ["inside a text", "step/A/lost/B", "A-B", ["AB"], disagreed],
+  ["in two texts", "step/A/lost/think/lost", "-", ["A"], disagreed],
+  [
+    "in two texts after a user message",
+    "step/A/lost/user/lost",
+    "-",
+    ["A"],
+    disagreed,
+  ],
+  ["in a repeated text", "step/A/think/lost/B", "AB", ["AB"], disagreed],
+  [
+    "inside a text after a result",
+    `${settled}/step/B/lost/C`,
+    "B-C",
+    ["A", "BC"],
+    disagreed,
+  ],
+])("keeps text whose hook fails %s", async (_, trail, result, texts, error) => {
+  await observeWithPi(
+    {
+      wait: async (turn) => {
+        await turn.play(trail, {
+          ...Object.fromEntries(
+            ["A", "B", "C"].map((t) => [t, () => turn.text(t)]),
+          ),
+          think: () => turn.think("hm"),
+          user: () => turn.delta(appended),
+          lost: () => turn.text("-").catch(() => {}),
+        });
+        return { result };
+      },
+    },
+    {
+      prepare({ agent }) {
+        const stream = agent.streamFunction;
+        agent.streamFunction = (model, context, options) =>
+          stream(model, context, {
+            ...options,
+            onProviderStreamEvent(event) {
+              if ((event as { text?: string }).text === "-")
+                throw new Error("hook failed");
+            },
+          });
+      },
+    },
+    ({ session, last }) => {
+      expect(last.errorMessage).toBe(error);
+      expect(replies(session)).toEqual(texts);
+    },
+  );
+});
+
+it.each([
+  [
+    "fails",
+    "a user message follows",
+    "step/A/mcp:0/list:1/call/B/&/done:0/usage/end/step/C/user/D",
+    "D",
+    ["A", "CD"],
+    disagreed,
+  ],
+  [
+    "fails",
+    "the next answer starts before the tool completes",
+    "step/A/mcp:0/list:1/call/B/&/done:0/usage/end/step/C/mcp:1/list:1/call/&/D/done:1/usage:b/end",
+    "CD",
+    ["A", "C", "D"],
+    disagreed,
+  ],
+  [
+    "shows it",
+    "the answer starts like the earlier text",
+    "step/A/mcp:0/list:1/call/B/&/A/done:0/usage/end",
+    "ABA",
+    ["A", "ABA"],
+  ],
+])(
+  "%s if text arrived while a call waited and %s",
+  async (_, __, trail, result, texts, error?: string) => {
+    await observeWithPi(
+      {
+        wait: async (turn) => {
+          await turn.play(trail, {
+            ...Object.fromEntries(
+              ["A", "B", "C", "D"].map((t) => [t, () => turn.text(t)]),
+            ),
+            user: () => turn.delta(appended),
+          });
+          return { result };
+        },
+      },
+      {},
+      ({ session, last }) => {
+        expect(last.errorMessage).toBe(error);
+        expect(replies(session)).toEqual(texts);
+      },
+    );
+  },
+);
+
+it.each(["", " "])("reports a Run that wrote only %j", async (text) => {
+  await observeWithPi(
+    {
+      wait: async (turn) => {
+        await turn.play("step/A/mcp:0/list:1/call/&/done:0/usage/end/step", {
+          A: () => turn.text(text),
+        });
+        await turn.think("hm");
+        return { result: text };
+      },
+    },
+    {},
+    ({ last, executed }) => {
+      expect(executed).toEqual([0]);
+      expect(last.errorMessage).toBe(
+        "Cursor finished without an answer or tool call.",
+      );
     },
   );
 });

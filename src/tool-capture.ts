@@ -15,6 +15,11 @@ const QUEUED_CAPTURE_TURNS = 8;
 const QUEUED_CAPTURE_LIMIT = 64;
 const BATCH_GRACE_MS = 250;
 const PREAMBLE_QUIET_MS = 1000;
+const TEXT_BREAKS = new Set<InteractionUpdate["type"]>([
+  "thinking-delta",
+  "tool-call-completed",
+  "user-message-appended",
+]);
 
 export function createToolCapture(
   request: CompletionRequest,
@@ -52,6 +57,10 @@ export function createToolCapture(
   let preamble: string;
   // The SDK's final text holds only what follows the last thinking or tool.
   let earlierText: string;
+  // If the model writes nothing after the tool results, the SDK's final text is
+  // the last text before them, which an earlier message showed.
+  let lastText = "";
+  let lastTextEnded = false;
   let textSplit: boolean;
   let preambleOpen: boolean;
   let sawOutput: boolean;
@@ -320,7 +329,11 @@ export function createToolCapture(
     get preamble() {
       return preamble;
     },
-    fullText: (finalText?: string) => finalText && earlierText + finalText,
+    reply(finalText = "") {
+      if (!preamble && lastText.trim() && finalText === lastText)
+        return { answered: true };
+      return { text: finalText && earlierText + finalText };
+    },
     get progress() {
       return {
         output: sawOutput,
@@ -424,6 +437,11 @@ export function createToolCapture(
         }
         observeBatch(update);
       }
+      if (TEXT_BREAKS.has(update.type)) lastTextEnded = true;
+      if (update.type === "text-delta" && update.text) {
+        if (lastTextEnded) lastText = "";
+        lastTextEnded = false;
+      }
       try {
         if (!open() || !visible) return;
         const text =
@@ -448,6 +466,7 @@ export function createToolCapture(
           if (textSplit) earlierText = preamble;
           textSplit = false;
           preamble += text;
+          lastText += text;
         }
       } finally {
         if (!--pendingDeltas) wakePreamble();
