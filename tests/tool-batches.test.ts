@@ -838,6 +838,24 @@ describe("late while Pi executes", () => {
       [0],
       "marker",
     ],
+    [
+      "a callback ID as a start in an unfinished step",
+      "mcp/call:cb=0/late/list:2/open/returned/mcp:cb=0/call:cc=0",
+      [0],
+      "marker",
+    ],
+    [
+      "a start ID as a callback in an unfinished step",
+      "mcp/call:cb=0/late/list:2/open/returned/mcp:b=0/call:0",
+      [0],
+      "call",
+    ],
+    [
+      "a start ID as a callback beside a held call",
+      "mcp/call:cb=0/late/mcp/call/open/returned/mcp:b=0/call:0",
+      [0],
+      "call",
+    ],
   ])(
     "stops when %s repeats after the results",
     async (_label, events, runs, reason) => {
@@ -869,6 +887,45 @@ describe("late while Pi executes", () => {
       );
     },
   );
+
+  it("names the repeat when it also exceeds the Run limit", () =>
+    observeWithPi(
+      { wait: (turn) => turn.play("step/mcp/call/&/step/mcp:0/call:cc=0") },
+      {
+        env: {
+          PI_CURSOR_SDK_MAX_CALLS: "1",
+          PI_CURSOR_SDK_MAX_ROLLOVERS: "0",
+        },
+      },
+      ({ last, executed }) => {
+        expect(executed).toEqual([0]);
+        expect(last.errorMessage).toContain("/ late-marker)");
+      },
+    ));
+
+  it("counts a repeated start once while its step is unfinished", async () => {
+    const late = gate();
+    await observeWithPi(
+      {
+        wait: (turn) =>
+          turn.play("step/mcp/call/late/mcp/open/returned/mcp:0/call", {
+            late: () => {
+              turn.batchComplete = true;
+              return late.reached;
+            },
+            open: late.open,
+            returned: async () => {
+              while (!turn.returned.length) await nextTurn();
+            },
+          }),
+      },
+      { execute: (n) => (n ? "ok" : late.pass()) },
+      ({ last, executed }) => {
+        expect(executed).toEqual([0, 1]);
+        expect(last.stopReason).toBe("stop");
+      },
+    );
+  });
 
   it("runs the same operation again under a new ID", () =>
     observeWithPi(

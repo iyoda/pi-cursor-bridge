@@ -26,7 +26,7 @@ export function createToolCapture(
   const limits = request.captureLimits ?? DEFAULT_CONFIG;
   const capturedIds = new Map<string, CapturedCall>();
   const startedIds = new Set<string>();
-  const settledIds = new Set<string>();
+  const reservedIds = new Set<string>();
   const modelCalls = new Map<string, Omit<TokenUsage, "totalTokens">>();
   let accepting = true;
   let textOnly = false;
@@ -54,14 +54,13 @@ export function createToolCapture(
   let carried: boolean;
   // Held calls that were complete when their step closed.
   let verified = 0;
-  function renewEvidence(next: typeof evidence) {
-    evidence = next;
+  function reserveIds() {
     for (const ids of [startedIds, capturedIds.keys()])
-      for (const id of ids) settledIds.add(id);
+      for (const id of ids) reservedIds.add(id);
   }
   function startBatch() {
     carried = calls.length > 0 || !evidence.settled;
-    if (!carried) renewEvidence(createBatchState());
+    if (!carried) evidence = createBatchState();
     handoff = Promise.withResolvers();
     wait = undefined;
     preamble = "";
@@ -213,7 +212,7 @@ export function createToolCapture(
     const late =
       toolCallId === undefined
         ? parked
-        : capturedIds.has(toolCallId) || settledIds.has(toolCallId);
+        : capturedIds.has(toolCallId) || reservedIds.has(toolCallId);
     if (park && (late || limit)) {
       evidence.noteCall();
       park.invalidate(late ? undefined : limit, "late-call", evidence.detail);
@@ -244,11 +243,15 @@ export function createToolCapture(
     if ((parked || carried) && update.type === "step-started") {
       const next = evidence.nextStep(update.stepId);
       if (next) {
-        renewEvidence(next);
+        reserveIds();
+        evidence = next;
         verified = calls.length;
       }
     }
-    const repeated = marker && settledIds.has(update.callId);
+    const repeated =
+      marker &&
+      reservedIds.has(update.callId) &&
+      !evidence.hasMarker(update.callId);
     const unexpected =
       marker &&
       (startedIds.has(update.callId) || !evidence.canHold(update.toolCall));
@@ -267,7 +270,7 @@ export function createToolCapture(
       (parked && (unexpected || evidence.contradictory))
     )
       park?.invalidate(
-        limit,
+        repeated ? undefined : limit,
         marker ? "late-marker" : "late-batch",
         evidence.detail,
       );
@@ -333,6 +336,7 @@ export function createToolCapture(
         capturedIds.size >= limits.rolloverAt,
       );
       evidence.handOff();
+      reserveIds();
       executing = pending;
       pending = [];
       calls.length = verified = 0;

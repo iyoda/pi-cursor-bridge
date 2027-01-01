@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Shorten older tool results in every full replay, including those of the current turn. Rollovers, retries and steering previously resent the results of the current turn in full. The 10 newest results, at least the newest 64 KiB, results after the second-to-last assistant message and errors stay complete. Older successful results keep at most 4 KiB instead of 16 KiB. Set `PI_CURSOR_SDK_TOOL_RESULT_LIMIT=16384` for longer excerpts, or `PI_CURSOR_SDK_TRIM_TOOL_RESULTS=0` to keep all results complete.
-- Stop instead of running a tool call again when Cursor repeats its start or callback ID after Pi returned the result. The bridge previously checked repeated starts only while Pi was executing. A repeated start with another callback ID could therefore run the same operation twice. The Run now stops with `late-marker` or `late-call`.
+- Stop instead of running a tool call again when Cursor reuses the ID of its start or callback for another request after Pi returned the result. The bridge previously compared repeated starts only while Pi was executing and paired calls with different IDs by their arguments, so the same operation could run twice. The Run now stops with `late-marker` or `late-call`. The same operation under new IDs still runs.
 - Leave `docs` out of the npm package, which unpacks to about a third less. The README links to the documents on GitHub.
 - Warn in the TUI at startup and reload when a `PI_CURSOR_SDK_*` environment variable is not a known setting, for example because of a typing error or because the setting was removed.
 - Remove `PI_CURSOR_SDK_COMPACT_TOOL_DEFINITIONS` and `PI_CURSOR_SDK_STABLE_PROMPT_PREFIX`. The replay always contains the full tool definitions, after the transcript.
