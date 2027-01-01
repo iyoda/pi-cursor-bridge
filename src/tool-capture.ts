@@ -443,7 +443,6 @@ export function createToolCapture(
       if (text && update.type === "text-delta") {
         if (textSplit) lastText = "";
         textSplit = false;
-        if (visible) lastText += text;
       }
       try {
         if (!open() || !visible) return;
@@ -456,7 +455,10 @@ export function createToolCapture(
           hookFailed = true;
           throw error;
         }
-        if (update.type === "text-delta") preamble += text;
+        if (update.type === "text-delta") {
+          preamble += text;
+          lastText += text;
+        }
       } finally {
         if (!--pendingDeltas) wakePreamble();
       }

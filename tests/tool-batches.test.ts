@@ -31,6 +31,17 @@ const dispatch = (plan: number, width: number, id = "usage") =>
   `list:${plan}/usage:${id}/end/step${wide("mcp", width)}/list:${width}`;
 const own = "start@usage/call";
 const capacity = ["PI_CURSOR_SDK_MAX_CALLS=64"];
+const settled = "step/A/mcp:0/list:1/call/&/done:0/usage/end";
+const replies = ({ messages }: AgentSession) =>
+  messages.flatMap((message) =>
+    message.role === "assistant"
+      ? [
+          message.content
+            .map((part) => (part.type === "text" ? part.text : ""))
+            .join(""),
+        ]
+      : [],
+  );
 
 const listedRows: Row[] = [
   ...[2, 32, 64].map((n): Row => [
@@ -1465,16 +1476,7 @@ it.each([
     {},
     async ({ session, last }) => {
       expect(last.errorMessage).toBeUndefined();
-      const replies = session.messages.flatMap((message) =>
-        message.role === "assistant"
-          ? [
-              message.content
-                .map((part) => (part.type === "text" ? part.text : ""))
-                .join(""),
-            ]
-          : [],
-      );
-      expect(replies).toEqual(texts);
+      expect(replies(session)).toEqual(texts);
     },
   );
 });
@@ -1514,6 +1516,52 @@ it.each([
       expect(sdk.count("send")).toBe(1);
       expect(last.stopReason).toBe("error");
       expect(last.errorMessage).toContain("late-marker");
+    },
+  );
+});
+
+const disagreed = "Cursor final text disagreed with streamed text.";
+it.each<[string, string, string, string[], string?]>([
+  ["at the end", "step/A/lost", "A-", ["A-"]],
+  ["as the only text", "step/lost", "-", ["-"]],
+  ["after a result", `${settled}/step/lost`, "-", ["A", "-"]],
+  ["inside a text", "step/A/lost/B", "A-B", ["AB"], disagreed],
+  [
+    "inside a text after a result",
+    `${settled}/step/B/lost/C`,
+    "B-C",
+    ["A", "BC"],
+    disagreed,
+  ],
+])("keeps text whose hook fails %s", async (_, trail, result, texts, error) => {
+  await observeWithPi(
+    {
+      wait: async (turn) => {
+        await turn.play(trail, {
+          ...Object.fromEntries(
+            ["A", "B", "C"].map((t) => [t, () => turn.text(t)]),
+          ),
+          lost: () => turn.text("-").catch(() => {}),
+        });
+        return { result };
+      },
+    },
+    {
+      prepare({ agent }) {
+        const stream = agent.streamFunction;
+        agent.streamFunction = (model, context, options) =>
+          stream(model, context, {
+            ...options,
+            onProviderStreamEvent(event) {
+              if ((event as { text?: string }).text === "-")
+                throw new Error("hook failed");
+            },
+          });
+      },
+    },
+    ({ session, last }) => {
+      expect(last.errorMessage).toBe(error);
+      expect(replies(session)).toEqual(texts);
     },
   );
 });
