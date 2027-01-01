@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## [0.2.11]
+
 - Continue when Cursor's model calls a tool that Pi did not offer, for example after a typing error in the name. The SDK answers such a call with an error and does not pass it to the bridge, which previously waited for it, up to 6 seconds by default, and then stopped with `missing-callbacks`, without running the other calls of the batch. The other calls now run once the error arrives within that wait, if the SDK reported the whole batch in one open step with a matching count and matching IDs. Other batches with such a call still stop. The model gets the error only in the same Run: Pi's history, and so a new Run, does not contain the call. In `multi`, unknown calls count towards `PI_CURSOR_SDK_MAX_CALLS` and `PI_CURSOR_SDK_ROLLOVER_AT`. Batch errors show them as `rejected=N` and mark any other MCP call that the SDK reports as an error as `failed` instead of `done`.
 - Accept a reply whose text is interrupted by thinking. The SDK's final text then holds only the last part, and the reply ended with `Cursor final text disagreed with streamed text.`
 - Do not repeat the text from before the last tool call when Cursor's model ends without writing anything after the results. The last message then has no text, so `pi -p` prints none. If a tool call interrupted that text and Pi has not shown its end, the last message still contains the whole text.
