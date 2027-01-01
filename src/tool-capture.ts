@@ -15,10 +15,17 @@ const QUEUED_CAPTURE_TURNS = 8;
 const QUEUED_CAPTURE_LIMIT = 64;
 const BATCH_GRACE_MS = 250;
 const PREAMBLE_QUIET_MS = 1000;
+// Pi joins text blocks without a separator, for example for `/copy`.
+const TEXT_GAP = "\n\n";
 const TEXT_BREAKS = new Set<InteractionUpdate["type"]>([
   "thinking-delta",
   "tool-call-completed",
   "user-message-appended",
+]);
+const HELD = new Set<InteractionUpdate["type"]>([
+  ...TEXT_BREAKS,
+  "text-delta",
+  "thinking-completed",
 ]);
 
 export function createToolCapture(
@@ -55,12 +62,16 @@ export function createToolCapture(
   let evidence = createBatchState(offered);
   let wait: { start: number; result?: CallbackWait } | undefined;
   let preamble: string;
-  // The SDK's final text holds only what follows the last thinking or tool.
+  // The SDK's final text holds only what follows the last of TEXT_BREAKS.
   let earlierText: string;
   // If the model writes nothing after the tool results, the SDK's final text is
   // the last text before them, which an earlier message showed.
   let lastText = "";
   let lastTextEnded = false;
+  // Like lastText, but with text that Pi did not get.
+  let sdkText = "";
+  const held: InteractionUpdate[] = [];
+  let needsGap: boolean;
   let textSplit: boolean;
   let preambleOpen: boolean;
   let sawOutput: boolean;
@@ -80,7 +91,7 @@ export function createToolCapture(
     handoff = Promise.withResolvers();
     wait = undefined;
     preamble = earlierText = "";
-    textSplit = false;
+    textSplit = needsGap = false;
     preambleOpen = !carried;
     sawOutput = collecting = parked = false;
   }
@@ -311,6 +322,57 @@ export function createToolCapture(
     else restartQuiet();
   }
 
+  function arrive(update: InteractionUpdate, wasHeld = false) {
+    const text =
+      update.type === "text-delta" || update.type === "thinking-delta"
+        ? update.text
+        : "";
+    let gap = "";
+    if (TEXT_BREAKS.has(update.type)) lastTextEnded = true;
+    if (update.type === "user-message-appended") needsGap = true;
+    if (text && update.type === "text-delta") {
+      if (needsGap && lastTextEnded && preamble.trim()) gap = TEXT_GAP;
+      if (text.trim()) needsGap = wasHeld;
+      if (lastTextEnded) lastText = sdkText = "";
+      lastTextEnded = false;
+      sdkText += text;
+      observer.firstText();
+    }
+    if (text) sawOutput = true;
+    if (!wasHeld) refresh();
+    return gap;
+  }
+  function accept(update: InteractionUpdate, gap: string) {
+    if (TEXT_BREAKS.has(update.type)) textSplit = true;
+    if (update.type !== "text-delta" || !update.text) return;
+    if (textSplit) earlierText = preamble + gap;
+    textSplit = false;
+    preamble += gap + update.text;
+    lastText += update.text;
+  }
+  function showHeld() {
+    for (let update of held.splice(0)) {
+      if (
+        update.type === "text-delta" &&
+        !preamble &&
+        !lastTextEnded &&
+        sdkText
+      ) {
+        if (!update.text.trim()) {
+          sdkText += update.text;
+          continue;
+        }
+        // The tool call cut this text. `pi -p` prints only the last message,
+        // so show the text from its start.
+        update = { ...update, text: sdkText + update.text };
+        lastText = sdkText = "";
+      }
+      const gap = arrive(update, true);
+      request.showHeld?.(update, gap);
+      accept(update, gap);
+    }
+  }
+
   return {
     calls,
     modelCalls,
@@ -386,6 +448,7 @@ export function createToolCapture(
       if (values.length !== executing.length)
         throw new Error("Incomplete Cursor tool result batch.");
       startBatch();
+      showHeld();
       executing.forEach(({ resolve }, i) => resolve(values[i]!));
       executing = [];
       if (carried) void collectBatch().catch(() => {});
@@ -437,37 +500,20 @@ export function createToolCapture(
         }
         observeBatch(update);
       }
-      if (TEXT_BREAKS.has(update.type)) lastTextEnded = true;
-      if (update.type === "text-delta" && update.text) {
-        if (lastTextEnded) lastText = "";
-        lastTextEnded = false;
-      }
       try {
-        if (!open() || !visible) return;
-        const text =
-          update.type === "text-delta" || update.type === "thinking-delta"
-            ? update.text
-            : "";
-        if (text) sawOutput = true;
-        if (text && update.type === "text-delta") observer.firstText();
-        refresh();
+        if (!open()) return;
+        if (!visible) {
+          if (HELD.has(update.type)) held.push(update);
+          return;
+        }
+        const gap = arrive(update);
         try {
-          await request.onDelta?.(event, signal);
+          await request.onDelta?.(event, signal, gap);
         } catch (error) {
           hookFailed = true;
           throw error;
         }
-        if (
-          update.type === "thinking-delta" ||
-          update.type === "tool-call-completed"
-        )
-          textSplit = true;
-        if (text && update.type === "text-delta") {
-          if (textSplit) earlierText = preamble;
-          textSplit = false;
-          preamble += text;
-          lastText += text;
-        }
+        accept(update, gap);
       } finally {
         if (!--pendingDeltas) wakePreamble();
       }

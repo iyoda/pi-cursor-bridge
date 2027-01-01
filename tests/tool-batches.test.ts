@@ -1422,6 +1422,19 @@ it.each([
     ["ABC"],
   ],
   ["thinking without a tool", "step/A/think/B/usage/end", "B", ["AB"]],
+  ["a user message before the first text", "step/user/A/usage/end", "A", ["A"]],
+  [
+    "a blank text and a user message before the first text",
+    "step/blank/user/A/usage/end",
+    "A",
+    [" A"],
+  ],
+  [
+    "a user message between the texts",
+    "step/A/user/B/usage/end",
+    "B",
+    ["A\n\nB"],
+  ],
   [
     "thinking after the last text",
     "step/A/think/B/think/usage/end",
@@ -1438,7 +1451,7 @@ it.each([
     "thinking before a user message",
     "step/A/think/user/B/usage/end",
     "B",
-    ["AB"],
+    ["A\n\nB"],
   ],
   [
     "only thinking after a result",
@@ -1480,7 +1493,7 @@ it.each([
     "nothing after text that a user message split",
     "step/A/user/B/mcp:0/list:1/call/&/done:0/usage/end/step/think/usage:b/end",
     "B",
-    ["AB", ""],
+    ["A\n\nB", ""],
   ],
   [
     "text that starts like an earlier one while a call waited",
@@ -1521,6 +1534,7 @@ it.each([
             ["A", "B", "C"].map((t) => [t, () => turn.text(t)]),
           ),
           think: () => turn.think("hm"),
+          blank: () => turn.text(" "),
           empty: () => turn.text(""),
           user: () => turn.delta(appended),
         });
@@ -1584,6 +1598,12 @@ it.each<[string, string, string, string[], string?]>([
     "step/A/lost/mcp:0/list:1/call/&/done:0/step/think",
     "A-",
     ["A", "A-"],
+  ],
+  [
+    "before text that arrives while a call waits",
+    "step/A/lost/mcp:0/list:1/call/B/&/done:0/step/think",
+    "A-B",
+    ["A", "A-B"],
   ],
   ["twice at the end", "step/A/lost/lost", "A--", ["A--"]],
   ["before thinking", "step/A/lost/think", "A-", ["A-"]],
@@ -1649,40 +1669,118 @@ it.each<[string, string, string, string[], string?]>([
   );
 });
 
-it.each([
+const waiting = "step/A/mcp:0/list:1/call";
+it.each<[string, string, string, string[], string?]>([
+  ["a new text follows", "B/&/done:0/usage/end/step/C", "C", ["A", "AB\n\nC"]],
+  ["the text goes on", "B/&/C/done:0", "ABC", ["A", "ABC"]],
+  ["it goes on like it began", "B/&/A/done:0", "ABA", ["A", "ABA"]],
+  ["nothing follows", "B/&/done:0/step/think", "AB", ["A", "AB"]],
+  ["thinking is between", "think/B/&/done:0/step/C", "C", ["A", "B\n\nC"]],
+  ["thinking follows", "B/think/C/&/done:0/step/D", "D", ["A", "AB\n\nC\n\nD"]],
+  ["thinking is last", "B/think/&/done:0/step/C", "C", ["A", "AB\n\nC"]],
+  ["it has parts", "B/C/&/done:0/step/D", "D", ["A", "ABC\n\nD"]],
   [
-    "fails",
-    "a user message follows",
-    "step/A/mcp:0/list:1/call/B/&/done:0/usage/end/step/C/user/D",
+    "its first part is blank",
+    "blank/B/&/done:0/step/C",
+    "C",
+    ["A", "A B\n\nC"],
+  ],
+  ["it is blank", "blank/&/done:0/step/C", "C", ["A", "C"]],
+  ["it is blank and last", "blank/&/done:0/step/think", "A ", ["A", "A "]],
+  [
+    "another call follows",
+    "B/&/done:0/usage/end/step/mcp:1/list:1/call/&/done:1/step/C",
+    "C",
+    ["A", "AB", "C"],
+  ],
+  [
+    "another call and nothing else follow",
+    "B/&/done:0/usage/end/step/mcp:1/list:1/call/&/done:1/step",
+    "AB",
+    ["A", "AB", ""],
+  ],
+  [
+    "another call follows before the first completes",
+    "B/&/mcp:1/list:1/call/C/&/done:0/done:1/step/D",
     "D",
-    ["A", "CD"],
-    disagreed,
+    ["A", "AB", "ABC\n\nD"],
   ],
   [
-    "fails",
-    "the next answer starts before the tool completes",
-    "step/A/mcp:0/list:1/call/B/&/done:0/usage/end/step/C/mcp:1/list:1/call/&/D/done:1/usage:b/end",
+    "it arrives at two calls",
+    "B/&/done:0/usage/end/step/mcp:1/list:1/call/C/&/done:1/step/D",
+    "D",
+    ["A", "AB", "C\n\nD"],
+  ],
+  [
+    "a user message follows",
+    "B/&/done:0/usage/end/step/C/user/D",
+    "D",
+    ["A", "AB\n\nC\n\nD"],
+  ],
+  [
+    "thinking and a blank text come first",
+    "think/blank/&/done:0/step/C",
+    "C",
+    ["A", " C"],
+  ],
+  [
+    "a blank text is last",
+    "B/think/blank/&/done:0/step/think",
+    " ",
+    ["A", "AB\n\n "],
+  ],
+  ["it is empty", "empty/&/done:0/step/C/think/D", "D", ["A", "CD"]],
+  ["only thinking arrives", "think/&/done:0/step/C/think/D", "D", ["A", "CD"]],
+  [
+    "the answer has thinking inside",
+    "B/&/done:0/step/C/think/D",
+    "D",
+    ["A", "AB\n\nCD"],
+  ],
+  [
+    "the answer goes on with it and has a tool inside",
+    "B/&/C/done:0/step/D",
+    "D",
+    ["A", "ABCD"],
+  ],
+  [
+    "the answer goes on with a blank one and has thinking inside",
+    "think/blank/&/C/think/D/done:0",
+    "D",
+    ["A", " CD"],
+  ],
+  [
+    "the answer starts with a blank text and has thinking inside",
+    "B/think/&/blank/think/C/think/D/done:0",
+    "D",
+    ["A", "AB\n\n \n\nCD"],
+  ],
+  [
+    "a user message splits the answer that goes on with it",
+    "B/&/C/user/D/done:0",
+    "D",
+    ["A", "ABC\n\nD"],
+  ],
+  [
+    "the next answer goes on before its tool completes",
+    "B/&/done:0/usage/end/step/C/mcp:1/list:1/call/&/D/done:1",
     "CD",
-    ["A", "C", "D"],
+    ["A", "AB\n\nC", "D"],
     disagreed,
-  ],
-  [
-    "shows it",
-    "the answer starts like the earlier text",
-    "step/A/mcp:0/list:1/call/B/&/A/done:0/usage/end",
-    "ABA",
-    ["A", "ABA"],
   ],
 ])(
-  "%s if text arrived while a call waited and %s",
-  async (_, __, trail, result, texts, error?: string) => {
+  "keeps text that arrives while a call waits if %s",
+  async (_, trail, result, texts, error) => {
     await observeWithPi(
       {
         wait: async (turn) => {
-          await turn.play(trail, {
+          await turn.play(`${waiting}/${trail}`, {
             ...Object.fromEntries(
               ["A", "B", "C", "D"].map((t) => [t, () => turn.text(t)]),
             ),
+            blank: () => turn.text(" "),
+            empty: () => turn.text(""),
+            think: () => turn.think("hm"),
             user: () => turn.delta(appended),
           });
           return { result };
@@ -1692,10 +1790,240 @@ it.each([
       ({ session, last }) => {
         expect(last.errorMessage).toBe(error);
         expect(replies(session)).toEqual(texts);
+        if (!error)
+          expect(session.getLastAssistantText() ?? "").toBe(
+            texts.at(-1)!.trim(),
+          );
       },
     );
   },
 );
+
+it("shows held output in order", async () => {
+  const started = Promise.withResolvers<void>();
+  const finished = Promise.withResolvers<void>();
+  await observeWithPi(
+    {
+      wait: async (turn) => {
+        await turn.play(
+          "step/mcp:0/call/started/A/mcp:1/call/think/thought/think/B/finished/&/done:0/done:1",
+          {
+            A: () => turn.text("A"),
+            B: () => turn.text("B"),
+            think: () => turn.think("hm"),
+            thought: () =>
+              turn.delta({ type: "thinking-completed", thinkingDurationMs: 1 }),
+            started: () => {
+              turn.batchComplete = true;
+              return started.promise;
+            },
+            finished: () => finished.resolve(),
+          },
+        );
+        return { result: "B" };
+      },
+    },
+    {
+      execute: async () => {
+        started.resolve();
+        await finished.promise;
+        return "";
+      },
+    },
+    ({ session, last, executed }) => {
+      expect(last.errorMessage).toBeUndefined();
+      expect(executed).toEqual([0, 1]);
+      const content = session.messages.flatMap((m) =>
+        m.role === "assistant"
+          ? [m.content.map((c) => (c.type === "text" ? c.text : c.type))]
+          : [],
+      );
+      expect(content).toEqual([
+        ["toolCall"],
+        ["A", "thinking", "thinking", "\n\nB", "toolCall"],
+        [],
+      ]);
+    },
+  );
+});
+
+it("leaves an answer as it is if only an unknown tool ended while a call waits", async () => {
+  await observeWithPi(
+    {
+      wait: async (turn) => {
+        await turn.play(
+          "step/mcp:0/mcp*:x/list:2/call/failed*:x/&/done:0/usage/end/step/A/think/B",
+          {
+            A: () => turn.text('{"id":"account-'),
+            think: () => turn.think("hm"),
+            B: () => turn.text('42"}'),
+          },
+        );
+        return { result: '42"}' };
+      },
+    },
+    {},
+    ({ session, last, executed }) => {
+      expect(executed).toEqual([0]);
+      expect(last.errorMessage).toBeUndefined();
+      expect(session.getLastAssistantText()).toBe('{"id":"account-42"}');
+    },
+  );
+});
+
+it.each([
+  ["no output", "", "", "B"],
+  ["text", "A", "", "A\n\nB"],
+  ["text that goes on", "A", "A", "AB"],
+])(
+  "sends Pi the same events after held output: %s",
+  async (_, heldText, before, text) => {
+    const finished = Promise.withResolvers<void>();
+    const events: string[] = [];
+    await observeWithPi(
+      {
+        wait: async (turn) => {
+          await turn.play(
+            `step/mcp:0/list:1/call/${heldText && "think/A/"}finished/~5/${before ? "" : "done:0/"}B/C`,
+            {
+              think: () => turn.think("hm"),
+              A: () => turn.text("A"),
+              B: () => turn.text("B"),
+              C: () => turn.text("C"),
+              finished() {
+                turn.batchComplete = true;
+                return finished.promise;
+              },
+            },
+          );
+          return { result: `${before}BC` };
+        },
+      },
+      {
+        prepare({ agent }) {
+          agent.subscribe((event) => {
+            if (event.type !== "message_update") return;
+            const update = event.assistantMessageEvent;
+            events.push(
+              "delta" in update
+                ? `${update.type} ${update.delta}`
+                : update.type,
+            );
+          });
+        },
+        execute: async () => {
+          finished.resolve();
+          return "";
+        },
+      },
+      ({ session, last }) => {
+        expect(last.errorMessage).toBeUndefined();
+        expect(replies(session)).toEqual(["", `${text}C`]);
+        expect(events.slice(3)).toEqual([
+          "text_start",
+          `text_delta ${text}`,
+          "text_delta C",
+          "text_end",
+        ]);
+      },
+    );
+  },
+);
+
+it("runs the next call on time if Pi's listeners are slow", async () => {
+  const finished = Promise.withResolvers<void>();
+  await observeWithPi(
+    {
+      wait: async (turn) => {
+        await turn.play(
+          "step/mcp:0/list:1/call/think/think/first/~5/step/mcp:1",
+          {
+            think: () => turn.think("hm"),
+            first() {
+              turn.batchComplete = true;
+              return finished.promise;
+            },
+          },
+        );
+        turn.batchComplete = true;
+        const call = turn.call("observe", { n: 1 }, "id-1");
+        await Promise.race([call, delay(300)]);
+        await turn.text('{"id":"account-');
+        await call;
+        await turn.play("done:1", {});
+        await turn.text('42"}');
+        return { result: '42"}' };
+      },
+    },
+    {
+      prepare({ agent }) {
+        agent.subscribe(async (event) => {
+          if (
+            event.type === "message_update" &&
+            event.assistantMessageEvent.type === "thinking_delta"
+          )
+            await delay(400);
+        });
+      },
+      execute: async () => {
+        finished.resolve();
+        return "";
+      },
+    },
+    ({ session, last }) => {
+      expect(last.errorMessage).toBeUndefined();
+      expect(session.getLastAssistantText()).toBe('{"id":"account-42"}');
+    },
+  );
+});
+
+it("does not pass held output to a hook", async () => {
+  const finished = Promise.withResolvers<void>();
+  const seen: string[] = [];
+  await observeWithPi(
+    {
+      wait: async (turn) => {
+        await turn.play(
+          "step/mcp:0/list:1/call/B/think/finished/~5/{/done:0/}",
+          {
+            B: () => turn.text("B"),
+            think: () => turn.think("hm"),
+            finished() {
+              turn.batchComplete = true;
+              return finished.promise;
+            },
+            "{": () => turn.text('{"id":"account-'),
+            "}": () => turn.text('42"}'),
+          },
+        );
+        return { result: '42"}' };
+      },
+    },
+    {
+      prepare({ agent }) {
+        const stream = agent.streamFunction;
+        agent.streamFunction = (model, context, options) =>
+          stream(model, context, {
+            ...options,
+            onProviderStreamEvent(event) {
+              const { text } = event as { text?: string };
+              if (text) seen.push(text);
+              if (text === "B" || text === "hm") return never();
+            },
+          });
+      },
+      execute: async () => {
+        finished.resolve();
+        return "";
+      },
+    },
+    ({ session, last }) => {
+      expect(last.errorMessage).toBeUndefined();
+      expect(seen).toEqual(['{"id":"account-', '42"}']);
+      expect(replies(session)).toEqual(["", 'B\n\n{"id":"account-42"}']);
+    },
+  );
+});
 
 it.each(["", " "])("reports a Run that wrote only %j", async (text) => {
   await observeWithPi(

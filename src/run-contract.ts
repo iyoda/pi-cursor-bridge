@@ -1,4 +1,5 @@
 import type {
+  InteractionUpdate,
   ModelSelection,
   Run,
   SDKAgent,
@@ -105,7 +106,9 @@ export interface CompletionRequest {
   onDelta?: (
     event: Parameters<NonNullable<DeltaHandler>>[0],
     sdkSignal?: AbortSignal,
+    gap?: string,
   ) => void | Promise<void>;
+  showHeld?: (update: InteractionUpdate, gap: string) => void;
   onRunUsage?: (usage: TokenUsage) => void;
   textReuse?: { take(): AgentOwner | undefined; hold(owner: AgentOwner): void };
 }
