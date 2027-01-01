@@ -160,8 +160,7 @@ export function buildPrompt(context: TranscriptContext) {
             },
           ];
         default:
-          message satisfies never;
-          return [];
+          return [message satisfies never];
       }
     }),
     tools: getCurrentTools(context.messages),
