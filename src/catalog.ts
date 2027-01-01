@@ -16,7 +16,7 @@ export class CatalogRefreshError extends Error {
   override name = "CatalogRefreshError";
 }
 
-export interface CatalogEntry {
+interface CatalogEntry {
   defaultSelection: ModelSelection;
   byThinking: Partial<Record<ModelThinkingLevel, ModelSelection>>;
 }

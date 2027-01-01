@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Remove `PI_CURSOR_SDK_SUMMARY_TARGET_CHARS` and `PI_CURSOR_SDK_SUMMARY_THINKING`. Pi summaries always aim for at most 6000 characters and use the Thinking level that Pi requests, as before by default.
+
 ## [0.2.11]
 
 - Continue when Cursor's model calls a tool that Pi did not offer, for example after a typing error in the name. The SDK answers such a call with an error and does not pass it to the bridge, which previously waited for it, up to 6 seconds by default, and then stopped with `missing-callbacks`, without running the other calls of the batch. The other calls now run once the error arrives within that wait, if the SDK reported the whole batch in one open step with a matching count and matching IDs. Other batches with such a call still stop. The model gets the error only in the same Run: Pi's history, and so a new Run, does not contain the call. In `multi`, unknown calls count towards `PI_CURSOR_SDK_MAX_CALLS` and `PI_CURSOR_SDK_ROLLOVER_AT`. Batch errors show them as `rejected=N` and mark any other MCP call that the SDK reports as an error as `failed` instead of `done`.

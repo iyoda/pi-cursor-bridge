@@ -1,7 +1,6 @@
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { expect, it } from "vitest";
 import { createCompactionRoute } from "../src/compaction.js";
-import { readConfig } from "../src/config.js";
 import { createParkLoop } from "../src/park-loop.js";
 import {
   observeWithPi,
@@ -84,7 +83,7 @@ it.each<
   "starts a new Run when Pi compacts after %s",
   async (_, width, steered, trail, failure) => {
     const parkLoop = createParkLoop();
-    const compaction = createCompactionRoute(readConfig({}));
+    const compaction = createCompactionRoute();
     const events: string[] = [];
     let session: AgentSession;
     await observeWithPi(

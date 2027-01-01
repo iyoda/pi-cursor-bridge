@@ -332,13 +332,7 @@ export function createCursorSdkProvider(
         ? performance.now()
         : undefined;
       const catalog = models.current();
-      const selection = resolveSelection(
-        catalog,
-        model.id,
-        summary
-          ? summary.thinking(catalog.entries.get(model.id), reasoning)
-          : reasoning,
-      );
+      const selection = resolveSelection(catalog, model.id, reasoning);
       const recordUsage = (usage: TokenUsage) => addUsage(output.usage, usage);
       let projected: { prompt: string; json?: string };
       if (summary) projected = { prompt: summary.prompt(context) };

@@ -1,7 +1,6 @@
 import { normalizeContext } from "@earendil-works/pi-ai";
 import { describe, expect, it, vi } from "vitest";
 import { createCompactionRoute } from "../src/compaction.js";
-import { DEFAULT_CONFIG, type BridgeConfig } from "../src/config.js";
 import { createParkLoop } from "../src/park-loop.js";
 import type {
   CompletionRequest,
@@ -13,8 +12,6 @@ import { tokens, tool, user, withReplies } from "./kit.js";
 type OfflinePi = Parameters<Parameters<typeof withReplies>[1]>[0];
 type Pi = Awaited<ReturnType<OfflinePi["start"]>>;
 
-const route = (config: Partial<BridgeConfig> = {}) =>
-  createCompactionRoute({ ...DEFAULT_CONFIG, ...config });
 const summaries = (requests: CompletionRequest[]) =>
   requests.filter(({ summary }) => summary);
 const saved = (manager: Pi["manager"], type: string) =>
@@ -28,7 +25,7 @@ async function withSummaries(
   run: (pi: Pi & OfflinePi) => Promise<void>,
   automatic = false,
 ) {
-  const summary = route({ summaryThinking: "low" });
+  const summary = createCompactionRoute();
   const parkLoop = createParkLoop();
   const textReuse = createTextReuse(1000);
   const prepare = vi.spyOn(parkLoop, "prepare");
@@ -64,9 +61,7 @@ async function withSummaries(
       expect(begin).toHaveBeenCalledTimes(normal);
       for (const { prompt, model, summary, ...request } of requests) {
         const { tools, park, textReuse } = request;
-        expect(model.params).toEqual([
-          { id: "effort", value: summary ? "low" : "high" },
-        ]);
+        expect(model.params).toEqual([{ id: "effort", value: "high" }]);
         expect(prompt.includes("6000 characters")).toBe(!!summary);
         expect(prompt.includes("Harness notes")).toBe(!summary);
         if (summary)
@@ -85,7 +80,7 @@ async function withSummaries(
           displayName: "Offline",
           variants: ["low", "high"].map((value) => ({
             displayName: value,
-            isDefault: value === "high",
+            isDefault: value === "low",
             params: [{ id: "effort", value }],
           })),
         },
@@ -245,7 +240,7 @@ describe("route", () => {
     signal,
     preparation: { userWantsSummary, entriesToSummarize },
   });
-  type Route = ReturnType<typeof route>;
+  type Route = ReturnType<typeof createCompactionRoute>;
 
   it.each<[string, (to: Route) => void, (to: Route) => void]>([
     ["compaction", (to) => to.begin({ signal }), (to) => to.clear()],
@@ -253,7 +248,7 @@ describe("route", () => {
   ])(
     "claims only uncached requests with the announced %s signal",
     (kind, begin, end) => {
-      const to = route();
+      const to = createCompactionRoute();
       expect(to.kind(options)).toBeUndefined();
       begin(to);
       expect(to.kind(options)).toBe(kind);
@@ -265,7 +260,7 @@ describe("route", () => {
   );
 
   it("forgets a navigation that Pi did not finish, but not when a compaction ends", () => {
-    const to = route();
+    const to = createCompactionRoute();
     for (const next of [tree(false, {}), tree(true)]) {
       to.beginTree(tree(true, {}));
       to.beginTree(next);
@@ -278,30 +273,13 @@ describe("route", () => {
     expect(to.kind(options)).toBe("branch");
   });
 
-  it.each(["off", "medium", "inherit"] as const)(
-    "lowers Thinking to a supported limit only: %s",
-    (limit) => {
-      const { thinking } = route({ summaryThinking: limit });
-      const selection = { id: "mock" };
-      const model = {
-        defaultSelection: selection,
-        byThinking: { [limit]: selection },
-      };
-      expect(thinking(model, "high")).toBe(
-        limit === "inherit" ? "high" : limit,
-      );
-      expect(thinking(model, "off")).toBe("off");
-      expect(thinking(model, undefined)).toBeUndefined();
-      expect(thinking({ ...model, byThinking: {} }, "high")).toBe("high");
-    },
-  );
-
-  it("sends the whole request without a target and rejects tools", () => {
-    const { prompt } = route({ summaryTargetChars: 0 });
+  it("sends the whole request with the target and rejects tools", () => {
+    const { prompt } = createCompactionRoute();
     const content = "履歴".repeat(24000);
     const messages = [user(content)];
-    expect(prompt(normalizeContext({ systemPrompt: "system", messages }))).toBe(
-      `system\n\n${content}`,
+    const sent = prompt(normalizeContext({ systemPrompt: "system", messages }));
+    expect(sent).toBe(
+      `system\n\n${content}\n\nAim for at most 6000 characters in the summary. Merge duplicates and condense completed work rather than appending a running log. Preserve active requirements, constraints, decisions, blockers, exact references and completed actions that must not be repeated. Prefer a complete checkpoint over meeting the target.`,
     );
     expect(() =>
       prompt(normalizeContext({ tools: [tool("echo")], messages })),
