@@ -273,8 +273,9 @@ describe("route", () => {
     const content = "履歴".repeat(24000);
     const messages = [user(content)];
     const sent = prompt(normalizeContext({ systemPrompt: "system", messages }));
-    const start = `system\n\n${content}\n\nAim for at most 6000 characters`;
-    expect(sent.startsWith(start)).toBe(true);
+    expect(sent).toBe(
+      `system\n\n${content}\n\nAim for at most 6000 characters in the summary. Merge duplicates and condense completed work rather than appending a running log. Preserve active requirements, constraints, decisions, blockers, exact references and completed actions that must not be repeated. Prefer a complete checkpoint over meeting the target.`,
+    );
     expect(() =>
       prompt(normalizeContext({ tools: [tool("echo")], messages })),
     ).toThrow(/without tools/);
