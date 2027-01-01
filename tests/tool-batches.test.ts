@@ -1429,6 +1429,18 @@ it.each([
     ["AB"],
   ],
   [
+    "an empty text at the end",
+    "step/A/think/B/think/empty/usage/end",
+    "",
+    ["AB"],
+  ],
+  [
+    "thinking before a user message",
+    "step/A/think/user/B/usage/end",
+    "B",
+    ["AB"],
+  ],
+  [
     "only thinking after a result",
     "step/A/mcp:0/list:1/call/&/done:0/usage/end/step/think/usage:b/end",
     "A",
@@ -1509,6 +1521,7 @@ it.each([
             ["A", "B", "C"].map((t) => [t, () => turn.text(t)]),
           ),
           think: () => turn.think("hm"),
+          empty: () => turn.text(""),
           user: () => turn.delta(appended),
         });
         return { result };
@@ -1598,6 +1611,7 @@ it.each<[string, string, string, string[], string?]>([
     disagreed,
   ],
   ["in thinking after a result", `${settled}/step/lostThought`, "A", ["A", ""]],
+  ["in later thinking", "step/A/think/lostThought/B", "B", ["AB"]],
 ])("keeps text if a hook fails %s", async (_, trail, result, texts, error) => {
   await observeWithPi(
     {
