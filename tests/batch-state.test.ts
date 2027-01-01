@@ -467,11 +467,11 @@ it.each([
     "events=mcp/partial/done/partial/mcp/call; models=missing, paired=no; mcp-wait=yes",
   ],
   [
-    "mcp/mcp*:private/failed*:private/mcp",
-    "missing-callbacks; listed=none, started=3, captured=0, rejected=1; events=mcp/mcp/rejected/mcp; ",
+    "step/mcp/mcp*:private/failed*:private/mcp",
+    "missing-callbacks; listed=none, started=3, captured=0, rejected=1; events=step/mcp/mcp/rejected/mcp; ",
   ],
   [
-    `list:503/${"mcp*:private/".repeat(20)}failed*:private/failed:private`,
+    `step/list:503/${"mcp*:private/".repeat(20)}failed*:private/failed:private`,
     "listed=over-64, started=1, captured=0, rejected=1; ",
   ],
 ])("bounds the public diagnostics of %.40s", (text, expected) => {

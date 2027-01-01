@@ -28,8 +28,8 @@ export function createToolCapture(
   const offered = new Set(wireNames);
   const capturedIds = new Map<string, CapturedCall>();
   const startedIds = new Set<string>();
-  const rejectedIds = new Set<string>();
-  const repeatedIds = new Set<string>();
+  const completedIds = new Set<string>();
+  const reservedIds = new Set<string>();
   const modelCalls = new Map<string, Omit<TokenUsage, "totalTokens">>();
   let accepting = true;
   let textOnly = false;
@@ -60,6 +60,11 @@ export function createToolCapture(
   let carried: boolean;
   // Held calls that were complete when their step closed.
   let verified = 0;
+  let rejected = 0;
+  function reserveIds() {
+    for (const ids of [startedIds, capturedIds.keys()])
+      for (const id of ids) reservedIds.add(id);
+  }
   function startBatch() {
     carried = calls.length > 0 || !evidence.settled;
     if (!carried) evidence = createBatchState(offered);
@@ -78,10 +83,7 @@ export function createToolCapture(
       verified + evidence.announced - evidence.handed,
       calls.length + added,
     );
-    if (
-      capturedIds.size + rejectedIds.size - calls.length + width >
-      limits.maxCalls
-    )
+    if (capturedIds.size + rejected - calls.length + width > limits.maxCalls)
       return limits.maxCalls;
   }
   const needsGrace = (state = evidence.status()) =>
@@ -215,10 +217,12 @@ export function createToolCapture(
       throw new Error("Cursor run is text only.");
     }
     const limit = limitFor(1);
-    const reused = toolCallId !== undefined && rejectedIds.has(toolCallId);
-    conflictingCall ||= reused;
+    const reserved = toolCallId !== undefined && reservedIds.has(toolCallId);
+    conflictingCall ||= reserved;
     const late =
-      toolCallId === undefined ? parked : reused || capturedIds.has(toolCallId);
+      toolCallId === undefined
+        ? parked
+        : reserved || capturedIds.has(toolCallId);
     if (park && (late || limit)) {
       evidence.noteCall();
       park.invalidate(late ? undefined : limit, "late-call", evidence.detail);
@@ -252,27 +256,27 @@ export function createToolCapture(
     ) {
       const next = evidence.nextStep(update.stepId);
       if (next) {
+        reserveIds();
         evidence = next;
         verified = calls.length;
       }
     }
+    const repeated =
+      marker &&
+      reservedIds.has(update.callId) &&
+      !evidence.hasMarker(update.callId);
     const unexpected =
       marker &&
       (startedIds.has(update.callId) || !evidence.canHold(update.toolCall));
-    let reused = marker && rejectedIds.has(update.callId);
-    if (
+    conflictingCall ||= repeated;
+    const seenId =
       marker &&
-      (startedIds.has(update.callId) || capturedIds.has(update.callId))
-    )
-      repeatedIds.add(update.callId);
+      (startedIds.has(update.callId) || completedIds.has(update.callId));
     if (marker) startedIds.add(update.callId);
+    if (update.type === "tool-call-completed") completedIds.add(update.callId);
     const before = evidence.rejected;
-    evidence.observe(update);
-    if (update.type === "tool-call-completed" && evidence.rejected > before) {
-      reused = repeatedIds.has(update.callId);
-      rejectedIds.add(update.callId);
-    }
-    conflictingCall ||= reused;
+    evidence.observe(update, seenId);
+    rejected += evidence.rejected - before;
     const limit = park && (marker || listing) ? limitFor() : undefined;
     const state = evidence.status();
     if (textOnly && (marker || listing || update.type === "partial-tool-call"))
@@ -282,11 +286,11 @@ export function createToolCapture(
       pendingLimit ??= setImmediate(() => park?.invalidate(limit));
     else if (
       limit ||
-      reused ||
+      repeated ||
       (parked && (unexpected || evidence.contradictory))
     )
       park?.invalidate(
-        limit,
+        repeated ? undefined : limit,
         marker ? "late-marker" : "late-batch",
         evidence.detail,
       );
@@ -350,9 +354,10 @@ export function createToolCapture(
       const results = park!.pause(
         calls,
         preamble,
-        capturedIds.size + rejectedIds.size >= limits.rolloverAt,
+        capturedIds.size + rejected >= limits.rolloverAt,
       );
       evidence.handOff();
+      reserveIds();
       executing = pending;
       pending = [];
       calls.length = verified = 0;

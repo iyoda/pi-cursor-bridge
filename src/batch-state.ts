@@ -55,8 +55,9 @@ export function createBatchState(
   let rejected = 0;
   let needsStarts = false;
   let followed = false;
-  let sealed = false;
-  let unpaired = false;
+  // The current step began in this evidence and has not reported usage or end.
+  let stepOpen = false;
+  let exact = true;
   let changed: string | undefined;
   let listed: number | undefined;
   let plan: number | undefined;
@@ -134,6 +135,7 @@ export function createBatchState(
 
   function list(width: number) {
     note(`list:${count(width)}`);
+    exact &&= stepOpen;
     // It can count the calls of either step.
     if (followed) {
       changed ??= count(width);
@@ -145,6 +147,7 @@ export function createBatchState(
       step !== undefined &&
       phase === "open" &&
       captured === handed &&
+      !rejected &&
       started.size > 0 &&
       started.size < width &&
       width <= MAX_WIDTH
@@ -224,7 +227,7 @@ export function createBatchState(
 
   // The SDK answers a call to a tool that Pi did not offer without a callback.
   function unknownCall(id: string) {
-    if (late || sealed || phase === "continued") return;
+    if (late || !stepOpen) return;
     const tool = started.get(id);
     if (tool?.type !== "mcp" || !isCustomMcp(tool) || callbacks.has(id)) return;
     const { toolName, args = {} } = tool.args;
@@ -232,6 +235,7 @@ export function createBatchState(
       return { wireName: toolName, args };
   }
   const awaitsRejection = () =>
+    listed === started.size &&
     started.size > captured &&
     [...started.keys()].filter(unknownCall).length === started.size - captured;
   function rejects(id: string, completed: ToolCall, modelCallId: string) {
@@ -254,7 +258,8 @@ export function createBatchState(
   function startStep(stepId: number) {
     note("step");
     if (step === stepId) return;
-    sealed &&= started.size > 0;
+    stepOpen = !late && !announced() && !captured;
+    exact ||= stepOpen;
     if (!announced() && !(captured && (listed ?? step) !== undefined))
       listed = undefined;
     // Local SDK 1.7 closes a synthetic step at model-call-completed.
@@ -321,7 +326,8 @@ export function createBatchState(
       if ((extended && !isCustomMcpGroup()) || !paired())
         return "unverified-tools";
     }
-    if (rejected && (unpaired || !markerId)) return "unverified-tools";
+    if (rejected && (!exact || !markerId || !isCustomMcpGroup()))
+      return "unverified-tools";
     if (phase !== "continued") return;
     if (completionId === null) return "multiple-completions";
     if (markerId === null) return "mixed-marker-models";
@@ -457,16 +463,17 @@ export function createBatchState(
       note("call");
       needsStarts ||= needsStart;
       captured++;
-      unpaired ||= !id || !started.has(id);
+      exact &&= stepOpen && id !== undefined && started.has(id);
       if (id) callbacks.set(id, { wireName, args });
     },
-    observe(update: InteractionUpdate) {
+    observe(update: InteractionUpdate, seenId = false) {
       switch (update.type) {
         case "partial-tool-call":
           return note("partial");
         case "tool-call-completed": {
           const { callId, toolCall, modelCallId } = update;
           if (rejects(callId, toolCall, modelCallId)) return note("rejected");
+          exact &&= !started.has(callId);
           return note(
             toolCall?.type === "mcp" && toolCall.result?.status === "error"
               ? "failed"
@@ -478,19 +485,20 @@ export function createBatchState(
           completionId = sameId(completionId, update.modelCallId);
           stepCompletionId = sameId(stepCompletionId, update.modelCallId);
           if (phase === "open") phase = "reported";
-          sealed = true;
+          stepOpen = false;
           return;
         }
         case "step-started":
           return startStep(update.stepId);
         case "step-completed":
-          sealed = true;
+          stepOpen = false;
           return endStep(update.stepId);
         case "tool-requests-listed":
           return list(update.callCount);
         case "tool-call-started": {
           const { callId, toolCall, modelCallId } = update;
           note(toolCall?.type === "mcp" ? "mcp" : "start");
+          exact &&= !seenId;
           markerId = sameId(markerId, modelCallId);
           const previous = started.get(callId);
           if (previous && !isDeepStrictEqual(previous, toolCall))
