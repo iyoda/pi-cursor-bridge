@@ -289,8 +289,8 @@ async function drive(
       );
     }
     const changed = "Cursor changed while awaiting a Pi tool result.";
-    while (capture.holdsOutput) {
-      const end = await Promise.race([ended, capture.showHeld()]);
+    while (capture.holdsOutput && run.status === "running") {
+      const end = await Promise.race([ended, capture.showNextHeld()]);
       if (end) throw end.error ?? new Error(changed);
     }
     signal.throwIfAborted();

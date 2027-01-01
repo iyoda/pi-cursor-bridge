@@ -73,7 +73,7 @@ export function createToolCapture(
   // Like lastText, but with text that Pi did not get.
   let sdkText = "";
   const held: DeltaEvent[] = [];
-  let separateTexts: boolean;
+  let needsGap: boolean;
   let textSplit: boolean;
   let preambleOpen: boolean;
   let sawOutput: boolean;
@@ -89,7 +89,7 @@ export function createToolCapture(
   }
   function startMessage() {
     preamble = earlierText = "";
-    textSplit = sawOutput = separateTexts = false;
+    textSplit = sawOutput = needsGap = false;
   }
   function startBatch() {
     carried = calls.length > 0 || !evidence.settled;
@@ -327,7 +327,7 @@ export function createToolCapture(
     else restartQuiet();
   }
 
-  async function deliver(event: DeltaEvent, stop = signal) {
+  async function deliver(event: DeltaEvent, wasHeld = false) {
     const { update } = event;
     const text =
       update.type === "text-delta" || update.type === "thinking-delta"
@@ -336,7 +336,7 @@ export function createToolCapture(
     let gap = "";
     if (TEXT_BREAKS.has(update.type)) lastTextEnded = true;
     if (text && update.type === "text-delta") {
-      if (separateTexts && textSplit && preamble) {
+      if (needsGap && textSplit && preamble.trim()) {
         gap = TEXT_GAP;
         event = { update: { ...update, text: gap + text } };
       }
@@ -348,14 +348,16 @@ export function createToolCapture(
     if (text) sawOutput = true;
     refresh();
     try {
-      await request.onDelta?.(event, stop);
+      await request.onDelta?.(event, wasHeld ? live : signal);
     } catch (error) {
       hookFailed = true;
       throw error;
     }
     if (TEXT_BREAKS.has(update.type)) textSplit = true;
+    if (update.type === "user-message-appended") needsGap = true;
     if (text && update.type === "text-delta") {
       if (textSplit) earlierText = preamble + gap;
+      needsGap = wasHeld || (needsGap && !textSplit);
       textSplit = false;
       preamble += gap + text;
       lastText += text;
@@ -433,27 +435,26 @@ export function createToolCapture(
     get holdsOutput() {
       return held.length > 0;
     },
-    async showHeld() {
-      resumed = separateTexts = true;
-      for (let event; (event = held.shift());) {
-        const { update } = event;
-        if (
-          update.type === "text-delta" &&
-          !preamble &&
-          !lastTextEnded &&
-          sdkText
-        ) {
-          if (!update.text.trim()) {
-            sdkText += update.text;
-            continue;
-          }
-          // The tool call cut this text. `pi -p` prints only the last message,
-          // so show the text from its start.
-          event = { update: { ...update, text: sdkText + update.text } };
-          lastText = sdkText = "";
+    async showNextHeld() {
+      resumed = true;
+      let event = held.shift()!;
+      const { update } = event;
+      if (
+        update.type === "text-delta" &&
+        !preamble &&
+        !lastTextEnded &&
+        sdkText
+      ) {
+        if (!update.text.trim()) {
+          sdkText += update.text;
+          return;
         }
-        await deliver(event, live);
+        // The tool call cut this text. `pi -p` prints only the last message,
+        // so show the text from its start.
+        event = { update: { ...update, text: sdkText + update.text } };
+        lastText = sdkText = "";
       }
+      await deliver(event, true);
     },
     get resumed() {
       return resumed;

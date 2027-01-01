@@ -1428,7 +1428,13 @@ it.each([
     ["ABC"],
   ],
   ["thinking without a tool", "step/A/think/B/usage/end", "B", ["AB"]],
-  ["a user message between the texts", "step/A/user/B/usage/end", "B", ["AB"]],
+  ["a user message before the first text", "step/user/A/usage/end", "A", ["A"]],
+  [
+    "a user message between the texts",
+    "step/A/user/B/usage/end",
+    "B",
+    ["A\n\nB"],
+  ],
   [
     "thinking after the last text",
     "step/A/think/B/think/usage/end",
@@ -1445,7 +1451,7 @@ it.each([
     "thinking before a user message",
     "step/A/think/user/B/usage/end",
     "B",
-    ["AB"],
+    ["A\n\nB"],
   ],
   [
     "only thinking after a result",
@@ -1487,7 +1493,7 @@ it.each([
     "nothing after text that a user message split",
     "step/A/user/B/mcp:0/list:1/call/&/done:0/usage/end/step/think/usage:b/end",
     "B",
-    ["AB", ""],
+    ["A\n\nB", ""],
   ],
   [
     "text that starts like an earlier one while a call waited",
@@ -1653,7 +1659,7 @@ it.each<[string, string, string, string[], string?]>([
           stream(model, context, {
             ...options,
             onProviderStreamEvent(event) {
-              if ((event as { text?: string }).text === "-")
+              if ((event as { text?: string }).text?.trim() === "-")
                 throw new Error("hook failed");
             },
           });
@@ -1715,6 +1721,26 @@ it.each<[string, string, string, string[], string?]>([
     ["A", "AB\n\nC\n\nD"],
   ],
   [
+    "thinking and a blank text come first",
+    "think/blank/&/done:0/step/C",
+    "C",
+    ["A", " C"],
+  ],
+  [
+    "a blank text is last",
+    "B/think/blank/&/done:0/step/think",
+    " ",
+    ["A", "AB\n\n "],
+  ],
+  ["it is empty", "empty/&/done:0/step/C/think/D", "D", ["A", "CD"]],
+  ["only thinking arrives", "think/&/done:0/step/C/think/D", "D", ["A", "CD"]],
+  [
+    "the answer has thinking inside",
+    "B/&/done:0/step/C/think/D",
+    "D",
+    ["A", "AB\n\nCD"],
+  ],
+  [
     "the next answer goes on before its tool completes",
     "B/&/done:0/usage/end/step/C/mcp:1/list:1/call/&/D/done:1",
     "CD",
@@ -1732,6 +1758,7 @@ it.each<[string, string, string, string[], string?]>([
               ["A", "B", "C", "D"].map((t) => [t, () => turn.text(t)]),
             ),
             blank: () => turn.text(" "),
+            empty: () => turn.text(""),
             think: () => turn.think("hm"),
             user: () => turn.delta(appended),
           });
@@ -1917,13 +1944,42 @@ it.each([
   },
 );
 
-it("shows no more held text after the Run failed", async () => {
+it("leaves an answer as it is if only an unknown tool ended while a call waits", async () => {
+  await observeWithPi(
+    {
+      wait: async (turn) => {
+        await turn.play(
+          "step/mcp:0/mcp*:x/list:2/call/failed*:x/&/done:0/usage/end/step/A/think/B",
+          {
+            A: () => turn.text('{"id":"account-'),
+            think: () => turn.think("hm"),
+            B: () => turn.text('42"}'),
+          },
+        );
+        return { result: '42"}' };
+      },
+    },
+    {},
+    ({ session, last, executed }) => {
+      expect(executed).toEqual([0]);
+      expect(last.errorMessage).toBeUndefined();
+      expect(session.getLastAssistantText()).toBe('{"id":"account-42"}');
+    },
+  );
+});
+
+it.each([
+  ["failed", [""]],
+  ["failed but has not reported why", ["B"]],
+])("shows no more held text after the Run %s", async (state, shown) => {
+  let run: Turn;
   const failed = Promise.withResolvers<Partial<RunResult>>();
   const hook = Promise.withResolvers<void>();
   const seen: string[] = [];
   await observeWithPi(
     {
       wait: async (turn) => {
+        run = turn;
         const played = turn.play("step/mcp:0/list:1/call/B/C/&", {
           B: () => turn.text("B"),
           C: () => turn.text("C"),
@@ -1945,8 +2001,13 @@ it("shows no more held text after the Run failed", async () => {
               const { text } = event as { text?: string };
               if (!text) return;
               seen.push(text);
-              failed.resolve(overloaded);
-              return hook.promise;
+              if (state === "failed") {
+                failed.resolve(overloaded);
+                return hook.promise;
+              }
+              run.status = "error";
+              setTimeout(failed.resolve, 30, overloaded);
+              return delay(10);
             },
           });
       },
@@ -1954,7 +2015,7 @@ it("shows no more held text after the Run failed", async () => {
     ({ session, last }) => {
       expect(last.errorMessage).toContain("high-load");
       expect(seen).toEqual(["B"]);
-      expect(replies(session)).toEqual(["", ""]);
+      expect(replies(session)).toEqual(["", ...shown]);
     },
   );
 });
