@@ -135,6 +135,7 @@ export interface CompletionResult {
   calls: CapturedCall[];
   rolloverDue?: boolean;
   text?: string;
+  answered?: boolean;
   usage?: TokenUsage;
   lastCall?: Omit<TokenUsage, "totalTokens">;
 }

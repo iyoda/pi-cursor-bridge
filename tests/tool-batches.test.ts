@@ -1407,6 +1407,43 @@ it.each([
     ["ABC"],
   ],
   ["thinking without a tool", "step/A/think/B/usage/end", "B", ["AB"]],
+  [
+    "only thinking after a result",
+    "step/A/mcp:0/list:1/call/&/done:0/usage/end/step/think/usage:b/end",
+    "A",
+    ["A", ""],
+  ],
+  [
+    "only thinking after a result and an unknown tool",
+    "step/A/mcp:0/mcp*:x/list:2/call/failed*:x/&/done:0/usage/end/step/think/usage:b/end",
+    "A",
+    ["A", ""],
+  ],
+  [
+    "nothing after two results",
+    "step/A/mcp:0/list:1/call/&/done:0/usage/end/step/mcp:1/list:1/call/&/done:1/usage:b/end/step/usage:c/end",
+    "A",
+    ["A", "", ""],
+  ],
+  [
+    "the same text after a result",
+    "step/A/mcp:0/list:1/call/&/done:0/usage/end/step/A/usage:b/end",
+    "A",
+    ["A", "A"],
+  ],
+  [
+    "the end of a text that a call interrupted",
+    "step/A/mcp:0/list:1/call/B/&/done:0/usage/end/step/think/usage:b/end",
+    "AB",
+    ["A", "B"],
+  ],
+  [
+    "text that only the result contains",
+    "step/A/mcp:0/list:1/call/&/done:0/usage/end/step/think/usage:b/end",
+    "B",
+    ["A", "B"],
+  ],
+  ["a user message between the texts", "step/A/user/B/usage/end", "B", ["AB"]],
 ])("keeps the whole reply: %s", async (_, trail, result, texts) => {
   await observeWithPi(
     {
@@ -1416,6 +1453,11 @@ it.each([
             ["A", "B", "C"].map((t) => [t, () => turn.text(t)]),
           ),
           think: () => turn.think("hm"),
+          user: () =>
+            turn.delta({
+              type: "user-message-appended",
+              userMessage: { type: "user_message", session_id: "s", text: "u" },
+            }),
         });
         return { result };
       },
@@ -1472,6 +1514,25 @@ it.each([
       expect(sdk.count("send")).toBe(1);
       expect(last.stopReason).toBe("error");
       expect(last.errorMessage).toContain("late-marker");
+    },
+  );
+});
+
+it("reports a Run that never wrote any text", async () => {
+  await observeWithPi(
+    {
+      wait: async (turn) => {
+        await turn.play("step/mcp:0/list:1/call/&/done:0/usage/end/step");
+        await turn.think("hm");
+        return { result: "" };
+      },
+    },
+    {},
+    ({ last, executed }) => {
+      expect(executed).toEqual([0]);
+      expect(last.errorMessage).toBe(
+        "Cursor finished without an answer or tool call.",
+      );
     },
   );
 });

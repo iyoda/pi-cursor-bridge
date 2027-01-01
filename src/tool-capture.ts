@@ -15,6 +15,11 @@ const QUEUED_CAPTURE_TURNS = 8;
 const QUEUED_CAPTURE_LIMIT = 64;
 const BATCH_GRACE_MS = 250;
 const PREAMBLE_QUIET_MS = 1000;
+const TEXT_BREAKS = new Set<InteractionUpdate["type"]>([
+  "thinking-delta",
+  "tool-call-completed",
+  "user-message-appended",
+]);
 
 export function createToolCapture(
   request: CompletionRequest,
@@ -50,9 +55,6 @@ export function createToolCapture(
   let evidence = createBatchState(offered);
   let wait: { start: number; result?: CallbackWait } | undefined;
   let preamble: string;
-  // The SDK's final text holds only what follows the last thinking or tool.
-  let earlierText: string;
-  let textSplit: boolean;
   let preambleOpen: boolean;
   let sawOutput: boolean;
   let collecting: boolean;
@@ -61,6 +63,10 @@ export function createToolCapture(
   // Held calls that were complete when their step closed.
   let verified = 0;
   let rejected = 0;
+  // The SDK's final text is the last uninterrupted text of the whole Run, even
+  // if tools or thinking followed it.
+  let lastText = "";
+  let textSplit = false;
   function reserveIds() {
     for (const ids of [startedIds, capturedIds.keys()])
       for (const id of ids) reservedIds.add(id);
@@ -70,8 +76,7 @@ export function createToolCapture(
     if (!carried) evidence = createBatchState(offered);
     handoff = Promise.withResolvers();
     wait = undefined;
-    preamble = earlierText = "";
-    textSplit = false;
+    preamble = "";
     preambleOpen = !carried;
     sawOutput = collecting = parked = false;
   }
@@ -320,7 +325,13 @@ export function createToolCapture(
     get preamble() {
       return preamble;
     },
-    fullText: (finalText?: string) => finalText && earlierText + finalText,
+    reply(finalText = "") {
+      if (!finalText.startsWith(lastText)) return { text: finalText };
+      return {
+        text: preamble + finalText.slice(lastText.length),
+        ...(resumed && lastText.trim() && { answered: true }),
+      };
+    },
     get progress() {
       return {
         output: sawOutput,
@@ -424,12 +435,18 @@ export function createToolCapture(
         }
         observeBatch(update);
       }
+      const text =
+        update.type === "text-delta" || update.type === "thinking-delta"
+          ? update.text
+          : "";
+      if (TEXT_BREAKS.has(update.type)) textSplit = true;
+      if (text && update.type === "text-delta") {
+        if (textSplit) lastText = "";
+        textSplit = false;
+        if (visible) lastText += text;
+      }
       try {
         if (!open() || !visible) return;
-        const text =
-          update.type === "text-delta" || update.type === "thinking-delta"
-            ? update.text
-            : "";
         if (text) sawOutput = true;
         if (text && update.type === "text-delta") observer.firstText();
         refresh();
@@ -439,16 +456,7 @@ export function createToolCapture(
           hookFailed = true;
           throw error;
         }
-        if (
-          update.type === "thinking-delta" ||
-          update.type === "tool-call-completed"
-        )
-          textSplit = true;
-        if (text && update.type === "text-delta") {
-          if (textSplit) earlierText = preamble;
-          textSplit = false;
-          preamble += text;
-        }
+        if (update.type === "text-delta") preamble += text;
       } finally {
         if (!--pendingDeltas) wakePreamble();
       }

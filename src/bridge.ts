@@ -325,7 +325,7 @@ async function drive(
   checkBatch(result);
   return {
     calls: [],
-    text: capture.fullText(result.result),
+    ...capture.reply(result.result),
     usage: result.usage,
   };
 }
