@@ -59,11 +59,11 @@ On a parked continuation the provider still projects Pi's current history, check
 
 - Every start, callback, listing and error arrives in one step, before its usage report and its end. The evidence must begin with that step. A separate dispatch after a plan, a step that started while Pi executes, and the rest of a step after the results were returned therefore do not qualify.
 - The listing equals the number of starts, and all starts carry the same model-call ID.
-- Every callback follows its own start and has its ID.
-- All starts are MCP starts for Pi's tool server, with IDs that the Run has not seen before.
+- Every callback follows its own start, has its ID and arrives once.
+- All starts are MCP starts that name Pi's tool server and the tool, with arguments equal to those of the callback. Missing arguments count as none. No earlier start or completed tool of the Run has the same ID.
 - `rejects()` in `src/batch-state.ts` accepts an error only after its start, for a name that the bridge did not offer, and with the provider, name, arguments and model-call ID of the start. Before the handoff, any other completion for a call of the batch excludes it.
 
-Any other batch with an unknown call stops as incomplete, and so does one with an error from a tool that Pi did offer. Pi never sees the unknown call. If all calls of a step were rejected, the next step starts new evidence. The IDs of rejected calls stay reserved for the whole Run like those of other calls. The wait up to `PI_CURSOR_SDK_MCP_WAIT_MS` applies in both modes. In cancel-and-replay it lasts only while the listing equals the starts and only such calls are outstanding. It exists because the probes saw the error about 0.5 s after the listing.
+Any other batch with an unknown call stops as incomplete, and so does one with an error from a tool that Pi did offer. Pi never sees the unknown call. If all calls of a step were rejected and the step reported usage and its end, the next step starts new evidence. Without the usage report the Run stops with `step-boundary`. The IDs of rejected calls stay reserved for the whole Run like those of other calls. The wait up to `PI_CURSOR_SDK_MCP_WAIT_MS` applies in both modes. In cancel-and-replay it lasts only while the listing equals the starts and only such calls are outstanding. It exists because the probes saw the error about 0.5 s after the listing. Two forms are not checked, because no probe showed them: an ID that appeared before only in a partial update, and a step that starts again with the same step ID.
 
 **Final text:** The SDK's final text holds only what follows the last thinking or completed tool. `fullText()` in `src/tool-capture.ts` puts the text that was already streamed before that in front, so that both can be compared.
 

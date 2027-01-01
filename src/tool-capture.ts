@@ -231,8 +231,10 @@ export function createToolCapture(
     const id = toolCallId ?? `pi-sdk-${randomUUID()}`;
     const call = { id, name, arguments: args };
     const prior = capturedIds.get(id);
-    if (prior) conflictingCall ||= !isDeepStrictEqual(prior, call);
-    else {
+    if (prior) {
+      evidence.noteCall(true);
+      conflictingCall ||= !isDeepStrictEqual(prior, call);
+    } else {
       capturedIds.set(id, call);
       calls.push(call);
       evidence.capture(toolCallId, wireName, args, parked && !evidence.handed);

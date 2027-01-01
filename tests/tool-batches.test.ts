@@ -1,4 +1,4 @@
-import type { SDKCustomToolResult } from "@cursor/sdk";
+import { InteractionUpdateSchema, type SDKCustomToolResult } from "@cursor/sdk";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { describe, expect, it } from "vitest";
@@ -1536,6 +1536,11 @@ it.each([
     `${alone("x")}/step/mcp:x=0/call`,
     [],
   ],
+  [
+    "a call repeated after its step",
+    "step/mcp:0/mcp*:x/list:2/call:0/~480/failed*:x/usage/end/call:0",
+    [],
+  ],
   ["a Pi tool", "step/mcp/mcp/list:2/call/~500/call", []],
   [
     "a Pi tool that joins an unknown one",
@@ -1567,6 +1572,74 @@ it.each([
       expect(last.stopReason).toBe(runs.length ? "stop" : "error");
     },
   );
+});
+
+const mcpArgs = (toolName: string) => ({
+  providerIdentifier: "custom-user-tools",
+  toolName,
+  args: { n: 0 },
+});
+describe.each([
+  ["multi", {}],
+  ["cancel and replay", { parkLoop: undefined }],
+])("an unknown tool in %s", (_mode, deps) => {
+  it.each([
+    ["every field", {}, {}, [0]],
+    [
+      "no provider in the other start",
+      { providerIdentifier: undefined },
+      {},
+      [],
+    ],
+    ["no name in the other start", { toolName: undefined }, {}, []],
+    ["no arguments in the other start", { args: undefined }, {}, []],
+    ["no provider in its own start", {}, { providerIdentifier: undefined }, []],
+    ["no arguments in its own start", {}, { args: undefined }, [0]],
+  ])("with %s", async (_label, known, unknown, runs) => {
+    await observeWithPi(
+      {
+        wait: async (turn) => {
+          if (turn.n) return { result: "fresh answer" };
+          const update = (
+            type: string,
+            callId: string,
+            args: object,
+            result?: object,
+          ) =>
+            turn.delta(
+              InteractionUpdateSchema.parse({
+                type,
+                callId,
+                modelCallId: "tools",
+                toolCall: { type: "mcp", args, ...(result && { result }) },
+              }),
+            );
+          const lost = { ...mcpArgs("unknown"), ...unknown };
+          await turn.play("step/starts/list:2/call/error", {
+            starts: async () => {
+              await update("tool-call-started", "id-0", {
+                ...mcpArgs("observe"),
+                ...known,
+              });
+              await update("tool-call-started", "x", lost);
+            },
+            error: () =>
+              update("tool-call-completed", "x", lost, {
+                status: "error",
+                error: { message: "Tool execution error" },
+              }),
+          });
+        },
+      },
+      { deps },
+      async ({ last, executed }) => {
+        expect(executed).toEqual(runs);
+        expect(last.stopReason).toBe(runs.length ? "stop" : "error");
+        if (!runs.length)
+          expect(last.errorMessage).toContain("unverified-tools; ");
+      },
+    );
+  });
 });
 
 it("accepts an SDK summary after an unknown tool", async () => {

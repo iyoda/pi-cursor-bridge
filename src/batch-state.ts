@@ -105,9 +105,9 @@ export function createBatchState(
       if (!tool) return false;
       if (tool.type === "mcp") {
         const {
-          providerIdentifier = CUSTOM_TOOLS,
-          toolName = call.wireName,
-          args = call.args,
+          providerIdentifier = rejected ? undefined : CUSTOM_TOOLS,
+          toolName = rejected ? undefined : call.wireName,
+          args = rejected ? {} : call.args,
         } = tool.args;
         if (
           providerIdentifier !== CUSTOM_TOOLS ||
@@ -447,7 +447,10 @@ export function createBatchState(
     // Without starts for the handed-off calls, a start can be one of theirs.
     canHold: (tool: ToolCall) =>
       isCustomMcp(tool) && (!handed || started.size > 0),
-    noteCall: () => note("call"),
+    noteCall(repeated = false) {
+      note("call");
+      exact &&= !repeated;
+    },
     hasMarker: (id: string) => started.has(id),
     hasPendingMcp,
     extendMcpWait() {
