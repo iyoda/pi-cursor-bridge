@@ -1453,12 +1453,35 @@ it.each([
     ["A", "B"],
   ],
   [
+    "nothing after text that a user message split",
+    "step/A/user/B/mcp:0/list:1/call/&/done:0/usage/end/step/think/usage:b/end",
+    "B",
+    ["AB", ""],
+  ],
+  [
+    "text that starts like an earlier one while a call waited",
+    "step/A/mcp:0/list:1/call/think/A/B/&/done:0/usage/end/step/think/usage:b/end",
+    "AB",
+    ["A", "AB"],
+  ],
+  [
+    "a longer text that starts like the one before the result",
+    "step/A/mcp:0/list:1/call/&/done:0/usage/end/step/A/B/usage:b/end",
+    "AB",
+    ["A", "AB"],
+  ],
+  [
+    "nothing after a text in several parts",
+    "step/think/A/B/mcp:0/list:1/call/&/done:0/usage/end/step/think/usage:b/end",
+    "AB",
+    ["AB", ""],
+  ],
+  [
     "text that only the result contains",
     "step/A/mcp:0/list:1/call/&/done:0/usage/end/step/think/usage:b/end",
     "B",
     ["A", "B"],
   ],
-  ["a user message between the texts", "step/A/user/B/usage/end", "B", ["AB"]],
 ])("keeps the whole reply: %s", async (_, trail, result, texts) => {
   await observeWithPi(
     {
@@ -1525,6 +1548,12 @@ it.each<[string, string, string, string[], string?]>([
   ["at the end", "step/A/lost", "A-", ["A-"]],
   ["as the only text", "step/lost", "-", ["-"]],
   ["after a result", `${settled}/step/lost`, "-", ["A", "-"]],
+  [
+    "before the last result",
+    "step/A/lost/mcp:0/list:1/call/&/done:0/step/think",
+    "A-",
+    ["A", "A-"],
+  ],
   ["twice at the end", "step/A/lost/lost", "A--", ["A--"]],
   ["before thinking", "step/A/lost/think", "A-", ["A-"]],
   [
@@ -1534,8 +1563,6 @@ it.each<[string, string, string, string[], string?]>([
     ["", "A"],
   ],
   ["inside a text", "step/A/lost/B", "A-B", ["AB"], disagreed],
-  ["before another text", "step/A/lost/think/B", "B", ["AB"], disagreed],
-  ["before an empty text", "step/A/lost/think/empty", "", ["A"], disagreed],
   ["in two texts", "step/A/lost/think/lost", "-", ["A"], disagreed],
   [
     "in two texts after a user message",
@@ -1563,7 +1590,6 @@ it.each<[string, string, string, string[], string?]>([
           think: () => turn.think("hm"),
           user: () => turn.delta(appended),
           lost: () => turn.text("-").catch(() => {}),
-          empty: () => turn.text(""),
         });
         return { result };
       },
@@ -1588,13 +1614,40 @@ it.each<[string, string, string, string[], string?]>([
   );
 });
 
-it("reports a Run that never wrote any text", async () => {
+it("reports text that it did not show while a call waited", async () => {
   await observeWithPi(
     {
       wait: async (turn) => {
-        await turn.play("step/mcp:0/list:1/call/&/done:0/usage/end/step");
+        await turn.play(
+          "step/A/mcp:0/list:1/call/B/&/done:0/usage/end/step/C/user/D",
+          {
+            ...Object.fromEntries(
+              ["A", "B", "C", "D"].map((t) => [t, () => turn.text(t)]),
+            ),
+            user: () => turn.delta(appended),
+          },
+        );
+        return { result: "D" };
+      },
+    },
+    {},
+    ({ session, last, executed }) => {
+      expect(executed).toEqual([0]);
+      expect(last.errorMessage).toBe(disagreed);
+      expect(replies(session)).toEqual(["A", "CD"]);
+    },
+  );
+});
+
+it.each(["", " "])("reports a Run that wrote only %j", async (text) => {
+  await observeWithPi(
+    {
+      wait: async (turn) => {
+        await turn.play("step/A/mcp:0/list:1/call/&/done:0/usage/end/step", {
+          A: () => turn.text(text),
+        });
         await turn.think("hm");
-        return { result: "" };
+        return { result: text };
       },
     },
     {},

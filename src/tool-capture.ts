@@ -55,6 +55,14 @@ export function createToolCapture(
   let evidence = createBatchState(offered);
   let wait: { start: number; result?: CallbackWait } | undefined;
   let preamble: string;
+  // The SDK's final text holds only what follows the last thinking or tool.
+  let earlierText: string;
+  // If the model writes nothing after the tool results, the SDK's final text is
+  // the last text before them, which an earlier message showed.
+  let lastText = "";
+  let lastTextEnded = false;
+  let shownText = "";
+  let textSplit: boolean;
   let preambleOpen: boolean;
   let sawOutput: boolean;
   let collecting: boolean;
@@ -63,13 +71,6 @@ export function createToolCapture(
   // Held calls that were complete when their step closed.
   let verified = 0;
   let rejected = 0;
-  // The SDK's final text is the last uninterrupted text of the whole Run, even
-  // if tools or thinking followed it.
-  let lastText = "";
-  let textSplit = false;
-  // Pi did not get a part of this message. The SDK's final text can restore it
-  // only in the last text.
-  let missing: "nothing" | "last-text" | "earlier-text";
   function reserveIds() {
     for (const ids of [startedIds, capturedIds.keys()])
       for (const id of ids) reservedIds.add(id);
@@ -79,8 +80,9 @@ export function createToolCapture(
     if (!carried) evidence = createBatchState(offered);
     handoff = Promise.withResolvers();
     wait = undefined;
-    preamble = "";
-    missing = "nothing";
+    shownText = lastText;
+    preamble = earlierText = "";
+    textSplit = false;
     preambleOpen = !carried;
     sawOutput = collecting = parked = false;
   }
@@ -330,14 +332,9 @@ export function createToolCapture(
       return preamble;
     },
     reply(finalText = "") {
-      const agrees = finalText.startsWith(lastText);
-      if (missing === "earlier-text" || (missing === "last-text" && !agrees))
-        return { text: finalText, textLost: true };
-      if (!agrees) return { text: finalText };
-      return {
-        text: preamble + finalText.slice(lastText.length),
-        ...(resumed && lastText.trim() && { answered: true }),
-      };
+      if (!hookFailed && shownText.trim() && finalText.startsWith(shownText))
+        return { text: finalText.slice(shownText.length), answered: true };
+      return { text: finalText && earlierText + finalText };
     },
     get progress() {
       return {
@@ -442,20 +439,17 @@ export function createToolCapture(
         }
         observeBatch(update);
       }
-      const text =
-        update.type === "text-delta" || update.type === "thinking-delta"
-          ? update.text
-          : "";
-      if (TEXT_BREAKS.has(update.type)) textSplit = true;
-      if (text && update.type === "text-delta") {
-        if (textSplit) {
-          lastText = "";
-          if (missing === "last-text") missing = "earlier-text";
-        }
-        textSplit = false;
+      if (TEXT_BREAKS.has(update.type)) lastTextEnded = true;
+      if (update.type === "text-delta" && update.text) {
+        if (lastTextEnded) lastText = shownText = "";
+        lastTextEnded = false;
       }
       try {
         if (!open() || !visible) return;
+        const text =
+          update.type === "text-delta" || update.type === "thinking-delta"
+            ? update.text
+            : "";
         if (text) sawOutput = true;
         if (text && update.type === "text-delta") observer.firstText();
         refresh();
@@ -463,11 +457,16 @@ export function createToolCapture(
           await request.onDelta?.(event, signal);
         } catch (error) {
           hookFailed = true;
-          if (text && update.type === "text-delta" && missing === "nothing")
-            missing = "last-text";
           throw error;
         }
-        if (update.type === "text-delta") {
+        if (
+          update.type === "thinking-delta" ||
+          update.type === "tool-call-completed"
+        )
+          textSplit = true;
+        if (text && update.type === "text-delta") {
+          if (textSplit) earlierText = preamble;
+          textSplit = false;
           preamble += text;
           lastText += text;
         }
