@@ -41,7 +41,10 @@ function count(n: number | undefined) {
 
 type Trail = { events: string[]; late?: string[] };
 
-export function createBatchState({ events, late }: Trail = { events: [] }) {
+export function createBatchState(
+  toolNames: ReadonlySet<string>,
+  { events, late }: Trail = { events: [] },
+) {
   const started = new Map<string, ToolCall>();
   const callbacks = new Map<
     string,
@@ -49,8 +52,12 @@ export function createBatchState({ events, late }: Trail = { events: [] }) {
   >();
   let captured = 0;
   let handed = 0;
+  let rejected = 0;
   let needsStarts = false;
   let followed = false;
+  // The current step began in this evidence and has not reported usage or end.
+  let stepOpen = false;
+  let exact = true;
   let changed: string | undefined;
   let listed: number | undefined;
   let plan: number | undefined;
@@ -98,9 +105,9 @@ export function createBatchState({ events, late }: Trail = { events: [] }) {
       if (!tool) return false;
       if (tool.type === "mcp") {
         const {
-          providerIdentifier = CUSTOM_TOOLS,
-          toolName = call.wireName,
-          args = call.args,
+          providerIdentifier = rejected ? undefined : CUSTOM_TOOLS,
+          toolName = rejected ? undefined : call.wireName,
+          args = rejected ? {} : call.args,
         } = tool.args;
         if (
           providerIdentifier !== CUSTOM_TOOLS ||
@@ -128,6 +135,7 @@ export function createBatchState({ events, late }: Trail = { events: [] }) {
 
   function list(width: number) {
     note(`list:${count(width)}`);
+    exact &&= stepOpen;
     // It can count the calls of either step.
     if (followed) {
       changed ??= count(width);
@@ -139,6 +147,7 @@ export function createBatchState({ events, late }: Trail = { events: [] }) {
       step !== undefined &&
       phase === "open" &&
       captured === handed &&
+      !rejected &&
       started.size > 0 &&
       started.size < width &&
       width <= MAX_WIDTH
@@ -216,13 +225,46 @@ export function createBatchState({ events, late }: Trail = { events: [] }) {
     );
   }
 
+  // The SDK answers a call to a tool that Pi did not offer without a callback.
+  function unknownCall(id: string) {
+    if (late || !stepOpen) return;
+    const tool = started.get(id);
+    if (tool?.type !== "mcp" || !isCustomMcp(tool) || callbacks.has(id)) return;
+    const { toolName, args = {} } = tool.args;
+    if (toolName && !toolNames.has(toolName))
+      return { wireName: toolName, args };
+  }
+  const awaitsRejection = () =>
+    listed === started.size &&
+    started.size > captured &&
+    [...started.keys()].filter(unknownCall).length === started.size - captured;
+  function rejects(id: string, completed: ToolCall, modelCallId: string) {
+    const call = unknownCall(id);
+    if (
+      !call ||
+      completed?.type !== "mcp" ||
+      completed.result?.status !== "error" ||
+      modelCallId !== markerId ||
+      !isDeepStrictEqual(completed.args, started.get(id)!.args)
+    )
+      return false;
+    callbacks.set(id, call);
+    captured++;
+    handed++;
+    rejected++;
+    return true;
+  }
+
   function startStep(stepId: number) {
     note("step");
     if (step === stepId) return;
+    stepOpen = !late && !announced() && !captured;
+    exact ||= stepOpen;
     if (!announced() && !(captured && (listed ?? step) !== undefined))
       listed = undefined;
     // Local SDK 1.7 closes a synthetic step at model-call-completed.
     else if (
+      rejected ||
       (extended && listedAfterStarts) ||
       phase !== "closed" ||
       stepId !== step! + 1
@@ -273,7 +315,10 @@ export function createBatchState({ events, late }: Trail = { events: [] }) {
     if (listed !== undefined && Math.max(started.size, captured) > listed)
       return "count-exceeded";
     if (phase === "awaiting-marker") return "missing-marker";
-    if (Math.max(listed ?? 0, started.size) > captured)
+    if (
+      Math.max(listed ?? 0, started.size) > captured ||
+      (rejected && listed === undefined)
+    )
       return "missing-callbacks";
     if (started.size || (needsStarts && captured)) {
       if (callbacks.size !== captured) return "unverified-tools";
@@ -281,6 +326,8 @@ export function createBatchState({ events, late }: Trail = { events: [] }) {
       if ((extended && !isCustomMcpGroup()) || !paired())
         return "unverified-tools";
     }
+    if (rejected && (!exact || !markerId || !isCustomMcpGroup()))
+      return "unverified-tools";
     if (phase !== "continued") return;
     if (completionId === null) return "multiple-completions";
     if (markerId === null) return "mixed-marker-models";
@@ -328,7 +375,7 @@ export function createBatchState({ events, late }: Trail = { events: [] }) {
       paired();
     return [
       ...(found ? [found] : []),
-      `listed=${count(listed)}, started=${count(started.size)}, captured=${count(captured)}`,
+      `listed=${count(listed)}, started=${count(started.size)}, captured=${count(captured - rejected)}${rejected ? `, rejected=${count(rejected)}` : ""}`,
       ...(changed ? [`changed=${changed}`] : []),
       `events=${joined(events) || "none"}`,
       ...(late?.length ? [`late=${joined(late)}`] : []),
@@ -358,6 +405,12 @@ export function createBatchState({ events, late }: Trail = { events: [] }) {
     get handed() {
       return handed;
     },
+    get rejected() {
+      return rejected;
+    },
+    get awaitsRejection() {
+      return awaitsRejection();
+    },
     get settled() {
       return captured === handed && status() === "ready";
     },
@@ -385,7 +438,7 @@ export function createBatchState({ events, late }: Trail = { events: [] }) {
     nextStep(stepId: number) {
       if (phase !== "closed" || !started.size || stepId !== step! + 1) return;
       const found = issue();
-      if (!found) return createBatchState({ events, late });
+      if (!found) return createBatchState(toolNames, { events, late });
       if (found === "missing-callbacks" && started.size >= (listed ?? 0)) {
         step = stepId;
         followed = true;
@@ -394,7 +447,10 @@ export function createBatchState({ events, late }: Trail = { events: [] }) {
     // Without starts for the handed-off calls, a start can be one of theirs.
     canHold: (tool: ToolCall) =>
       isCustomMcp(tool) && (!handed || started.size > 0),
-    noteCall: () => note("call"),
+    noteCall(repeated = false) {
+      note("call");
+      exact &&= !repeated;
+    },
     hasMarker: (id: string) => started.has(id),
     hasPendingMcp,
     extendMcpWait() {
@@ -410,29 +466,42 @@ export function createBatchState({ events, late }: Trail = { events: [] }) {
       note("call");
       needsStarts ||= needsStart;
       captured++;
+      exact &&= stepOpen && id !== undefined && started.has(id);
       if (id) callbacks.set(id, { wireName, args });
     },
-    observe(update: InteractionUpdate) {
+    observe(update: InteractionUpdate, seenId = false) {
       switch (update.type) {
         case "partial-tool-call":
           return note("partial");
-        case "tool-call-completed":
-          return note("done");
-        case "model-call-completed":
+        case "tool-call-completed": {
+          const { callId, toolCall, modelCallId } = update;
+          if (rejects(callId, toolCall, modelCallId)) return note("rejected");
+          exact &&= !started.has(callId);
+          return note(
+            toolCall?.type === "mcp" && toolCall.result?.status === "error"
+              ? "failed"
+              : "done",
+          );
+        }
+        case "model-call-completed": {
           note("usage");
           completionId = sameId(completionId, update.modelCallId);
           stepCompletionId = sameId(stepCompletionId, update.modelCallId);
           if (phase === "open") phase = "reported";
+          stepOpen = false;
           return;
+        }
         case "step-started":
           return startStep(update.stepId);
         case "step-completed":
+          stepOpen = false;
           return endStep(update.stepId);
         case "tool-requests-listed":
           return list(update.callCount);
         case "tool-call-started": {
           const { callId, toolCall, modelCallId } = update;
           note(toolCall?.type === "mcp" ? "mcp" : "start");
+          exact &&= !seenId;
           markerId = sameId(markerId, modelCallId);
           const previous = started.get(callId);
           if (previous && !isDeepStrictEqual(previous, toolCall))

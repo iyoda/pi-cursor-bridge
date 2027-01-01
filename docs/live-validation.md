@@ -123,11 +123,11 @@ For an explicitly approved comparison, allow up to four bridge sends per build: 
 
 Record SDK import and package discovery separately from authenticated inference. For each live attempt, record completion status, time to first text (or unavailable), whether cancellation was acknowledged, tool execution count, and any SDK-reported usage. Mark missing usage rather than substituting estimates, and do not infer billed cost from these counters. Keep the existing pin if either build fails the comparison or if the comparison has not been run.
 
-## Comparing one tool round trip
+## Checking one tool round trip
 
-Build from the lockfile. Rehearse without credentials using `node scripts/tool-roundtrip.mjs --rehearse baseline`, then repeat with `park`. The modes are independent. `baseline` requires two SDK sends and a confirmed cancellation; `park` requires one SDK send and a matching Pi tool-result callback. Each checks exactly one Pi execution and the exact marker. The probe prints numeric summaries rather than raw events.
+Build from the lockfile. Rehearse without credentials using `node scripts/tool-roundtrip.mjs --rehearse baseline`. It requires two SDK sends and a confirmed cancellation and checks exactly one Pi execution and the exact marker. The probe prints numeric summaries rather than raw events.
 
-For a separately approved comparison under the billing and isolation conditions above, replace `--rehearse` with `--live` once per arm (at most three total bridge sends). Stop on any failure. A single send can contain several model calls. Do not enable the parked mode for tools with side effects or assume that an aborted continuation undoes the Pi operation.
+For a separately approved live run under the billing and isolation conditions above, replace `--rehearse` with `--live` once (at most two bridge sends). Stop on any failure. A single send can contain several model calls.
 
 ## Comparing two dependent tools and cost
 
@@ -157,7 +157,7 @@ Replace `--rehearse` with `--live` for **one arm at a time** in the order above.
 
 ## Run capacity regressions (offline)
 
-Run `npm test -- park-loop continuation-lifecycle config.test batch-state tool-batches park-compaction context-usage rollover-recovery`. The registered extension uses real Pi with a mock SDK, retry enabled and no tool I/O. Batches of 2, 6, 6, 12 and 10 switch Runs after 36, followed by 15 more calls. A separate case staggers 64 callbacks over more than 64 event-loop turns. In the overflow case, after 14 successful operations a batch of 51 must yield zero new executions and no retry. The provider tests also cover out-of-order results, optional caps, disabled rollover and the old 0.2.4 settings.
+Run `npm test -- park-loop continuation-lifecycle config.test batch-state tool-batches park-compaction context-usage rollover-recovery`. The registered extension uses real Pi with a mock SDK, retry enabled and no tool I/O. Batches of 2, 6, 6, 12 and 10 switch Runs after 36, followed by 15 more calls. A separate case staggers 64 callbacks over more than 64 event-loop turns. In the overflow case, after 14 successful operations a batch of 51 must yield zero new executions and no retry. The provider tests also cover out-of-order results and disabled rollover.
 
 `tool-batches` injects top-level counts through the SDK interaction schema. Delay the final start marker and callback together by 25 ms; 2, 12, 32 and 64 calls must arrive intact. If the 33rd is missing or 65 are announced, Pi must execute none of that batch. Check that repeated usage events are counted once: with 14 calls completed before a rejected batch of 51, both the failing Pi reply and attempt metrics report 206 synthetic tokens, not zero. Test overlapping steps, contradictory counts and terminal responses without callbacks. Compaction also covers 32 calls and 64 with steering. These mocks do not establish which notifications every live model sends.
 

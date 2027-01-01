@@ -82,7 +82,7 @@ it.each<
 ])(
   "starts a new Run when Pi compacts after %s",
   async (_, width, steered, trail, failure) => {
-    const parkLoop = createParkLoop(width > 1);
+    const parkLoop = createParkLoop();
     const compaction = createCompactionRoute();
     const events: string[] = [];
     let session: AgentSession;

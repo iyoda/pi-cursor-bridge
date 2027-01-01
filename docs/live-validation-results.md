@@ -4,7 +4,7 @@ These are point-in-time observations, not release guarantees. For today’s defa
 
 ## Coverage of the current `multi` path
 
-No new live inference was run for 0.2.7, 0.2.8 or 0.2.9. For 0.2.10, three probes checked [hidden helper calls](#hidden-helper-calls-in-tool-counts) in parallel batches of three to five on Grok. The other observations below predate at least some of the current defaults. They are not an end-to-end validation of those defaults together.
+No new live inference was run for 0.2.7, 0.2.8 or 0.2.9. For 0.2.10, three probes checked [hidden helper calls](#hidden-helper-calls-in-tool-counts) in parallel batches of three to five on Grok. For 0.2.11, probes checked [calls to unknown tools](#calls-to-unknown-tools) on Grok and [text around tool calls](#text-around-tool-calls) on `auto`. The other observations below predate at least some of the current defaults. They are not an end-to-end validation of those defaults together.
 
 | Scenario                            | Earlier live evidence                                                                                    | Offline coverage and remaining limits                                                                                                                                                                                        |
 | ----------------------------------- | -------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -36,6 +36,23 @@ The SDK reported 43,990 and 40,940 tokens for the two Runs. The helper call was 
 These two probes do not show that the model knows the tool parameters. The replay listed tool names only, the prompt named the one parameter, and in the second probe the model reported that its schema lookup was unavailable. The replay now carries the full definitions.
 
 A third probe on the same day tested that change with the same versions and model, one SDK send and no retry. The prompt described four parallel calls to two synthetic tools without naming any parameter. One tool takes an array of objects. The model used every parameter name correctly, including the nested ones. It made no hidden call, the server listed 4, and Pi executed 4 of 4 without a validation error. The SDK reported 16,897 tokens.
+
+## Calls to unknown tools
+
+**Observed 2027-01-01 (JST).** Pi 1.12.0, Cursor SDK 1.7.0, `cursor-sdk/grok-4.7-256k`, `multi` with `PI_CURSOR_SDK_MAX_ROLLOVERS=0`, bridge before the fix. Two isolated synthetic probes, one SDK send each, no retries. The prompt asked for one valid and one faulty call in the same step.
+
+| Faulty call                      | Events                          | Result                                                                                                    |
+| -------------------------------- | ------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| A tool that Pi did not offer     | `step/mcp/mcp/list:2/call/done` | No callback. An error result for the unknown tool 0.48 s after the listing. Stopped: `missing-callbacks`. |
+| A Pi tool with invalid arguments | Both calls reached the bridge   | Pi's validation error went back to the model, which finished the reply.                                   |
+
+**Passed with the fix, 2027-01-01 (JST).** Same setup, one send of the first prompt. The error for the unknown tool arrived 0.50 s after the listing, then Pi ran the valid call. The model quoted both results, including `Unknown custom tool: lookup`, and the text before the calls stayed in the reply. An unknown call alone in a step, one during Pi's execution and other models were not observed.
+
+## Text around tool calls
+
+**Observed 2027-01-01 and 2027-01-02 (JST).** Pi 1.12.0, Cursor SDK 1.7.0, `cursor-sdk/auto`, `multi` with `PI_CURSOR_SDK_MAX_ROLLOVERS=0`. Six isolated synthetic probes, one SDK send each, no retries. All ended normally.
+
+`auto` never wrote text or thinking while a call waited, even when the prompt asked for it. In one of the six, the probe itself inserted a text while the call waited. Pi showed it before the real answer, with a blank line between them. After two parallel calls, an answer requested as JSON only arrived as valid JSON. Other models were not observed.
 
 ## Reported rollover prefix (not a live probe)
 

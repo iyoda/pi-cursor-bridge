@@ -1,7 +1,4 @@
-import {
-  registerContextEstimate,
-  registerContextUsage,
-} from "./context-usage.js";
+import { registerContextUsage } from "./context-usage.js";
 import { createCompactionRoute } from "./compaction.js";
 import { readConfig } from "./config.js";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -16,7 +13,6 @@ import { createTextReuse } from "./text-reuse.js";
 import { createTraceSink } from "./trace-sink.js";
 
 export default function cursorSdkExtension(pi: ExtensionAPI): void {
-  registerContextEstimate(pi);
   const invalid: string[] = [];
   const unknown: string[] = [];
   const config = readConfig(
@@ -47,9 +43,7 @@ export default function cursorSdkExtension(pi: ExtensionAPI): void {
     ? createTextReuse(config.textAgentIdleMs)
     : undefined;
   const parkLoop =
-    config.parkTool === "0"
-      ? undefined
-      : createParkLoop(config.parkTool === "multi", config.maxRollovers);
+    config.parkTool === "0" ? undefined : createParkLoop(config.maxRollovers);
   if (parkLoop) {
     pi.on("before_agent_start", parkLoop.beginPrompt);
     pi.on("agent_end", parkLoop.clear);
@@ -106,7 +100,6 @@ export default function cursorSdkExtension(pi: ExtensionAPI): void {
         runCompletion(
           {
             ...request,
-            cleanupTimeoutMs: config.cleanupTimeoutMs,
             captureLimits: config,
           },
           {

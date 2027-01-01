@@ -15,7 +15,6 @@ const parked = (reason: RunEnding["reason"], detail?: string) =>
 
 export function openRun(
   request: CompletionRequest,
-  multi: boolean,
   complete: Complete,
 ): CursorRun {
   const controller = new AbortController();
@@ -40,15 +39,12 @@ export function openRun(
   serve(request);
 
   const park: ParkClient = {
-    multi,
     invalidate(limit, reason, detail) {
       if (controller.signal.aborted) return;
       let error = interrupted();
       if (limit) {
-        const { setting, maximum } = limit;
-        const scope = setting === "MAX_BATCH" ? "batch" : "Run";
         error = new Error(
-          `Cursor tool limit exceeded (PI_CURSOR_SDK_${setting}=${maximum}, at least ${maximum + 1} requested in this ${scope}); batch withheld, automatic replay suppressed. Check completed tools before continuing.`,
+          `Cursor tool limit exceeded (PI_CURSOR_SDK_MAX_CALLS=${limit}, at least ${limit + 1} requested in this Run); batch withheld, automatic replay suppressed. Check completed tools before continuing.`,
         );
         ending ??= {
           by: "limit",
@@ -86,7 +82,7 @@ export function openRun(
     pause(calls, text, due) {
       controller.signal.throwIfAborted();
       waiting = true;
-      turn.resolve({ calls: [...calls], text, rolloverDue: multi && due });
+      turn.resolve({ calls: [...calls], text, rolloverDue: due });
       return results.promise;
     },
   };
@@ -96,7 +92,8 @@ export function openRun(
         ...request,
         signal: controller.signal,
         park,
-        onDelta: (event, signal) => target.onDelta?.(event, signal),
+        onDelta: (...args) => target.onDelta?.(...args),
+        showHeld: (...args) => target.showHeld?.(...args),
       }),
     )
     .finally(() => {

@@ -152,7 +152,7 @@ describe("finished runs", () => {
     ],
   ])("keeps the answer when %s", async (_label, script) => {
     const sdk = hello(script);
-    const reply = await complete(sdk, { cleanupTimeoutMs: 20 });
+    const reply = await complete(sdk);
     expect(reply).toEqual({ calls: [], text: "hello", usage });
     expect(await removed(sdk)).toBe(true);
   });
@@ -493,9 +493,7 @@ describe("failed runs", () => {
         read(turn);
         return turn.start("id");
       }, script);
-      const error = await failure(
-        complete(sdk, { cleanupTimeoutMs: 20, tools }),
-      );
+      const error = await failure(complete(sdk, { tools }));
       const cwd = sdk.agents[0]!.local!.cwd!;
       expect(error).toBeInstanceOf(AggregateError);
       expect(error.errors).toMatchObject([{ message: detail }]);
@@ -510,6 +508,24 @@ describe("failed runs", () => {
       expect(await removed(sdk)).toBe(!retained);
     },
   );
+
+  it("waits five seconds for a cancel that never ends", async () => {
+    let cancelledAt = 0;
+    const sdk = capturing(
+      (turn) => {
+        read(turn);
+        return turn.start("id");
+      },
+      {
+        cancel() {
+          cancelledAt = performance.now();
+          return never();
+        },
+      },
+    );
+    await failure(complete(sdk, { tools }));
+    expect(performance.now() - cancelledAt).toBeCloseTo(5000);
+  });
 
   it("keeps the cleanup failure on the run error when cancellation also fails", async () => {
     const sdk = hello({

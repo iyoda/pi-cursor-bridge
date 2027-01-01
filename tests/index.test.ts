@@ -148,11 +148,7 @@ describe("registration", () => {
       const { fire } = load(settings);
       const notify = vi.fn();
       const start = (mode: string, reason: string, hasUI = true) =>
-        fire(
-          "session_start",
-          { reason },
-          { mode, hasUI, ui: { notify, setStatus() {} } },
-        );
+        fire("session_start", { reason }, { mode, hasUI, ui: { notify } });
       for (const mode of ["rpc", "json", "print"]) await start(mode, "startup");
       await start("tui", "startup", false);
       for (const reason of ["resume", "new", "fork"])
@@ -167,8 +163,8 @@ describe("registration", () => {
   it.each([
     [undefined, "Request independent calls together"],
     ["multi", "Request independent calls together"],
-    ["1", "Request at most one tool"],
     ["0", "Tools are capture-only"],
+    ["1", "Tools are capture-only"],
     ["unknown", "Tools are capture-only"],
   ])("selects the tool handoff at startup (flag %s)", async (flag, note) => {
     const sdk = stubSdk();

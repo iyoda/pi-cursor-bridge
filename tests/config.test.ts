@@ -35,13 +35,10 @@ it("uses a frozen snapshot of only supported settings", () => {
     splitUsage: true,
     textAgentIdleMs: 300000,
     toolResultLimit: 4096,
-    maxBatch: null,
     rolloverAt: 32,
     maxCalls: 64,
     maxRollovers: 3,
-    preambleQuietMs: 1000,
     mcpWaitMs: 6000,
-    cleanupTimeoutMs: 5000,
   });
 });
 
@@ -50,11 +47,8 @@ it.each([
   ["TOOL_RESULT_LIMIT", "toolResultLimit", 1024, 262144],
   ["MAX_CALLS", "maxCalls", 1, 64, 32],
   ["MAX_ROLLOVERS", "maxRollovers", 0, 16],
-  ["MAX_BATCH", "maxBatch", 1, 64, 8],
   ["ROLLOVER_AT", "rolloverAt", 1, 64],
   ["MCP_WAIT_MS", "mcpWaitMs", 250, 10000],
-  ["PREAMBLE_QUIET_MS", "preambleQuietMs", 100, 5000],
-  ["CLEANUP_TIMEOUT_MS", "cleanupTimeoutMs", 1000, 30000],
 ] as const)(
   "validates decimal %s independently",
   (name, field, min, max, fallback?: number) => {
@@ -116,18 +110,13 @@ it.each([
   [64, 32],
   [3, 2],
   [1, 1],
-])(
-  "reserves half of a %i-call Run without capping batches",
-  (maxCalls, rolloverAt) => {
-    expect(read({ MAX_CALLS: String(maxCalls) }).config).toMatchObject({
-      maxCalls,
-      rolloverAt,
-      maxBatch: null,
-    });
-  },
-);
+])("reserves half of a %i-call Run", (maxCalls, rolloverAt) => {
+  expect(read({ MAX_CALLS: String(maxCalls) }).config).toMatchObject({
+    maxCalls,
+    rolloverAt,
+  });
+});
 
-const paired = { MAX_BATCH: "8", MAX_CALLS: "32" };
 it.each<
   [
     rule: string,
@@ -158,10 +147,9 @@ it.each<
   [
     "only recognized invalid settings, with conservative fallbacks",
     {
-      PARK_TOOL: "invalid",
+      PARK_TOOL: "1",
       REUSE_TEXT_AGENT: "yes",
       TRACE: "true",
-      MAX_BATCH: "0",
       MAX_CALLS: "1e2",
       UNKNOWN: "not a setting",
     },
@@ -169,31 +157,24 @@ it.each<
       parkTool: "0",
       reuseTextAgent: false,
       trace: false,
-      maxBatch: 8,
       maxCalls: 32,
     },
-    ["MAX_BATCH", "MAX_CALLS", "PARK_TOOL", "REUSE_TEXT_AGENT", "TRACE"],
+    ["MAX_CALLS", "PARK_TOOL", "REUSE_TEXT_AGENT", "TRACE"],
   ],
   [
-    "batch and rollover settings clamped to the hard Run limit",
-    { MAX_BATCH: "16", MAX_CALLS: "3", ROLLOVER_AT: "48" },
-    { maxBatch: 3, maxCalls: 3, rolloverAt: 3 },
+    "a rollover setting clamped to the hard Run limit",
+    { MAX_CALLS: "3", ROLLOVER_AT: "48" },
+    { maxCalls: 3, rolloverAt: 3 },
   ],
   [
-    "a batch cap with the default Run limits",
-    { MAX_BATCH: "8" },
-    { maxBatch: 8, rolloverAt: 32, maxCalls: 64 },
-  ],
-  ["a full-batch reserve for paired limits", paired, { rolloverAt: 25 }],
-  [
-    "the paired-limit reserve despite an invalid override",
-    { ...paired, ROLLOVER_AT: "bad" },
-    { rolloverAt: 25 },
+    "the automatic threshold despite an invalid override",
+    { MAX_CALLS: "32", ROLLOVER_AT: "bad" },
+    { rolloverAt: 16 },
     ["ROLLOVER_AT"],
   ],
   [
-    "a rollover override of the paired-limit reserve",
-    { ...paired, ROLLOVER_AT: "30" },
+    "a rollover override of the automatic threshold",
+    { MAX_CALLS: "32", ROLLOVER_AT: "30" },
     { rolloverAt: 30 },
   ],
 ])("reads %s", (_, settings, config, invalid = []) => {

@@ -24,7 +24,6 @@ type Pi = ReturnType<typeof open>;
 type Ask = Parameters<Pi["ask"]>;
 type Settings = Parameters<typeof openChat>[1];
 
-const single = { PARK_TOOL: 1 };
 const oneCall = [[[0]]];
 const finished = ["send", "dispose"];
 const interrupted = ["send", "cancel", "dispose"];
@@ -89,7 +88,7 @@ async function exhaust({ step }: Pi, batches: number[][], answer = result) {
 describe("mismatched continuations", () => {
   type Parked = Awaited<ReturnType<typeof park>>;
   async function park(script?: Script, options?: Ask[1]) {
-    const pi = open(oneCall, single, script);
+    const pi = open(oneCall, {}, script);
     const controller = new AbortController();
     const { signal } = controller;
     const first = await pi.ask(pi.messages, { signal, ...options });
@@ -299,7 +298,7 @@ describe("mismatched continuations", () => {
         {
           async onPayload() {
             if (label.endsWith("late call"))
-              void pi.sdk.turns[0]!.call("read", {}, "late");
+              void pi.sdk.turns[0]!.call("read", {}, "call-0");
             else await cleaning.promise;
           },
         },
@@ -497,7 +496,7 @@ describe("mismatched continuations", () => {
   async function parkUnfinished(script?: Script, options?: Ask[1]) {
     const { first } = await park();
     const { finishing, textReuse } = holdReply(0);
-    const pi = open(oneCall, single, script, undefined, { textReuse });
+    const pi = open(oneCall, {}, script, undefined, { textReuse });
     const controller = new AbortController();
     const { signal } = controller;
     const opening = pi.ask(pi.messages, { signal, ...options });
@@ -763,21 +762,18 @@ describe("mismatched continuations", () => {
     expect(pi.sdk.log).toEqual(interrupted);
   });
 
-  it.each([{}, single])(
-    "continues an instruction that is followed by added tools, with %j",
-    async (settings) => {
-      const pi = open(oneCall, settings);
-      const asked = [...pi.messages, extra];
-      const first = await pi.ask(asked);
-      expect(first.stopReason).toBe("toolUse");
-      expect(pi.sdk.log).toEqual(["send"]);
-      expect(await pi.ask([...asked, first, result(0)])).toMatchObject({
-        stopReason: "stop",
-      });
-      expect(pi.answered()).toEqual([0]);
-      expect(pi.sdk.log).toEqual(finished);
-    },
-  );
+  it("continues an instruction that is followed by added tools", async () => {
+    const pi = open(oneCall);
+    const asked = [...pi.messages, extra];
+    const first = await pi.ask(asked);
+    expect(first.stopReason).toBe("toolUse");
+    expect(pi.sdk.log).toEqual(["send"]);
+    expect(await pi.ask([...asked, first, result(0)])).toMatchObject({
+      stopReason: "stop",
+    });
+    expect(pi.answered()).toEqual([0]);
+    expect(pi.sdk.log).toEqual(finished);
+  });
 
   it.each<[string, ...Ask[0]]>([
     ["nothing"],
@@ -787,7 +783,7 @@ describe("mismatched continuations", () => {
     "continues the tool results of another provider, followed by %s",
     async (_, ...update) => {
       const { first } = await park();
-      const pi = open(oneCall, single);
+      const pi = open(oneCall);
       const history: Ask[0] = [
         ...pi.messages,
         { ...first, provider: "other", model: "other" },
@@ -993,7 +989,7 @@ describe("mismatched continuations", () => {
 it.each([false, true])(
   "routes only the matching Pi delta to the SDK and returns a separate answer (error: %s)",
   async (isError) => {
-    const { step, ask, messages, received, sdk } = open(oneCall, single);
+    const { step, ask, messages, received, sdk } = open(oneCall);
     expect((await step()).stopReason).toBe("toolUse");
     expect(received).toEqual([]);
     expect(sdk.log).toEqual(["send"]);
@@ -1014,16 +1010,14 @@ it.each<[string, number[][], Settings?, Script?]>([
   [
     "a summary",
     [[0]],
-    single,
+    {},
     {
       async *stream() {
         yield { type: "summary", status: "completed" };
       },
     },
   ],
-  ["a parallel call when parking one", [[0, 1]], single],
-  ["a parallel call with the same ID", [[0, 0]], single],
-  ["a repeated ID after a resume when parking one", [[0], [0]], single],
+  ["a parallel call with the same ID", [[0, 0]]],
   ["a repeated ID after a resume", [[0], [0]]],
 ])("fails closed on %s", async (_, batches, settings, script) => {
   const { step, answered, sdk } = open([batches], settings, script);
@@ -1036,7 +1030,7 @@ it.each<[string, number[][], Settings?, Script?]>([
 });
 
 it("cancels a reserved continuation when two Pi results race", async () => {
-  const { step, ask, messages, received, sdk } = open(oneCall, single);
+  const { step, ask, messages, received, sdk } = open(oneCall);
   await step();
   messages.push(result(0));
   const hook = gate();
@@ -1052,7 +1046,7 @@ it("cancels a reserved continuation when two Pi results race", async () => {
 it.each(["aborted", "error"])(
   "keeps the owner alive when a different session is %s",
   async (stopReason) => {
-    const { step, ask, answered, sdk } = open(oneCall, single);
+    const { step, ask, answered, sdk } = open(oneCall);
     await step();
     const side = await ask([user("run the fixture")], {
       sessionId: "foreign",
@@ -1067,12 +1061,16 @@ it.each(["aborted", "error"])(
 
 it("does not dispatch a replacement if the session changes during cancellation", async () => {
   const cancelling = gate();
-  const { step, parkLoop, received, sdk } = open(oneCall, single, {
-    async cancel(turn) {
-      await cancelling.pass();
-      turn.status = "cancelled";
+  const { step, parkLoop, received, sdk } = open(
+    oneCall,
+    {},
+    {
+      async cancel(turn) {
+        await cancelling.pass();
+        turn.status = "cancelled";
+      },
     },
-  });
+  );
   await step();
   const reply = step(result(0), user("adjust"));
   await cancelling.reached;
@@ -1251,26 +1249,10 @@ describe("Run capacity", () => {
     ["32 calls", {}, [[range(32)], []], []],
     ["64 calls", {}, [[range(64)], []], []],
     [
-      "no reservation for an explicit batch cap",
-      { MAX_BATCH: 5, ROLLOVER_AT: 4, MAX_CALLS: 6 },
+      "an explicit threshold",
+      { ROLLOVER_AT: 4, MAX_CALLS: 6 },
       [[range(2), range(3, 2)], []],
       [0, 1],
-    ],
-    [
-      "the 0.2.4 reserve for paired explicit caps",
-      { MAX_BATCH: 8, MAX_CALLS: 32 },
-      [
-        [
-          range(2),
-          range(4, 2),
-          range(6, 6),
-          range(4, 12),
-          range(8, 16),
-          range(5, 24),
-        ],
-        [range(4, 29)],
-      ],
-      [...range(24), ...range(4, 29)],
     ],
     [
       "room for the next batch under a small Run cap",
@@ -1399,21 +1381,7 @@ describe("Run capacity", () => {
       { MAX_CALLS: 1 },
       [[[0]], [[1]], [[2]], [[3]]],
       [4],
-      "PI_CURSOR_SDK_MAX_CALLS=1",
-    ],
-    [
-      "a batch over its cap",
-      { MAX_BATCH: 1 },
-      [[]],
-      [0, 1],
-      "PI_CURSOR_SDK_MAX_BATCH=1, at least 2 requested in this batch",
-    ],
-    [
-      "a later batch over its cap",
-      { MAX_BATCH: 2 },
-      [[[0]]],
-      [1, 2, 3],
-      "PI_CURSOR_SDK_MAX_BATCH=2",
+      "PI_CURSOR_SDK_MAX_CALLS=1, at least 2 requested in this Run",
     ],
   ])("withholds %s", async (_, settings, runs, excess, message) => {
     const last = runs.at(-1)!;
@@ -1427,7 +1395,7 @@ describe("Run capacity", () => {
   });
 
   it("does not add capacity settings to the model prompt", async () => {
-    const custom = { MAX_BATCH: 9, ROLLOVER_AT: 17, MAX_CALLS: 40 };
+    const custom = { ROLLOVER_AT: 17, MAX_CALLS: 40 };
     const [standard, changed] = [open(oneCall), open(oneCall, custom)];
     for (const pi of [standard, changed]) await exhaust(pi, [[0]]);
     const prompts = ({ sdk }: Pi) => sdk.turns.map(({ prompt }) => prompt);
@@ -1446,7 +1414,10 @@ describe("usage of retired Runs", () => {
   ];
 
   it("counts each model call once and adds the final Run totals", async () => {
-    const { step, usages } = open([[[0], [1]]], { MAX_CALLS: 2, MAX_BATCH: 1 });
+    const { step, usages } = open([[[0], [1]]], {
+      MAX_CALLS: 2,
+      ROLLOVER_AT: 2,
+    });
     expect((await step()).usage.totalTokens).toBe(0);
     expect((await step(result(0))).usage.totalTokens).toBe(0);
     expect((await step(result(1))).usage).toMatchObject({

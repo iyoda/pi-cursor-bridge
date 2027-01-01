@@ -129,11 +129,21 @@ export function* trail(
   const numbers = { start: 0, call: 0 };
   const update = (value: object) => ({ update: value as InteractionUpdate });
   for (const token of text.split("/").filter(Boolean)) {
-    const [, event, id, provider = "custom-user-tools", model = "tools", arg] =
-      /^(\w+)(?::([^!@=]*))?(?:!(\w+))?(?:@(\w*))?(?:=(\d+))?$/.exec(token) ??
-      [];
+    const [
+      ,
+      event,
+      unknown,
+      id,
+      provider = "custom-user-tools",
+      model = "tools",
+      arg,
+    ] =
+      /^(\w+)(\*)?(?::([^!@=]*))?(?:!(\w+))?(?:@(\w*))?(?:=(\d+))?$/.exec(
+        token,
+      ) ?? [];
     const number = event === "call" ? "call" : "start";
-    const n = Number(arg ?? id ?? numbers[number]);
+    const completed = event === "done" || event === "failed";
+    const n = Number(arg ?? id ?? numbers[number] - (completed ? 1 : 0)) || 0;
     const callId = id && isNaN(Number(id)) ? id : `id-${id ?? n}`;
     if (event === "step")
       yield update({
@@ -154,10 +164,10 @@ export function* trail(
     else if (event === "call") {
       numbers.call++;
       yield { call: { id: id === "?" ? undefined : callId, n } };
-    } else if (event && ["mcp", "start", "done"].includes(event)) {
-      if (event !== "done") numbers.start++;
+    } else if (event && ["mcp", "start", "done", "failed"].includes(event)) {
+      if (!completed) numbers.start++;
       yield update({
-        type: event === "done" ? "tool-call-completed" : "tool-call-started",
+        type: completed ? "tool-call-completed" : "tool-call-started",
         callId,
         modelCallId: model,
         toolCall:
@@ -167,9 +177,15 @@ export function* trail(
                 type: "mcp",
                 args: {
                   providerIdentifier: provider,
-                  toolName: "observe",
+                  toolName: unknown ? "unknown" : "observe",
                   args: { n },
                 },
+                ...(event === "failed" && {
+                  result: {
+                    status: "error",
+                    error: { message: "Tool execution error" },
+                  },
+                }),
               },
       });
     } else yield { token };
@@ -408,7 +424,7 @@ export async function observeWithPi(
     grok = false,
     splitUsage = false,
     extend,
-    parkLoop = createParkLoop(true, readConfig(env).maxRollovers),
+    parkLoop = createParkLoop(readConfig(env).maxRollovers),
   }: {
     env?: Record<string, string | undefined>;
     execute?(n: number): unknown;
@@ -529,10 +545,7 @@ export function openChat(
       ]),
     ),
   );
-  const parkLoop = createParkLoop(
-    config.parkTool === "multi",
-    config.maxRollovers,
-  );
+  const parkLoop = createParkLoop(config.maxRollovers);
   const usages: Noted<"noteUsage"> = [];
   const provider = createCursorSdkRegistration({
     parkLoop,

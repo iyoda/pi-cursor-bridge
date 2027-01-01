@@ -1,4 +1,5 @@
 import {
+  type InteractionUpdate,
   type ModelSelection,
   type SdkLoginOptions,
   type SdkLoginResult,
@@ -104,29 +105,49 @@ function createReply(model: Model<Api>) {
       : never
     : never;
   const push = (event: Event) => stream.push({ ...event, partial: message });
-  let open: { kind: Block; contentIndex: number; text: string } | undefined;
+  let open:
+    | { kind: Block; contentIndex: number; text: string; announced: boolean }
+    | undefined;
   function endBlock() {
     if (!open) return;
-    const { kind, contentIndex, text } = open;
-    push({ type: `${kind}_end`, contentIndex, content: text });
+    const { kind, contentIndex, text, announced } = open;
+    if (announced) push({ type: `${kind}_end`, contentIndex, content: text });
     open = undefined;
   }
-  function append(kind: Block, delta: string) {
+  // Pi awaits its listeners for each event before it runs the next tool call, so
+  // held output goes into the message without events of its own.
+  function append(kind: Block, delta: string, held = false) {
     if (!delta) return;
     if (open?.kind !== kind) {
       endBlock();
-      open = { kind, contentIndex: content.length, text: "" };
+      open = {
+        kind,
+        contentIndex: content.length,
+        text: "",
+        announced: false,
+      };
       content.push(
         kind === "text"
           ? { type: kind, text: "" }
           : { type: kind, thinking: "" },
       );
-      push({ type: `${kind}_start`, contentIndex: open.contentIndex });
     }
-    const { contentIndex } = open;
+    const { contentIndex, announced } = open;
     const text = (open.text += delta);
     Object.assign(content[contentIndex]!, { [kind]: text });
-    push({ type: `${kind}_delta`, contentIndex, delta });
+    if (held) return;
+    open.announced = true;
+    if (!announced) push({ type: `${kind}_start`, contentIndex });
+    push({
+      type: `${kind}_delta`,
+      contentIndex,
+      delta: announced ? delta : text,
+    });
+  }
+  function show(update: InteractionUpdate, gap = "", held = false) {
+    if (update.type === "text-delta") append("text", gap + update.text, held);
+    if (update.type === "thinking-delta") append("thinking", update.text, held);
+    if (update.type === "thinking-completed") endBlock();
   }
   function call({ id, name, arguments: args }: CapturedCall) {
     const contentIndex = content.length;
@@ -151,11 +172,10 @@ function createReply(model: Model<Api>) {
   return {
     stream,
     message,
-    endBlock,
-    append,
+    show,
     textParts,
     fullText,
-    finish({ text = "", usage, calls }: CompletionResult) {
+    finish({ text = "", answered, usage, calls }: CompletionResult) {
       const streamed = fullText();
       const agrees = text.startsWith(streamed);
       if (agrees) append("text", text.slice(streamed.length));
@@ -163,7 +183,7 @@ function createReply(model: Model<Api>) {
       if (usage) addUsage(message.usage, usage);
       if (text && !agrees)
         throw new Error("Cursor final text disagreed with streamed text.");
-      if (!calls.length && !fullText().trim())
+      if (!calls.length && !answered && !fullText().trim())
         throw new Error("Cursor finished without an answer or tool call.");
       calls.forEach(call);
       return (message.stopReason = calls.length ? "toolUse" : "stop");
@@ -243,9 +263,8 @@ export function createCursorSdkProvider(
       toolNote =
         "No tools are currently available. Answer from the completed operations.";
     else if (ticket)
-      toolNote = deps.parkLoop?.multi
-        ? "Pi executes requested tools and returns their results within this run. Request independent calls together. Do not repeat completed work."
-        : "Request at most one tool. Pi executes it and returns its result in this run; then answer without another call.";
+      toolNote =
+        "Pi executes requested tools and returns their results within this run. Request independent calls together. Do not repeat completed work.";
     const instructions =
       ticket?.delta !== undefined
         ? ""
@@ -371,7 +390,8 @@ export function createCursorSdkProvider(
         signal,
         timeoutMs,
         onRunUsage: recordUsage,
-        async onDelta({ update }, sdkSignal) {
+        showHeld: (update, gap) => reply.show(update, gap, true),
+        async onDelta({ update }, sdkSignal, gap) {
           if (!acceptingDeltas) return;
           signal.throwIfAborted();
           const hook = options.onProviderStreamEvent;
@@ -382,10 +402,7 @@ export function createCursorSdkProvider(
             );
           if (!acceptingDeltas) return;
           signal.throwIfAborted();
-          if (update.type === "text-delta") reply.append("text", update.text);
-          if (update.type === "thinking-delta")
-            reply.append("thinking", update.text);
-          if (update.type === "thinking-completed") reply.endBlock();
+          reply.show(update, gap);
         },
       };
       const result = ticket

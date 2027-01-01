@@ -1,4 +1,5 @@
 import type {
+  InteractionUpdate,
   ModelSelection,
   Run,
   SDKAgent,
@@ -7,7 +8,6 @@ import type {
   TokenUsage,
 } from "@cursor/sdk";
 import type { Tool } from "@earendil-works/pi-ai";
-import type { CapacityLimit, RunCapacity } from "./run-capacity.js";
 
 export interface PromptBreakdown {
   instructionsBytes: number;
@@ -74,18 +74,13 @@ export interface CursorRun {
 }
 
 export interface ParkClient {
-  multi: boolean;
   pause(
     calls: readonly CapturedCall[],
     text: string,
     rolloverDue: boolean,
   ): Promise<SDKCustomToolResult[]>;
   readonly ending?: RunEnding;
-  invalidate(
-    limit?: CapacityLimit,
-    reason?: Invalidation,
-    detail?: string,
-  ): void;
+  invalidate(limit?: number, reason?: Invalidation, detail?: string): void;
   failPending(reason: RunLoss, usage?: TokenUsage): void;
   recordUsage(usage: TokenUsage): void;
   confirmCancellation(): void;
@@ -107,12 +102,13 @@ export interface CompletionRequest {
   tools: Tool[];
   signal?: AbortSignal;
   timeoutMs?: number;
-  cleanupTimeoutMs?: number;
-  captureLimits?: RunCapacity & { preambleQuietMs: number; mcpWaitMs?: number };
+  captureLimits?: { maxCalls: number; rolloverAt: number; mcpWaitMs: number };
   onDelta?: (
     event: Parameters<NonNullable<DeltaHandler>>[0],
     sdkSignal?: AbortSignal,
+    gap?: string,
   ) => void | Promise<void>;
+  showHeld?: (update: InteractionUpdate, gap: string) => void;
   onRunUsage?: (usage: TokenUsage) => void;
   textReuse?: { take(): AgentOwner | undefined; hold(owner: AgentOwner): void };
 }
@@ -142,6 +138,7 @@ export interface CompletionResult {
   calls: CapturedCall[];
   rolloverDue?: boolean;
   text?: string;
+  answered?: boolean;
   usage?: TokenUsage;
   lastCall?: Omit<TokenUsage, "totalTokens">;
 }

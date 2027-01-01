@@ -41,7 +41,6 @@ async function withExtension(
     REUSE_TEXT_AGENT: "1",
     SPLIT_USAGE: undefined,
     MAX_CALLS: maxCalls,
-    MAX_BATCH: undefined,
     MAX_ROLLOVERS: undefined,
     ROLLOVER_AT: undefined,
   }))

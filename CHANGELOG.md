@@ -2,12 +2,24 @@
 
 ## Unreleased
 
+- Remove `PI_CURSOR_SDK_SUMMARY_TARGET_CHARS` and `PI_CURSOR_SDK_SUMMARY_THINKING`. Pi summaries always aim for at most 6000 characters and use the Thinking level that Pi requests, as before by default.
+
+## [0.2.11]
+
+- Continue when Cursor's model calls a tool that Pi did not offer, for example after a typing error in the name. The SDK answers such a call with an error and does not pass it to the bridge, which previously waited for it, up to 6 seconds by default, and then stopped with `missing-callbacks`, without running the other calls of the batch. The other calls now run once the error arrives within that wait, if the SDK reported the whole batch in one open step with a matching count and matching IDs. Other batches with such a call still stop. The model gets the error only in the same Run: Pi's history, and so a new Run, does not contain the call. In `multi`, unknown calls count towards `PI_CURSOR_SDK_MAX_CALLS` and `PI_CURSOR_SDK_ROLLOVER_AT`. Batch errors show them as `rejected=N` and mark any other MCP call that the SDK reports as an error as `failed` instead of `done`.
+- Accept a reply whose text is interrupted by thinking. The SDK's final text then holds only the last part, and the reply ended with `Cursor final text disagreed with streamed text.`
+- Do not repeat the text from before the last tool call when Cursor's model ends without writing anything after the results. The last message then has no text, so `pi -p` prints none. If a tool call interrupted that text and Pi has not shown its end, the last message still contains the whole text.
+- Show text and thinking that Cursor sends while a tool call waits for Pi. If the model wrote more after the results, this text was lost without a message, or the reply ended with `Cursor final text disagreed with streamed text.` It now appears at the start of the next message, with a blank line before the text that follows it. If the tool call cut a text in two, the next message shows that text from its start. A hook for provider stream events still does not get this output. This applies to `multi`; cancel-and-replay still drops such text.
+- Accept a reply whose text is interrupted by a user message that Cursor adds to the Run. It ended with the same error. A blank line now separates the two texts.
 - Shorten older tool results in every full replay, including those of the current turn. Rollovers, retries and steering previously resent the results of the current turn in full. The 10 newest results, at least the newest 64 KiB, results after the second-to-last assistant message and errors stay complete. Older successful results keep at most 4 KiB instead of 16 KiB. Set `PI_CURSOR_SDK_TOOL_RESULT_LIMIT=16384` for longer excerpts, or `PI_CURSOR_SDK_TRIM_TOOL_RESULTS=0` to keep all results complete.
+- Stop instead of running a tool call again when Cursor reuses the ID of its start or callback for another request after Pi returned the result. The bridge previously compared repeated starts only while Pi was executing and paired calls with different IDs by their arguments, so the same operation could run twice. The Run now stops with `late-marker` or `late-call`. The same operation under new IDs still runs.
 - Leave `docs` out of the npm package, which unpacks to about a third less. The README links to the documents on GitHub.
 - Warn in the TUI at startup and reload when a `PI_CURSOR_SDK_*` environment variable is not a known setting, for example because of a typing error or because the setting was removed.
 - Remove `PI_CURSOR_SDK_COMPACT_TOOL_DEFINITIONS` and `PI_CURSOR_SDK_STABLE_PROMPT_PREFIX`. The replay always contains the full tool definitions, after the transcript.
 - Remove `PI_CURSOR_SDK_RUN_LIMITS`. The bridge never sends `maxTokens` to the SDK, as before with the setting off. The failure category `run-budget` is gone, because only that setting could cause it.
-- Remove `PI_CURSOR_SDK_SUMMARY_TARGET_CHARS` and `PI_CURSOR_SDK_SUMMARY_THINKING`. Pi summaries always aim for at most 6000 characters and use the Thinking level that Pi requests, as before by default.
+- Remove `PI_CURSOR_SDK_MAX_BATCH`, `PI_CURSOR_SDK_PREAMBLE_QUIET_MS` and `PI_CURSOR_SDK_CLEANUP_TIMEOUT_MS`. Their defaults now always apply. If you set both `MAX_BATCH` and `MAX_CALLS`, the bridge now switches Runs at half of `MAX_CALLS`, for example after 16 calls instead of 25 with `MAX_BATCH=8` and `MAX_CALLS=32`. Set `ROLLOVER_AT` to choose another point.
+- Remove the mode with one tool call per Run, `PI_CURSOR_SDK_PARK_TOOL=1`. The value `1` now counts as invalid and selects `0`, cancel and replay. Leave the variable unset for the default `multi`.
+- Remove the `Pi context ≈…%` and `Pi history ≈…%` estimates from the status line. After compaction, only Pi's own `?` is shown until a successful reply reports usage.
 
 ## [0.2.10]
 

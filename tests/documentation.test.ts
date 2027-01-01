@@ -20,11 +20,9 @@ it("documents every configuration default exactly once", () => {
     const label =
       key === "rolloverAt"
         ? `auto (${value})`
-        : value === null
-          ? "unset"
-          : typeof value === "boolean"
-            ? String(Number(value))
-            : String(value);
+        : typeof value === "boolean"
+          ? String(Number(value))
+          : String(value);
     return [`PI_CURSOR_SDK_${name}`, label];
   });
   expect(rows.sort()).toEqual(expected.sort());
