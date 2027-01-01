@@ -26,6 +26,7 @@ export function createToolCapture(
   const limits = request.captureLimits ?? DEFAULT_CONFIG;
   const capturedIds = new Map<string, CapturedCall>();
   const startedIds = new Set<string>();
+  const reservedIds = new Set<string>();
   const modelCalls = new Map<string, Omit<TokenUsage, "totalTokens">>();
   let accepting = true;
   let textOnly = false;
@@ -53,6 +54,10 @@ export function createToolCapture(
   let carried: boolean;
   // Held calls that were complete when their step closed.
   let verified = 0;
+  function reserveIds() {
+    for (const ids of [startedIds, capturedIds.keys()])
+      for (const id of ids) reservedIds.add(id);
+  }
   function startBatch() {
     carried = calls.length > 0 || !evidence.settled;
     if (!carried) evidence = createBatchState();
@@ -205,7 +210,9 @@ export function createToolCapture(
     }
     const limit = limitFor(1);
     const late =
-      toolCallId === undefined ? parked : capturedIds.has(toolCallId);
+      toolCallId === undefined
+        ? parked
+        : capturedIds.has(toolCallId) || reservedIds.has(toolCallId);
     if (park && (late || limit)) {
       evidence.noteCall();
       park.invalidate(late ? undefined : limit, "late-call", evidence.detail);
@@ -236,10 +243,15 @@ export function createToolCapture(
     if ((parked || carried) && update.type === "step-started") {
       const next = evidence.nextStep(update.stepId);
       if (next) {
+        reserveIds();
         evidence = next;
         verified = calls.length;
       }
     }
+    const repeated =
+      marker &&
+      reservedIds.has(update.callId) &&
+      !evidence.hasMarker(update.callId);
     const unexpected =
       marker &&
       (startedIds.has(update.callId) || !evidence.canHold(update.toolCall));
@@ -252,9 +264,13 @@ export function createToolCapture(
     else if (limit && listing && !parked && !calls.length)
       // The SDK can flush usage just after a listing.
       pendingLimit ??= setImmediate(() => park?.invalidate(limit));
-    else if (limit || (parked && (unexpected || evidence.contradictory)))
+    else if (
+      limit ||
+      repeated ||
+      (parked && (unexpected || evidence.contradictory))
+    )
       park?.invalidate(
-        limit,
+        repeated ? undefined : limit,
         marker ? "late-marker" : "late-batch",
         evidence.detail,
       );
@@ -320,6 +336,7 @@ export function createToolCapture(
         capturedIds.size >= limits.rolloverAt,
       );
       evidence.handOff();
+      reserveIds();
       executing = pending;
       pending = [];
       calls.length = verified = 0;

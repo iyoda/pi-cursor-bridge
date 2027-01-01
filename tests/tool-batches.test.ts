@@ -805,6 +805,141 @@ describe("late while Pi executes", () => {
     },
   );
 
+  it.each([
+    ["a start", "mcp/call:cb=0/&/step/mcp:0/call:cc=0", [0], "marker"],
+    [
+      "a start and its call",
+      "mcp/call:cb=0/&/step/mcp:0/call:0",
+      [0],
+      "marker",
+    ],
+    [
+      "a start beside a new call",
+      "mcp/call:cb=0/&/step/mcp:1/call:1/mcp:0/call:cc=0",
+      [0],
+      "marker",
+    ],
+    [
+      "a start with the ID of a callback",
+      "mcp/call:cb=0/&/step/mcp:cb=0/call:cc=0",
+      [0],
+      "marker",
+    ],
+    ["a callback", "mcp/call:cb=0/&/step/call:0", [0], "call"],
+    [
+      "a start from two batches before",
+      "mcp/call/&/step/mcp/call/&/step/mcp:0/call:cc=0",
+      [0, 1],
+      "marker",
+    ],
+    [
+      "a start held during execution",
+      "mcp/call/late/usage/end/step/mcp/call/usage/end/open/returned/step/mcp:1/call:cb=1",
+      [0],
+      "marker",
+    ],
+    [
+      "a callback ID as a start in an unfinished step",
+      "mcp/call:cb=0/late/list:2/open/returned/mcp:cb=0/call:cc=0",
+      [0],
+      "marker",
+    ],
+    [
+      "a start ID as a callback in an unfinished step",
+      "mcp/call:cb=0/late/list:2/open/returned/mcp:b=0/call:0",
+      [0],
+      "call",
+    ],
+    [
+      "a start ID as a callback beside a held call",
+      "mcp/call:cb=0/late/mcp/call/open/returned/mcp:b=0/call:0",
+      [0],
+      "call",
+    ],
+  ])(
+    "stops when %s repeats after the results",
+    async (_label, events, runs, reason) => {
+      const late = gate();
+      await observeWithPi(
+        {
+          wait: (turn) =>
+            turn.play(`step/${events}`, {
+              late: () => {
+                turn.batchComplete = true;
+                return late.reached;
+              },
+              open: late.open,
+              returned: async () => {
+                while (!turn.returned.length) await nextTurn();
+              },
+            }),
+        },
+        {
+          execute: () => (events.includes("late") ? late.pass() : "ok"),
+        },
+        ({ sdk, last, executed }) => {
+          expect(executed).toEqual(runs);
+          expect(sdk.count("send")).toBe(1);
+          expect(last.stopReason).toBe("error");
+          expect(last.errorMessage).toContain(`/ late-${reason})`);
+          expect(piRetries(last.errorMessage)).toBe(false);
+        },
+      );
+    },
+  );
+
+  it("names the repeat when it also exceeds the Run limit", () =>
+    observeWithPi(
+      { wait: (turn) => turn.play("step/mcp/call/&/step/mcp:0/call:cc=0") },
+      {
+        env: {
+          PI_CURSOR_SDK_MAX_CALLS: "1",
+          PI_CURSOR_SDK_MAX_ROLLOVERS: "0",
+        },
+      },
+      ({ last, executed }) => {
+        expect(executed).toEqual([0]);
+        expect(last.errorMessage).toContain("/ late-marker)");
+      },
+    ));
+
+  it("counts a repeated start once while its step is unfinished", async () => {
+    const late = gate();
+    await observeWithPi(
+      {
+        wait: (turn) =>
+          turn.play("step/mcp/call/late/mcp/open/returned/mcp:0/call", {
+            late: () => {
+              turn.batchComplete = true;
+              return late.reached;
+            },
+            open: late.open,
+            returned: async () => {
+              while (!turn.returned.length) await nextTurn();
+            },
+          }),
+      },
+      { execute: (n) => (n ? "ok" : late.pass()) },
+      ({ last, executed }) => {
+        expect(executed).toEqual([0, 1]);
+        expect(last.stopReason).toBe("stop");
+      },
+    );
+  });
+
+  it("runs the same operation again under a new ID", () =>
+    observeWithPi(
+      {
+        wait: (turn) =>
+          turn.play("step/mcp:a=0/call:cb=0/&/step/mcp:b=0/call:cc=0"),
+      },
+      {},
+      ({ last, executed }) => {
+        expect(executed).toEqual([0, 0]);
+        expect(last.stopReason).toBe("stop");
+      },
+    ));
+
   const replaced = ["send", "cancel", "dispose", "send", "dispose"];
   it.each<[string, string[], string, ((session: AgentSession) => unknown)?]>([
     ["a rollover", replaced, "stop"],
