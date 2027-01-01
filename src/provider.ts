@@ -84,6 +84,12 @@ function failureCode(error: unknown): string | undefined {
   return typeof code === "string" ? code : undefined;
 }
 
+const BLOCK_ENDS = new Set<string>([
+  "thinking-completed",
+  "tool-call-completed",
+  "user-message-appended",
+]);
+
 function createReply(model: Model<Api>) {
   const stream = createAssistantMessageEventStream();
   const message: AssistantMessage = {
@@ -390,7 +396,7 @@ export function createCursorSdkProvider(
           if (update.type === "text-delta") reply.append("text", update.text);
           if (update.type === "thinking-delta")
             reply.append("thinking", update.text);
-          if (update.type === "thinking-completed") reply.endBlock();
+          if (BLOCK_ENDS.has(update.type)) reply.endBlock();
         },
       };
       const result = ticket

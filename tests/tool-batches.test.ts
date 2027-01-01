@@ -1,4 +1,8 @@
-import { InteractionUpdateSchema, type SDKCustomToolResult } from "@cursor/sdk";
+import {
+  InteractionUpdateSchema,
+  type RunResult,
+  type SDKCustomToolResult,
+} from "@cursor/sdk";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { describe, expect, it } from "vitest";
@@ -38,13 +42,13 @@ const appended = {
   type: "user-message-appended",
   userMessage: { type: "user_message", session_id: "s", text: "u" },
 };
-const replies = ({ messages }: AgentSession) =>
+const replies = ({ messages }: AgentSession, between = "") =>
   messages.flatMap((message) =>
     message.role === "assistant"
       ? [
           message.content
-            .map((part) => (part.type === "text" ? part.text : ""))
-            .join(""),
+            .flatMap((part) => (part.type === "text" ? [part.text] : []))
+            .join(between),
         ]
       : [],
   );
@@ -1660,15 +1664,15 @@ it.each<[string, string, string, string[], string?]>([
 
 const waiting = "step/A/mcp:0/list:1/call";
 it.each<[string, string, string, string[], string?]>([
-  ["a new text follows", "B/&/done:0/usage/end/step/C", "C", ["A", "ABC"]],
+  ["a new text follows", "B/&/done:0/usage/end/step/C", "C", ["A", "AB|C"]],
   ["the text goes on", "B/&/C/done:0", "ABC", ["A", "ABC"]],
   ["it goes on like it began", "B/&/A/done:0", "ABA", ["A", "ABA"]],
   ["nothing follows", "B/&/done:0/step/think", "AB", ["A", "AB"]],
-  ["thinking is between", "think/B/&/done:0/step/C", "C", ["A", "BC"]],
-  ["thinking follows", "B/think/C/&/done:0/step/D", "D", ["A", "ABCD"]],
-  ["thinking is last", "B/think/&/done:0/step/C", "C", ["A", "ABC"]],
-  ["it has parts", "B/C/&/done:0/step/D", "D", ["A", "ABCD"]],
-  ["its first part is blank", "blank/B/&/done:0/step/C", "C", ["A", "A BC"]],
+  ["thinking is between", "think/B/&/done:0/step/C", "C", ["A", "B|C"]],
+  ["thinking follows", "B/think/C/&/done:0/step/D", "D", ["A", "AB|C|D"]],
+  ["thinking is last", "B/think/&/done:0/step/C", "C", ["A", "AB|C"]],
+  ["it has parts", "B/C/&/done:0/step/D", "D", ["A", "ABC|D"]],
+  ["its first part is blank", "blank/B/&/done:0/step/C", "C", ["A", "A B|C"]],
   ["it is blank", "blank/&/done:0/step/C", "C", ["A", "C"]],
   ["it is blank and last", "blank/&/done:0/step/think", "A ", ["A", "A "]],
   [
@@ -1687,25 +1691,25 @@ it.each<[string, string, string, string[], string?]>([
     "another call follows before the first completes",
     "B/&/mcp:1/list:1/call/C/&/done:0/done:1/step/D",
     "D",
-    ["A", "AB", "ABCD"],
+    ["A", "AB", "ABC|D"],
   ],
   [
     "it arrives at two calls",
     "B/&/done:0/usage/end/step/mcp:1/list:1/call/C/&/done:1/step/D",
     "D",
-    ["A", "AB", "CD"],
+    ["A", "AB", "C|D"],
   ],
   [
     "a user message follows",
     "B/&/done:0/usage/end/step/C/user/D",
     "D",
-    ["A", "ABCD"],
+    ["A", "AB|C|D"],
   ],
   [
     "the next answer goes on before its tool completes",
     "B/&/done:0/usage/end/step/C/mcp:1/list:1/call/&/D/done:1",
     "CD",
-    ["A", "ABC", "D"],
+    ["A", "AB|C", "D"],
     disagreed,
   ],
 ])(
@@ -1728,7 +1732,7 @@ it.each<[string, string, string, string[], string?]>([
       {},
       ({ session, last }) => {
         expect(last.errorMessage).toBe(error);
-        expect(replies(session)).toEqual(texts);
+        expect(replies(session, "|")).toEqual(texts);
       },
     );
   },
@@ -1847,18 +1851,21 @@ it.each([
   ["the user aborts", "aborted", ""],
   ["a call repeats", "error", "late-call"],
   ["the Run ends", "error", "continuation"],
+  ["the Run fails", "error", "high-load"],
 ])(
   "keeps the results if %s while held text is shown",
   async (event, stop, message) => {
     let run: Turn;
+    const failed = Promise.withResolvers<Partial<RunResult>>();
     await observeWithPi(
       {
-        wait: (turn) => {
+        wait: async (turn) => {
           run = turn;
-          return turn.play("step/A/mcp:0/list:1/call/B/&", {
+          const played = turn.play("step/A/mcp:0/list:1/call/B/&", {
             A: () => turn.text("A"),
             B: () => turn.text("B"),
           });
+          return Promise.race([played, failed.promise]);
         },
       },
       {
@@ -1873,8 +1880,16 @@ it.each([
                 if (event === "a call repeats")
                   void run.call("observe", { n: 0 }, "id-0");
                 if (event === "the Run ends") run.status = "finished";
-                if (event !== "the user aborts") return;
-                agent.abort();
+                if (event === "the Run fails")
+                  failed.resolve({
+                    status: "error",
+                    error: {
+                      code: "RESOURCE_EXHAUSTED",
+                      message: "High Load",
+                    },
+                  });
+                else if (event === "the user aborts") agent.abort();
+                else return;
                 return never();
               },
             });
@@ -1890,6 +1905,37 @@ it.each([
     );
   },
 );
+
+it("does not count the time of a hook on held text as idle time", async () => {
+  await observeWithPi(
+    {
+      wait: async (turn) => {
+        await turn.play("step/mcp:0/list:1/call/B/&/~200/done:0/step/C", {
+          B: () => turn.text("B"),
+          C: () => turn.text("C"),
+        });
+        return { result: "C" };
+      },
+    },
+    {
+      prepare({ agent }) {
+        const stream = agent.streamFunction;
+        agent.streamFunction = (model, context, options) =>
+          stream(model, context, {
+            ...options,
+            timeoutMs: 300,
+            onProviderStreamEvent(event) {
+              if ((event as { text?: string }).text === "B") return delay(200);
+            },
+          });
+      },
+    },
+    ({ session, last }) => {
+      expect(last.errorMessage).toBeUndefined();
+      expect(replies(session, "|")).toEqual(["", "B|C"]);
+    },
+  );
+});
 
 it.each(["", " "])("reports a Run that wrote only %j", async (text) => {
   await observeWithPi(

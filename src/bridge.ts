@@ -287,11 +287,14 @@ async function drive(
             : "ended",
       );
     }
-    attempt.deadline.refresh();
-    while (capture.holdsOutput) await capture.showHeld();
+    const changed = "Cursor changed while awaiting a Pi tool result.";
+    while (capture.holdsOutput) {
+      const end = await Promise.race([ended, capture.showHeld()]);
+      if (end) throw end.error ?? new Error(changed);
+    }
     signal.throwIfAborted();
-    if (run.status !== "running" || summaries.status)
-      throw new Error("Cursor changed while awaiting a Pi tool result.");
+    if (run.status !== "running" || summaries.status) throw new Error(changed);
+    attempt.deadline.refresh();
     observer.stop("park");
     capture.resume(next);
     result = await advance();
