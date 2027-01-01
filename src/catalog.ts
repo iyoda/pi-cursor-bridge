@@ -59,7 +59,7 @@ function thinkingLevel(
   return thinkingLevels.find((level) => level === value);
 }
 
-function valueOf(
+function parameterValue(
   variant: ModelVariant | undefined,
   id: string | undefined,
 ): string | undefined {
@@ -74,7 +74,7 @@ function buildItem(
     throw new Error(`Parameterized model ${item.id} has no variants`);
   }
   const detectedEffortIds = effortIds.filter((id) =>
-    item.variants?.some((variant) => valueOf(variant, id) !== undefined),
+    item.variants?.some((variant) => parameterValue(variant, id) !== undefined),
   );
   if (detectedEffortIds.length > 1) {
     throw new Error(`Ambiguous effort parameters for ${item.id}`);
@@ -83,7 +83,7 @@ function buildItem(
   const axis =
     effortId ??
     (item.variants?.some(
-      (variant) => valueOf(variant, "thinking") !== undefined,
+      (variant) => parameterValue(variant, "thinking") !== undefined,
     )
       ? "thinking"
       : undefined);
@@ -91,7 +91,7 @@ function buildItem(
     const { params } = variant;
     if (new Set(params.map((param) => param.id)).size !== params.length)
       throw new Error(`Duplicate parameter id for ${item.id}`);
-    const value = valueOf(variant, axis);
+    const value = parameterValue(variant, axis);
     if (axis && thinkingLevel(axis, value) === undefined)
       throw new Error(
         `Unsupported ${axis} parameter ${JSON.stringify(value)} for ${item.id}`,
@@ -127,7 +127,7 @@ function buildItem(
       ...blankThinkingLevels,
     };
     for (const variant of variants) {
-      const effort = valueOf(variant, axis);
+      const effort = parameterValue(variant, axis);
       const level = thinkingLevel(axis, effort);
       if (level !== undefined) {
         if (
@@ -141,11 +141,12 @@ function buildItem(
       }
     }
     const reasoning = Object.keys(entry.byThinking).length > 0;
-    const context = valueOf(representative, "context");
+    const context = parameterValue(representative, "context");
     const match = context?.match(/^(\d+(?:\.\d+)?)(k|m)$/i);
-    const fast = valueOf(representative, "fast") === "true";
+    const fast = parameterValue(representative, "fast") === "true";
     const thinking =
-      valueOf(representative, "thinking") === "true" && Boolean(effortId);
+      parameterValue(representative, "thinking") === "true" &&
+      Boolean(effortId);
     const extendedContext =
       context && !["200k", "272k", "300k"].includes(context.toLowerCase());
     let maxSuffix = "";

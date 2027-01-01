@@ -449,7 +449,7 @@ export function createToolCapture(
         throw new Error("Incomplete Cursor tool result batch.");
       startBatch();
       showHeld();
-      executing.forEach(({ resolve }, i) => resolve(values[i]!));
+      for (const [i, { resolve }] of executing.entries()) resolve(values[i]!);
       executing = [];
       if (carried) void collectBatch().catch(() => {});
     },

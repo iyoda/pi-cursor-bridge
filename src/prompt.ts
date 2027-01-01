@@ -40,7 +40,7 @@ function resultEdge(
 ) {
   let edge = "";
   for (let i = 0; i < parts.length; i++) {
-    if (i) edge = fromEnd ? "\n" + edge : edge + "\n";
+    if (i) edge = fromEnd ? `\n${edge}` : `${edge}\n`;
     const remaining = limit + 1 - edge.length;
     if (!remaining) break;
     const text = parts[fromEnd ? parts.length - 1 - i : i]!.text;
@@ -159,6 +159,9 @@ export function buildPrompt(context: TranscriptContext) {
               isError: message.isError,
             },
           ];
+        default:
+          message satisfies never;
+          return [];
       }
     }),
     tools: getCurrentTools(context.messages),

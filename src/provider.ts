@@ -1,9 +1,9 @@
-import {
-  type InteractionUpdate,
-  type ModelSelection,
-  type SdkLoginOptions,
-  type SdkLoginResult,
-  type TokenUsage,
+import type {
+  InteractionUpdate,
+  ModelSelection,
+  SdkLoginOptions,
+  SdkLoginResult,
+  TokenUsage,
 } from "@cursor/sdk";
 import {
   createAssistantMessageEventStream,
@@ -132,8 +132,8 @@ function createReply(model: Model<Api>) {
           : { type: kind, thinking: "" },
       );
     }
-    const { contentIndex, announced } = open;
-    const text = (open.text += delta);
+    open.text += delta;
+    const { contentIndex, announced, text } = open;
     Object.assign(content[contentIndex]!, { [kind]: text });
     if (held) return;
     open.announced = true;
@@ -186,7 +186,9 @@ function createReply(model: Model<Api>) {
       if (!calls.length && !answered && !fullText().trim())
         throw new Error("Cursor finished without an answer or tool call.");
       calls.forEach(call);
-      return (message.stopReason = calls.length ? "toolUse" : "stop");
+      const reason = calls.length ? "toolUse" : "stop";
+      message.stopReason = reason;
+      return reason;
     },
   };
 }
