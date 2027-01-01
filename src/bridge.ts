@@ -10,7 +10,6 @@ import {
   defaultWorkspaceRemoval,
   type WorkspaceRemovalHooks,
 } from "./agent-owner.js";
-export type { WorkspaceRemovalHooks } from "./agent-owner.js";
 import type {
   BridgeAgent,
   BridgeRun,
@@ -310,7 +309,11 @@ async function drive(
     signal.throwIfAborted();
   }
   checkBatch(result);
-  return { calls: [], text: result.result, usage: result.usage };
+  return {
+    calls: [],
+    ...capture.reply(result.result),
+    usage: result.usage,
+  };
 }
 
 function diagnose(

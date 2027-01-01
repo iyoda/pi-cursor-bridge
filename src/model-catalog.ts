@@ -6,7 +6,6 @@ import {
   catalogFromStored,
   ensureAuto,
   fallbackCatalog,
-  serializeSelections,
   type Catalog,
   type StoredCatalog,
 } from "./catalog.js";
@@ -86,7 +85,7 @@ export function createModelCatalog(source: CatalogSource) {
     const persist: StoredCatalog = {
       models: next.models,
       checkedAt: Date.now(),
-      cursorSdkSelections: serializeSelections(next),
+      cursorSdkSelections: Object.fromEntries(next.entries),
       ...(!next.entries.has("auto") ? { cursorSdkAutoOmitted: true } : {}),
     };
     const published = await context.publish({

@@ -1,7 +1,4 @@
-import {
-  registerContextEstimate,
-  registerContextUsage,
-} from "./context-usage.js";
+import { registerContextUsage } from "./context-usage.js";
 import { createCompactionRoute } from "./compaction.js";
 import { readConfig } from "./config.js";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -15,7 +12,6 @@ import { createParkLoop } from "./park-loop.js";
 import { createTraceSink } from "./trace-sink.js";
 
 export default function cursorSdkExtension(pi: ExtensionAPI): void {
-  registerContextEstimate(pi);
   const invalid: string[] = [];
   const unknown: string[] = [];
   const config = readConfig(

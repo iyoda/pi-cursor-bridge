@@ -1,5 +1,4 @@
 import { createBatchState, type CallbackWait } from "./batch-state.js";
-import { exceedsCapacity, rolloverDue } from "./run-capacity.js";
 import { DEFAULT_CONFIG } from "./config.js";
 import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
@@ -16,6 +15,18 @@ const QUEUED_CAPTURE_TURNS = 8;
 const QUEUED_CAPTURE_LIMIT = 64;
 const BATCH_GRACE_MS = 250;
 const PREAMBLE_QUIET_MS = 1000;
+// Pi joins text blocks without a separator, for example for `/copy`.
+const TEXT_GAP = "\n\n";
+const TEXT_BREAKS = new Set<InteractionUpdate["type"]>([
+  "thinking-delta",
+  "tool-call-completed",
+  "user-message-appended",
+]);
+const HELD = new Set<InteractionUpdate["type"]>([
+  ...TEXT_BREAKS,
+  "text-delta",
+  "thinking-completed",
+]);
 
 export function createToolCapture(
   request: CompletionRequest,
@@ -25,8 +36,12 @@ export function createToolCapture(
 ) {
   const { park } = request;
   const limits = request.captureLimits ?? DEFAULT_CONFIG;
+  const wireNames = sdkToolNames(request.tools);
+  const offered = new Set(wireNames);
   const capturedIds = new Map<string, CapturedCall>();
   const startedIds = new Set<string>();
+  const completedIds = new Set<string>();
+  const reservedIds = new Set<string>();
   const modelCalls = new Map<string, Omit<TokenUsage, "totalTokens">>();
   let accepting = true;
   let textOnly = false;
@@ -44,9 +59,20 @@ export function createToolCapture(
   let pending: PromiseWithResolvers<SDKCustomToolResult>[] = [];
   let executing: typeof pending = [];
   let handoff: PromiseWithResolvers<undefined>;
-  let evidence = createBatchState();
+  let evidence = createBatchState(offered);
   let wait: { start: number; result?: CallbackWait } | undefined;
   let preamble: string;
+  // The SDK's final text holds only what follows the last of TEXT_BREAKS.
+  let earlierText: string;
+  // If the model writes nothing after the tool results, the SDK's final text is
+  // the last text before them, which an earlier message showed.
+  let lastText = "";
+  let lastTextEnded = false;
+  // Like lastText, but with text that Pi did not get.
+  let sdkText = "";
+  const held: InteractionUpdate[] = [];
+  let needsGap: boolean;
+  let textSplit: boolean;
   let preambleOpen: boolean;
   let sawOutput: boolean;
   let collecting: boolean;
@@ -54,27 +80,32 @@ export function createToolCapture(
   let carried: boolean;
   // Held calls that were complete when their step closed.
   let verified = 0;
+  let rejected = 0;
+  function reserveIds() {
+    for (const ids of [startedIds, capturedIds.keys()])
+      for (const id of ids) reservedIds.add(id);
+  }
   function startBatch() {
     carried = calls.length > 0 || !evidence.settled;
-    if (!carried) evidence = createBatchState();
+    if (!carried) evidence = createBatchState(offered);
     handoff = Promise.withResolvers();
     wait = undefined;
-    preamble = "";
+    preamble = earlierText = "";
+    textSplit = needsGap = false;
     preambleOpen = !carried;
     sawOutput = collecting = parked = false;
   }
   startBatch();
 
   const open = () => accepting && !signal.aborted;
-  const limitFor = (added = 0) =>
-    exceedsCapacity(
-      limits,
-      capturedIds.size - calls.length,
-      Math.max(
-        verified + evidence.announced - evidence.handed,
-        calls.length + added,
-      ),
+  function limitFor(added = 0): number | undefined {
+    const width = Math.max(
+      verified + evidence.announced - evidence.handed,
+      calls.length + added,
     );
+    if (capturedIds.size + rejected - calls.length + width > limits.maxCalls)
+      return limits.maxCalls;
+  }
   const needsGrace = (state = evidence.status()) =>
     state === "missing" || (state === "ready" && evidence.narrowed);
   function wakeIfSettled(state = evidence.status()) {
@@ -156,7 +187,7 @@ export function createToolCapture(
     const extended = left(limits.mcpWaitMs);
     if (
       open() &&
-      park &&
+      (park || evidence.awaitsRejection) &&
       limits.mcpWaitMs > BATCH_GRACE_MS &&
       extended > 0 &&
       evidence.extendMcpWait()
@@ -206,8 +237,12 @@ export function createToolCapture(
       throw new Error("Cursor run is text only.");
     }
     const limit = limitFor(1);
+    const reserved = toolCallId !== undefined && reservedIds.has(toolCallId);
+    conflictingCall ||= reserved;
     const late =
-      toolCallId === undefined ? parked : capturedIds.has(toolCallId);
+      toolCallId === undefined
+        ? parked
+        : reserved || capturedIds.has(toolCallId);
     if (park && (late || limit)) {
       evidence.noteCall();
       park.invalidate(late ? undefined : limit, "late-call", evidence.detail);
@@ -216,8 +251,10 @@ export function createToolCapture(
     const id = toolCallId ?? `pi-sdk-${randomUUID()}`;
     const call = { id, name, arguments: args };
     const prior = capturedIds.get(id);
-    if (prior) conflictingCall ||= !isDeepStrictEqual(prior, call);
-    else {
+    if (prior) {
+      evidence.noteCall(true);
+      conflictingCall ||= !isDeepStrictEqual(prior, call);
+    } else {
       capturedIds.set(id, call);
       calls.push(call);
       evidence.capture(toolCallId, wireName, args, parked && !evidence.handed);
@@ -235,18 +272,33 @@ export function createToolCapture(
   function observeBatch(update: InteractionUpdate) {
     const marker = update.type === "tool-call-started";
     const listing = update.type === "tool-requests-listed";
-    if ((parked || carried) && update.type === "step-started") {
+    if (
+      (parked || carried || evidence.settled) &&
+      update.type === "step-started"
+    ) {
       const next = evidence.nextStep(update.stepId);
       if (next) {
+        reserveIds();
         evidence = next;
         verified = calls.length;
       }
     }
+    const repeated =
+      marker &&
+      reservedIds.has(update.callId) &&
+      !evidence.hasMarker(update.callId);
     const unexpected =
       marker &&
       (startedIds.has(update.callId) || !evidence.canHold(update.toolCall));
+    conflictingCall ||= repeated;
+    const seenId =
+      marker &&
+      (startedIds.has(update.callId) || completedIds.has(update.callId));
     if (marker) startedIds.add(update.callId);
-    evidence.observe(update);
+    if (update.type === "tool-call-completed") completedIds.add(update.callId);
+    const before = evidence.rejected;
+    evidence.observe(update, seenId);
+    rejected += evidence.rejected - before;
     const limit = park && (marker || listing) ? limitFor() : undefined;
     const state = evidence.status();
     if (textOnly && (marker || listing || update.type === "partial-tool-call"))
@@ -254,9 +306,13 @@ export function createToolCapture(
     else if (limit && listing && !parked && !calls.length)
       // The SDK can flush usage just after a listing.
       pendingLimit ??= setImmediate(() => park?.invalidate(limit));
-    else if (limit || (parked && (unexpected || evidence.contradictory)))
+    else if (
+      limit ||
+      repeated ||
+      (parked && (unexpected || evidence.contradictory))
+    )
       park?.invalidate(
-        limit,
+        repeated ? undefined : limit,
         marker ? "late-marker" : "late-batch",
         evidence.detail,
       );
@@ -264,6 +320,57 @@ export function createToolCapture(
     if (!collecting || !preambleOpen) return;
     if (marker) closePreamble();
     else restartQuiet();
+  }
+
+  function arrive(update: InteractionUpdate, wasHeld = false) {
+    const text =
+      update.type === "text-delta" || update.type === "thinking-delta"
+        ? update.text
+        : "";
+    let gap = "";
+    if (TEXT_BREAKS.has(update.type)) lastTextEnded = true;
+    if (update.type === "user-message-appended") needsGap = true;
+    if (text && update.type === "text-delta") {
+      if (needsGap && lastTextEnded && preamble.trim()) gap = TEXT_GAP;
+      if (text.trim()) needsGap = wasHeld;
+      if (lastTextEnded) lastText = sdkText = "";
+      lastTextEnded = false;
+      sdkText += text;
+      observer.firstText();
+    }
+    if (text) sawOutput = true;
+    if (!wasHeld) refresh();
+    return gap;
+  }
+  function accept(update: InteractionUpdate, gap: string) {
+    if (TEXT_BREAKS.has(update.type)) textSplit = true;
+    if (update.type !== "text-delta" || !update.text) return;
+    if (textSplit) earlierText = preamble + gap;
+    textSplit = false;
+    preamble += gap + update.text;
+    lastText += update.text;
+  }
+  function showHeld() {
+    for (let update of held.splice(0)) {
+      if (
+        update.type === "text-delta" &&
+        !preamble &&
+        !lastTextEnded &&
+        sdkText
+      ) {
+        if (!update.text.trim()) {
+          sdkText += update.text;
+          continue;
+        }
+        // The tool call cut this text. `pi -p` prints only the last message,
+        // so show the text from its start.
+        update = { ...update, text: sdkText + update.text };
+        lastText = sdkText = "";
+      }
+      const gap = arrive(update, true);
+      request.showHeld?.(update, gap);
+      accept(update, gap);
+    }
   }
 
   return {
@@ -284,6 +391,11 @@ export function createToolCapture(
     get preamble() {
       return preamble;
     },
+    reply(finalText = "") {
+      if (!preamble && lastText.trim() && finalText === lastText)
+        return { answered: true };
+      return { text: finalText && earlierText + finalText };
+    },
     get progress() {
       return {
         output: sawOutput,
@@ -303,7 +415,7 @@ export function createToolCapture(
     },
     restrictToText() {
       textOnly = true;
-      if (parked || calls.length || evidence.announced)
+      if (parked || calls.length || !evidence.settled)
         park?.invalidate(undefined, "summary");
     },
     get canPark() {
@@ -319,9 +431,10 @@ export function createToolCapture(
       const results = park!.pause(
         calls,
         preamble,
-        rolloverDue(limits, capturedIds.size),
+        capturedIds.size + rejected >= limits.rolloverAt,
       );
       evidence.handOff();
+      reserveIds();
       executing = pending;
       pending = [];
       calls.length = verified = 0;
@@ -335,6 +448,7 @@ export function createToolCapture(
       if (values.length !== executing.length)
         throw new Error("Incomplete Cursor tool result batch.");
       startBatch();
+      showHeld();
       executing.forEach(({ resolve }, i) => resolve(values[i]!));
       executing = [];
       if (carried) void collectBatch().catch(() => {});
@@ -350,7 +464,6 @@ export function createToolCapture(
         reject(new Error("Execution delegated to Pi; SDK run cancelled."));
     },
     tools(): Record<string, SDKCustomTool> {
-      const wireNames = sdkToolNames(request.tools);
       return Object.fromEntries(
         request.tools.map((tool, index) => [
           wireNames[index]!,
@@ -388,21 +501,19 @@ export function createToolCapture(
         observeBatch(update);
       }
       try {
-        if (!open() || !visible) return;
-        const text =
-          update.type === "text-delta" || update.type === "thinking-delta"
-            ? update.text
-            : "";
-        if (text) sawOutput = true;
-        if (text && update.type === "text-delta") observer.firstText();
-        refresh();
+        if (!open()) return;
+        if (!visible) {
+          if (HELD.has(update.type)) held.push(update);
+          return;
+        }
+        const gap = arrive(update);
         try {
-          await request.onDelta?.(event, signal);
+          await request.onDelta?.(event, signal, gap);
         } catch (error) {
           hookFailed = true;
           throw error;
         }
-        if (update.type === "text-delta") preamble += text;
+        accept(update, gap);
       } finally {
         if (!--pendingDeltas) wakePreamble();
       }

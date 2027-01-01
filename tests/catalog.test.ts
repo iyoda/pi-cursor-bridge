@@ -5,7 +5,6 @@ import {
   catalogFromStored,
   ensureAuto,
   resolveSelection,
-  serializeSelections,
   thinkingLevels,
   type Catalog,
 } from "../src/catalog.js";
@@ -293,7 +292,7 @@ describe("SDK catalog", () => {
 describe("saved catalog", () => {
   const store = (catalog: Catalog) => ({
     models: catalog.models,
-    cursorSdkSelections: serializeSelections(catalog),
+    cursorSdkSelections: Object.fromEntries(catalog.entries),
   });
   const saved = store(buildCatalog([model(), model("damaged")]));
 

@@ -189,6 +189,7 @@ it.each<
     ],
   ),
   ["another session", 0, , (receipt) => (receipt.session = "other")],
+  ["another model", 0, , ({ message }) => (message.model = "other")],
   [
     "a cloned message",
     0,
