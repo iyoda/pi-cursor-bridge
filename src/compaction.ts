@@ -4,15 +4,10 @@ import {
   getCurrentTools,
   type SimpleStreamOptions,
   type TranscriptContext,
-  type ModelThinkingLevel,
 } from "@earendil-works/pi-ai";
-import { thinkingLevels, type CatalogEntry } from "./catalog.js";
-import type { BridgeConfig } from "./config.js";
 
 // Pi gives both halves of a split summary (and their retries) the same signal.
-export function createCompactionRoute(
-  config: Pick<BridgeConfig, "summaryThinking" | "summaryTargetChars">,
-) {
+export function createCompactionRoute() {
   let signals = new WeakSet<AbortSignal>();
   // Pi does not emit session_tree after a failed or cancelled navigation.
   let branch: WeakRef<AbortSignal> | undefined;
@@ -49,14 +44,6 @@ export function createCompactionRoute(
       if (signals.has(signal)) return "compaction";
       if (branch?.deref() === signal) return "branch";
     },
-    thinking(entry: CatalogEntry | undefined, current?: ModelThinkingLevel) {
-      const limit = config.summaryThinking;
-      if (limit === "inherit" || !current || !entry?.byThinking[limit])
-        return current;
-      return thinkingLevels.indexOf(current) > thinkingLevels.indexOf(limit)
-        ? limit
-        : current;
-    },
     prompt({ messages }: TranscriptContext) {
       const [system, user] = messages;
       if (
@@ -70,11 +57,9 @@ export function createCompactionRoute(
         throw new Error(
           "Expected a text-only Pi summary request without tools.",
         );
-      const target = config.summaryTargetChars;
-      const guide = target
-        ? `\n\nAim for at most ${target} characters in the summary. Merge duplicates and condense completed work rather than appending a running log. Preserve active requirements, constraints, decisions, blockers, exact references and completed actions that must not be repeated. Prefer a complete checkpoint over meeting the target.`
-        : "";
-      return `${getCurrentSystemPrompt(messages)}\n\n${contentText(user.content)}${guide}`;
+      const guide =
+        "Aim for at most 6000 characters in the summary. Merge duplicates and condense completed work rather than appending a running log. Preserve active requirements, constraints, decisions, blockers, exact references and completed actions that must not be repeated. Prefer a complete checkpoint over meeting the target.";
+      return `${getCurrentSystemPrompt(messages)}\n\n${contentText(user.content)}\n\n${guide}`;
     },
   };
 }
