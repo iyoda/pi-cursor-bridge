@@ -44,8 +44,7 @@ export function createToolCapture(
   const completedIds = new Set<string>();
   const reservedIds = new Set<string>();
   const modelCalls = new Map<string, Omit<TokenUsage, "totalTokens">>();
-  const closing = new AbortController();
-  const live = AbortSignal.any([signal, closing.signal]);
+  let accepting = true;
   let textOnly = false;
   let resumed = false;
   let hookFailed = false;
@@ -73,6 +72,8 @@ export function createToolCapture(
   // Like lastText, but with text that Pi did not get.
   let sdkText = "";
   const held: DeltaEvent[] = [];
+  let heldShown: Promise<void> | undefined;
+  let showingHeld = false;
   let needsGap: boolean;
   let textSplit: boolean;
   let preambleOpen: boolean;
@@ -102,7 +103,7 @@ export function createToolCapture(
   startMessage();
   startBatch();
 
-  const open = () => !live.aborted;
+  const open = () => accepting && !signal.aborted;
   function limitFor(added = 0): number | undefined {
     const width = Math.max(
       verified + evidence.announced - evidence.handed,
@@ -131,6 +132,7 @@ export function createToolCapture(
     restartQuiet = () => {
       clearTimeout(timer);
       timer = setTimeout(() => {
+        if (showingHeld) return restartQuiet();
         observer.measured.quietTimeout = true;
         quiet = true;
         preambleOpen = false;
@@ -138,7 +140,7 @@ export function createToolCapture(
       }, PREAMBLE_QUIET_MS);
     };
     restartQuiet();
-    while (!closing.signal.aborted && !quiet && (preambleOpen || pendingDeltas))
+    while (accepting && !quiet && (preambleOpen || pendingDeltas))
       await new Promise<void>((resolve) => {
         wakePreamble = resolve;
       });
@@ -348,7 +350,7 @@ export function createToolCapture(
     if (text) sawOutput = true;
     refresh();
     try {
-      await request.onDelta?.(event, wasHeld ? live : signal);
+      await request.onDelta?.(event, signal);
     } catch (error) {
       hookFailed = true;
       throw error;
@@ -361,6 +363,40 @@ export function createToolCapture(
       textSplit = false;
       preamble += gap + text;
       lastText += text;
+    }
+  }
+
+  async function showHeld() {
+    showingHeld = true;
+    pendingDeltas++;
+    try {
+      for (let event of held.splice(0)) {
+        if (!open()) return;
+        const { update } = event;
+        if (
+          update.type === "text-delta" &&
+          !preamble &&
+          !lastTextEnded &&
+          sdkText
+        ) {
+          if (!update.text.trim()) {
+            sdkText += update.text;
+            continue;
+          }
+          // The tool call cut this text. `pi -p` prints only the last message,
+          // so show the text from its start.
+          event = { update: { ...update, text: sdkText + update.text } };
+          lastText = sdkText = "";
+        }
+        await deliver(event, true);
+      }
+    } catch (error) {
+      handoff.reject(error);
+      throw error;
+    } finally {
+      showingHeld = false;
+      restartQuiet();
+      if (!--pendingDeltas) wakePreamble();
     }
   }
 
@@ -432,29 +468,8 @@ export function createToolCapture(
       startMessage();
       return results;
     },
-    get holdsOutput() {
-      return held.length > 0;
-    },
-    async showNextHeld() {
-      resumed = true;
-      let event = held.shift()!;
-      const { update } = event;
-      if (
-        update.type === "text-delta" &&
-        !preamble &&
-        !lastTextEnded &&
-        sdkText
-      ) {
-        if (!update.text.trim()) {
-          sdkText += update.text;
-          return;
-        }
-        // The tool call cut this text. `pi -p` prints only the last message,
-        // so show the text from its start.
-        event = { update: { ...update, text: sdkText + update.text } };
-        lastText = sdkText = "";
-      }
-      await deliver(event, true);
+    get heldShown() {
+      return heldShown;
     },
     get resumed() {
       return resumed;
@@ -466,10 +481,12 @@ export function createToolCapture(
       startBatch();
       executing.forEach(({ resolve }, i) => resolve(values[i]!));
       executing = [];
+      heldShown = held.length ? showHeld() : undefined;
+      heldShown?.catch(() => {});
       if (carried) void collectBatch().catch(() => {});
     },
     close() {
-      closing.abort();
+      accepting = false;
       clearImmediate(pendingLimit);
       wakeBatch?.("interrupted");
       wakePreamble();
@@ -515,8 +532,15 @@ export function createToolCapture(
       }
       try {
         if (!open()) return;
-        if (visible) await deliver(event);
-        else if (HELD.has(update.type)) held.push(event);
+        if (!visible) {
+          if (HELD.has(update.type)) held.push(event);
+          return;
+        }
+        if (heldShown) {
+          await heldShown;
+          if (!open()) return;
+        }
+        await deliver(event);
       } finally {
         if (!--pendingDeltas) wakePreamble();
       }

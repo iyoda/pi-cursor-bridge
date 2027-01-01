@@ -177,10 +177,10 @@ async function waitForHook<T>(
 ) {
   try {
     return await untilAborted(
-      (async () => {
+      Promise.resolve().then(() => {
         signal.throwIfAborted();
         return run();
-      })(),
+      }),
       signal,
     );
   } finally {

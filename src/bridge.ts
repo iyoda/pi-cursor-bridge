@@ -83,7 +83,6 @@ const timedOut = ({ reason }: AbortSignal) =>
   reason instanceof Error && reason.message === COMPLETION_TIMEOUT_ERROR;
 
 const CLEANUP_TIMEOUT_MS = 5000;
-const FAILURE_WAIT_MS = 1000;
 
 function openAttempt(request: CompletionRequest, deps: CompletionDependencies) {
   const timeoutMs = request.timeoutMs ?? DEFAULT_COMPLETION_TIMEOUT_MS;
@@ -288,19 +287,8 @@ async function drive(
             : "ended",
       );
     }
-    const changed = "Cursor changed while awaiting a Pi tool result.";
-    while (capture.holdsOutput && run.status === "running") {
-      const end = await Promise.race([ended, capture.showNextHeld()]);
-      if (end) throw end.error ?? new Error(changed);
-    }
-    signal.throwIfAborted();
-    if (run.status !== "running") {
-      // The SDK sets the status before wait() settles.
-      const wait = abortAfter(FAILURE_WAIT_MS, changed, signal);
-      const end = await untilAborted(ended, wait.signal).finally(wait.clear);
-      throw end.error ?? new Error(changed);
-    }
-    if (summaries.status) throw new Error(changed);
+    if (run.status !== "running" || summaries.status)
+      throw new Error("Cursor changed while awaiting a Pi tool result.");
     attempt.deadline.refresh();
     observer.stop("park");
     capture.resume(next);
@@ -308,6 +296,7 @@ async function drive(
   }
   findings.terminal = result;
   signal.throwIfAborted();
+  if (result?.status === "finished") await capture.heldShown;
   if (calls.length) {
     await untilAborted(capture.handoff, signal);
     signal.throwIfAborted();

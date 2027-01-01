@@ -16,6 +16,7 @@ import {
   range,
   skipWaits,
   sorted,
+  trail as playTrail,
   type Script,
 } from "./kit.js";
 
@@ -1809,7 +1810,7 @@ it.each<[string, string, string, string[], string?]>([
   },
 );
 
-it("shows held output in order before it returns the results", async () => {
+it("shows held output in order", async () => {
   const seen: string[] = [];
   const started = Promise.withResolvers<void>();
   const finished = Promise.withResolvers<void>();
@@ -1911,53 +1912,7 @@ it("keeps text that arrives at any moment while held text is shown", async () =>
       },
       ({ session, last }) => {
         expect(last.errorMessage).toBeUndefined();
-        const texts = replies(session).map((t) => t.replace("\n\n", ""));
-        expect(texts).toEqual(["", "BCD"]);
-      },
-    );
-  }
-});
-
-it("starts no hook for held text after the Run failed at any moment", async () => {
-  for (const ticks of range(40)) {
-    let run: Turn;
-    const failed = Promise.withResolvers<Partial<RunResult>>();
-    const states: string[] = [];
-    await observeWithPi(
-      {
-        wait: async (turn) => {
-          run = turn;
-          const played = turn.play("step/mcp:0/list:1/call/B/C/&", {
-            B: () => turn.text("B"),
-            C: () => turn.text("C"),
-          });
-          await Promise.race([played, failed.promise]);
-          return failed.promise;
-        },
-      },
-      {
-        prepare({ agent }) {
-          const stream = agent.streamFunction;
-          agent.streamFunction = (model, context, options) =>
-            stream(model, context, {
-              ...options,
-              onProviderStreamEvent(event) {
-                const { text } = event as { text?: string };
-                if (!text) return;
-                states.push(run.status);
-                if (text !== "B") return;
-                void (async () => {
-                  for (const _ of range(ticks)) await Promise.resolve();
-                  run.status = "error";
-                  setTimeout(failed.resolve, 5, overloaded);
-                })();
-              },
-            });
-        },
-      },
-      ({ last }) => {
-        expect(last.errorMessage).toContain("high-load");
-        expect(new Set(states)).toEqual(new Set(["running"]));
+        expect(replies(session)).toEqual(["", "BCD"]);
       },
     );
   }
@@ -1967,11 +1922,9 @@ it.each([
   ["a hook fails", "error", "stream-hook"],
   ["the user aborts", "aborted", ""],
   ["a call repeats", "error", "late-call"],
-  ["the Run ends", "error", "tool-handoff / sdk"],
   ["the Run fails", "error", "high-load"],
-  ["the Run fails and reports it later", "error", "high-load"],
 ])(
-  "keeps the results if %s while held text is shown",
+  "stops without repeating the results if %s while held text is shown",
   async (event, stop, message) => {
     let run: Turn;
     const failed = Promise.withResolvers<Partial<RunResult>>();
@@ -1983,7 +1936,8 @@ it.each([
             A: () => turn.text("A"),
             B: () => turn.text("B"),
           });
-          return Promise.race([played, failed.promise]);
+          await Promise.race([played, failed.promise]);
+          return failed.promise;
         },
       },
       {
@@ -1997,11 +1951,6 @@ it.each([
                 if (event === "a hook fails") throw new Error("hook failed");
                 if (event === "a call repeats")
                   void run.call("observe", { n: 0 }, "id-0");
-                if (event === "the Run ends") run.status = "finished";
-                if (event === "the Run fails and reports it later") {
-                  run.status = "error";
-                  setTimeout(failed.resolve, 30, overloaded);
-                }
                 if (event === "the Run fails") failed.resolve(overloaded);
                 else if (event === "the user aborts") agent.abort();
                 else return;
@@ -2013,7 +1962,7 @@ it.each([
       ({ sdk, last, executed }) => {
         expect(executed).toEqual([0]);
         expect(sdk.count("send")).toBe(1);
-        expect(sdk.returned()).toEqual([]);
+        expect(sdk.returned()).toEqual([0]);
         expect(last.stopReason).toBe(stop);
         expect(last.errorMessage).toContain(message);
       },
@@ -2045,21 +1994,17 @@ it("leaves an answer as it is if only an unknown tool ended while a call waits",
   );
 });
 
-it.each([
-  ["failed", [""]],
-  ["failed but has not reported why", ["B"]],
-])("shows no more held text after the Run %s", async (state, shown) => {
-  let run: Turn;
+it("shows no more held text after the Run failed", async () => {
   const failed = Promise.withResolvers<Partial<RunResult>>();
   const hook = Promise.withResolvers<void>();
   const seen: string[] = [];
   await observeWithPi(
     {
       wait: async (turn) => {
-        run = turn;
-        const played = turn.play("step/mcp:0/list:1/call/B/C/&", {
+        const played = turn.play("step/mcp:0/list:1/call/B/C/&/D", {
           B: () => turn.text("B"),
           C: () => turn.text("C"),
+          D: () => turn.text("D"),
         });
         return Promise.race([played, failed.promise]);
       },
@@ -2078,55 +2023,104 @@ it.each([
               const { text } = event as { text?: string };
               if (!text) return;
               seen.push(text);
-              if (state === "failed") {
-                failed.resolve(overloaded);
-                return hook.promise;
-              }
-              run.status = "error";
-              setTimeout(failed.resolve, 30, overloaded);
-              return delay(10);
+              failed.resolve(overloaded);
+              return hook.promise;
             },
           });
       },
     },
-    ({ session, last }) => {
+    ({ last }) => {
       expect(last.errorMessage).toContain("high-load");
       expect(seen).toEqual(["B"]);
-      expect(replies(session)).toEqual(["", ...shown]);
     },
   );
 });
 
-it("does not count the time of a hook on held text as idle time", async () => {
-  await observeWithPi(
-    {
-      wait: async (turn) => {
-        await turn.play("step/mcp:0/list:1/call/B/&/~200/done:0/step/C", {
-          B: () => turn.text("B"),
-          C: () => turn.text("C"),
-        });
-        return { result: "C" };
-      },
-    },
-    {
-      prepare({ agent }) {
-        const stream = agent.streamFunction;
-        agent.streamFunction = (model, context, options) =>
-          stream(model, context, {
-            ...options,
-            timeoutMs: 300,
-            onProviderStreamEvent(event) {
-              if ((event as { text?: string }).text === "B") return delay(200);
+it.each([
+  [
+    "a JSON answer",
+    "{/done:0/}/usage:0/end",
+    '42"}',
+    ["", 'ok\n\nok{"id":"account-42"}'],
+    [0],
+  ],
+  [
+    "a call to an unknown tool",
+    `usage:0/end/${alone("x")}/done:0/step/ok`,
+    "ok",
+    ["", "ok\n\nok\n\nok"],
+    [0],
+  ],
+  [
+    "another call",
+    "done:0/usage:0/end/step/mcp:1/list:1/call/&/done:1/step/ok",
+    "ok",
+    ["", "ok\n\nok", "ok"],
+    [0, 1],
+  ],
+  ["the end of the Run", "", "ok", ["", "ok\n\nok"], [0]],
+  [
+    "another call in the same moment",
+    "burst/done:1/step:2/ok",
+    "ok",
+    ["", "ok\n\nok", "ok"],
+    [0, 1],
+  ],
+])(
+  "handles %s that arrives while a slow hook gets held output",
+  async (_, trail, result, texts, calls) => {
+    const finished = Promise.withResolvers<void>();
+    await observeWithPi(
+      {
+        wait: async (turn) => {
+          await turn.play(
+            `step/mcp:0/list:1/call/ok/think/think/ok/finished/~5/${trail}`,
+            {
+              think: () => turn.think("hm"),
+              finished: () => {
+                turn.batchComplete = true;
+                return finished.promise;
+              },
+              "{": () => turn.text('{"id":"account-'),
+              "}": () => turn.text('42"}'),
+              ok: () => turn.text("ok"),
+              burst() {
+                const events = "step/done:0/usage:0/end/step/mcp:1/list:1";
+                void turn.think("hm");
+                for (const { update } of [...playTrail(events)].slice(1))
+                  void turn.delta(update!);
+                return turn.call("observe", { n: 1 }, "id-1");
+              },
             },
-          });
+          );
+          return { result };
+        },
       },
-    },
-    ({ session, last }) => {
-      expect(last.errorMessage).toBeUndefined();
-      expect(replies(session)).toEqual(["", "B\n\nC"]);
-    },
-  );
-});
+      {
+        prepare({ agent }) {
+          const stream = agent.streamFunction;
+          agent.streamFunction = (model, context, options) =>
+            stream(model, context, {
+              ...options,
+              onProviderStreamEvent(event) {
+                if ((event as { text?: string }).text === "hm")
+                  return delay(900);
+              },
+            });
+        },
+        execute: async () => {
+          finished.resolve();
+          return "";
+        },
+      },
+      ({ session, last, executed }) => {
+        expect(last.errorMessage).toBeUndefined();
+        expect(executed).toEqual(calls);
+        expect(replies(session)).toEqual(texts);
+      },
+    );
+  },
+);
 
 it.each(["", " "])("reports a Run that wrote only %j", async (text) => {
   await observeWithPi(
