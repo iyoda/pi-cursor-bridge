@@ -15,6 +15,8 @@ const QUEUED_CAPTURE_TURNS = 8;
 const QUEUED_CAPTURE_LIMIT = 64;
 const BATCH_GRACE_MS = 250;
 const PREAMBLE_QUIET_MS = 1000;
+// Pi joins text blocks without a separator, for example for `/copy`.
+const TEXT_GAP = "\n\n";
 type DeltaEvent = Parameters<NonNullable<CompletionRequest["onDelta"]>>[0];
 const TEXT_BREAKS = new Set<InteractionUpdate["type"]>([
   "thinking-delta",
@@ -42,7 +44,8 @@ export function createToolCapture(
   const completedIds = new Set<string>();
   const reservedIds = new Set<string>();
   const modelCalls = new Map<string, Omit<TokenUsage, "totalTokens">>();
-  let accepting = true;
+  const closing = new AbortController();
+  const live = AbortSignal.any([signal, closing.signal]);
   let textOnly = false;
   let resumed = false;
   let hookFailed = false;
@@ -70,6 +73,7 @@ export function createToolCapture(
   // Like lastText, but with text that Pi did not get.
   let sdkText = "";
   const held: DeltaEvent[] = [];
+  let separateTexts: boolean;
   let textSplit: boolean;
   let preambleOpen: boolean;
   let sawOutput: boolean;
@@ -85,7 +89,7 @@ export function createToolCapture(
   }
   function startMessage() {
     preamble = earlierText = "";
-    textSplit = sawOutput = false;
+    textSplit = sawOutput = separateTexts = false;
   }
   function startBatch() {
     carried = calls.length > 0 || !evidence.settled;
@@ -98,7 +102,7 @@ export function createToolCapture(
   startMessage();
   startBatch();
 
-  const open = () => accepting && !signal.aborted;
+  const open = () => !live.aborted;
   function limitFor(added = 0): number | undefined {
     const width = Math.max(
       verified + evidence.announced - evidence.handed,
@@ -134,7 +138,7 @@ export function createToolCapture(
       }, PREAMBLE_QUIET_MS);
     };
     restartQuiet();
-    while (accepting && !quiet && (preambleOpen || pendingDeltas))
+    while (!closing.signal.aborted && !quiet && (preambleOpen || pendingDeltas))
       await new Promise<void>((resolve) => {
         wakePreamble = resolve;
       });
@@ -323,14 +327,19 @@ export function createToolCapture(
     else restartQuiet();
   }
 
-  async function deliver(event: DeltaEvent) {
+  async function deliver(event: DeltaEvent, stop = signal) {
     const { update } = event;
     const text =
       update.type === "text-delta" || update.type === "thinking-delta"
         ? update.text
         : "";
+    let gap = "";
     if (TEXT_BREAKS.has(update.type)) lastTextEnded = true;
     if (text && update.type === "text-delta") {
+      if (separateTexts && textSplit && preamble) {
+        gap = TEXT_GAP;
+        event = { update: { ...update, text: gap + text } };
+      }
       if (lastTextEnded) lastText = sdkText = "";
       lastTextEnded = false;
       sdkText += text;
@@ -339,16 +348,16 @@ export function createToolCapture(
     if (text) sawOutput = true;
     refresh();
     try {
-      await request.onDelta?.(event, signal);
+      await request.onDelta?.(event, stop);
     } catch (error) {
       hookFailed = true;
       throw error;
     }
     if (TEXT_BREAKS.has(update.type)) textSplit = true;
     if (text && update.type === "text-delta") {
-      if (textSplit) earlierText = preamble;
+      if (textSplit) earlierText = preamble + gap;
       textSplit = false;
-      preamble += text;
+      preamble += gap + text;
       lastText += text;
     }
   }
@@ -425,7 +434,7 @@ export function createToolCapture(
       return held.length > 0;
     },
     async showHeld() {
-      resumed = true;
+      resumed = separateTexts = true;
       for (let event; (event = held.shift());) {
         const { update } = event;
         if (
@@ -443,7 +452,7 @@ export function createToolCapture(
           event = { update: { ...update, text: sdkText + update.text } };
           lastText = sdkText = "";
         }
-        await deliver(event);
+        await deliver(event, live);
       }
     },
     get resumed() {
@@ -459,7 +468,7 @@ export function createToolCapture(
       if (carried) void collectBatch().catch(() => {});
     },
     close() {
-      accepting = false;
+      closing.abort();
       clearImmediate(pendingLimit);
       wakeBatch?.("interrupted");
       wakePreamble();

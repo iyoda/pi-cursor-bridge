@@ -42,13 +42,13 @@ const appended = {
   type: "user-message-appended",
   userMessage: { type: "user_message", session_id: "s", text: "u" },
 };
-const replies = ({ messages }: AgentSession, between = "") =>
+const replies = ({ messages }: AgentSession) =>
   messages.flatMap((message) =>
     message.role === "assistant"
       ? [
           message.content
-            .flatMap((part) => (part.type === "text" ? [part.text] : []))
-            .join(between),
+            .map((part) => (part.type === "text" ? part.text : ""))
+            .join(""),
         ]
       : [],
   );
@@ -1581,6 +1581,10 @@ it.each([
   );
 });
 
+const overloaded = {
+  status: "error" as const,
+  error: { code: "RESOURCE_EXHAUSTED", message: "High Load" },
+};
 const disagreed = "Cursor final text disagreed with streamed text.";
 it.each<[string, string, string, string[], string?]>([
   ["at the end", "step/A/lost", "A-", ["A-"]],
@@ -1664,15 +1668,20 @@ it.each<[string, string, string, string[], string?]>([
 
 const waiting = "step/A/mcp:0/list:1/call";
 it.each<[string, string, string, string[], string?]>([
-  ["a new text follows", "B/&/done:0/usage/end/step/C", "C", ["A", "AB|C"]],
+  ["a new text follows", "B/&/done:0/usage/end/step/C", "C", ["A", "AB\n\nC"]],
   ["the text goes on", "B/&/C/done:0", "ABC", ["A", "ABC"]],
   ["it goes on like it began", "B/&/A/done:0", "ABA", ["A", "ABA"]],
   ["nothing follows", "B/&/done:0/step/think", "AB", ["A", "AB"]],
-  ["thinking is between", "think/B/&/done:0/step/C", "C", ["A", "B|C"]],
-  ["thinking follows", "B/think/C/&/done:0/step/D", "D", ["A", "AB|C|D"]],
-  ["thinking is last", "B/think/&/done:0/step/C", "C", ["A", "AB|C"]],
-  ["it has parts", "B/C/&/done:0/step/D", "D", ["A", "ABC|D"]],
-  ["its first part is blank", "blank/B/&/done:0/step/C", "C", ["A", "A B|C"]],
+  ["thinking is between", "think/B/&/done:0/step/C", "C", ["A", "B\n\nC"]],
+  ["thinking follows", "B/think/C/&/done:0/step/D", "D", ["A", "AB\n\nC\n\nD"]],
+  ["thinking is last", "B/think/&/done:0/step/C", "C", ["A", "AB\n\nC"]],
+  ["it has parts", "B/C/&/done:0/step/D", "D", ["A", "ABC\n\nD"]],
+  [
+    "its first part is blank",
+    "blank/B/&/done:0/step/C",
+    "C",
+    ["A", "A B\n\nC"],
+  ],
   ["it is blank", "blank/&/done:0/step/C", "C", ["A", "C"]],
   ["it is blank and last", "blank/&/done:0/step/think", "A ", ["A", "A "]],
   [
@@ -1691,25 +1700,25 @@ it.each<[string, string, string, string[], string?]>([
     "another call follows before the first completes",
     "B/&/mcp:1/list:1/call/C/&/done:0/done:1/step/D",
     "D",
-    ["A", "AB", "ABC|D"],
+    ["A", "AB", "ABC\n\nD"],
   ],
   [
     "it arrives at two calls",
     "B/&/done:0/usage/end/step/mcp:1/list:1/call/C/&/done:1/step/D",
     "D",
-    ["A", "AB", "C|D"],
+    ["A", "AB", "C\n\nD"],
   ],
   [
     "a user message follows",
     "B/&/done:0/usage/end/step/C/user/D",
     "D",
-    ["A", "AB|C|D"],
+    ["A", "AB\n\nC\n\nD"],
   ],
   [
     "the next answer goes on before its tool completes",
     "B/&/done:0/usage/end/step/C/mcp:1/list:1/call/&/D/done:1",
     "CD",
-    ["A", "AB|C", "D"],
+    ["A", "AB\n\nC", "D"],
     disagreed,
   ],
 ])(
@@ -1732,7 +1741,11 @@ it.each<[string, string, string, string[], string?]>([
       {},
       ({ session, last }) => {
         expect(last.errorMessage).toBe(error);
-        expect(replies(session, "|")).toEqual(texts);
+        expect(replies(session)).toEqual(texts);
+        if (!error)
+          expect(session.getLastAssistantText() ?? "").toBe(
+            texts.at(-1)!.trim(),
+          );
       },
     );
   },
@@ -1791,7 +1804,7 @@ it("shows held output in order before it returns the results", async () => {
         "text-delta A",
         "thinking-delta hm",
         "thinking-delta hm",
-        "text-delta B",
+        "text-delta \n\nB",
         "execute 1",
       ]);
       const content = session.messages.flatMap((m) =>
@@ -1840,7 +1853,7 @@ it("keeps text that arrives at any moment while held text is shown", async () =>
       },
       ({ session, last }) => {
         expect(last.errorMessage).toBeUndefined();
-        expect(replies(session)).toEqual(["", "BCD"]);
+        expect(replies(session)).toEqual(["", "BC\n\nD"]);
       },
     );
   }
@@ -1850,8 +1863,9 @@ it.each([
   ["a hook fails", "error", "stream-hook"],
   ["the user aborts", "aborted", ""],
   ["a call repeats", "error", "late-call"],
-  ["the Run ends", "error", "continuation"],
+  ["the Run ends", "error", "tool-handoff / sdk"],
   ["the Run fails", "error", "high-load"],
+  ["the Run fails and reports it later", "error", "high-load"],
 ])(
   "keeps the results if %s while held text is shown",
   async (event, stop, message) => {
@@ -1880,14 +1894,11 @@ it.each([
                 if (event === "a call repeats")
                   void run.call("observe", { n: 0 }, "id-0");
                 if (event === "the Run ends") run.status = "finished";
-                if (event === "the Run fails")
-                  failed.resolve({
-                    status: "error",
-                    error: {
-                      code: "RESOURCE_EXHAUSTED",
-                      message: "High Load",
-                    },
-                  });
+                if (event === "the Run fails and reports it later") {
+                  run.status = "error";
+                  setTimeout(failed.resolve, 30, overloaded);
+                }
+                if (event === "the Run fails") failed.resolve(overloaded);
                 else if (event === "the user aborts") agent.abort();
                 else return;
                 return never();
@@ -1905,6 +1916,48 @@ it.each([
     );
   },
 );
+
+it("shows no more held text after the Run failed", async () => {
+  const failed = Promise.withResolvers<Partial<RunResult>>();
+  const hook = Promise.withResolvers<void>();
+  const seen: string[] = [];
+  await observeWithPi(
+    {
+      wait: async (turn) => {
+        const played = turn.play("step/mcp:0/list:1/call/B/C/&", {
+          B: () => turn.text("B"),
+          C: () => turn.text("C"),
+        });
+        return Promise.race([played, failed.promise]);
+      },
+      async dispose() {
+        hook.resolve();
+        await delay(20);
+      },
+    },
+    {
+      prepare({ agent }) {
+        const stream = agent.streamFunction;
+        agent.streamFunction = (model, context, options) =>
+          stream(model, context, {
+            ...options,
+            onProviderStreamEvent(event) {
+              const { text } = event as { text?: string };
+              if (!text) return;
+              seen.push(text);
+              failed.resolve(overloaded);
+              return hook.promise;
+            },
+          });
+      },
+    },
+    ({ session, last }) => {
+      expect(last.errorMessage).toContain("high-load");
+      expect(seen).toEqual(["B"]);
+      expect(replies(session)).toEqual(["", ""]);
+    },
+  );
+});
 
 it("does not count the time of a hook on held text as idle time", async () => {
   await observeWithPi(
@@ -1932,7 +1985,7 @@ it("does not count the time of a hook on held text as idle time", async () => {
     },
     ({ session, last }) => {
       expect(last.errorMessage).toBeUndefined();
-      expect(replies(session, "|")).toEqual(["", "B|C"]);
+      expect(replies(session)).toEqual(["", "B\n\nC"]);
     },
   );
 });
