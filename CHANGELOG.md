@@ -5,7 +5,7 @@
 - Remove `PI_CURSOR_SDK_SUMMARY_TARGET_CHARS` and `PI_CURSOR_SDK_SUMMARY_THINKING`. Pi summaries always aim for at most 6000 characters and use the Thinking level that Pi requests, as before by default.
 - Keep the idle text-only Agent out of requests for which Pi sets `disableContinuation`. Remove it at once when the next request does not match, for example after a change of account, instead of when that request ends. Do not reuse an Agent after a stream hook failed.
 - Reuse a text-only Agent only if the conversation that the SDK stored contains all of its answers. If the connection broke right after an answer, or the SDK could not write its state, the next turn went to an Agent that did not know that answer. Such a turn now sends the full history.
-- Report the usage of a Run that automatic compaction ends, also if the bridge cannot confirm that the Run stopped, if the compaction fails, or if the Run was lost before. The next reply that continues the work includes it once. In these three cases it was missing from the session before.
+- Keep the usage of a Run that threshold compaction ends, also if the bridge cannot confirm that the Run stopped, if the compaction fails, or if the Run was lost before. In these three cases it was missing from the session. The next reply of the session includes it once; a separate request without tools normally leaves it.
 
 ## [0.2.11]
 

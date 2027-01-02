@@ -245,9 +245,9 @@ it("counts the usage of a Run once if Pi compacts and the Run cannot be stopped"
     },
     ({ session, sdk, last }) => {
       // Pi may start to compact again after the turn.
-      expect(new Set(sdk.turns.map(kind))).toEqual(
-        new Set(["start", "summary"]),
-      );
+      const [start, ...others] = sdk.turns.map(kind);
+      expect(start).toBe("start");
+      expect(new Set(others)).toEqual(new Set(["summary"]));
       expect(last).toMatchObject({
         stopReason: "error",
         errorMessage: expect.stringContaining("(unconfirmed)"),

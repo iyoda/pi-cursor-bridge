@@ -655,33 +655,104 @@ describe("mismatched continuations", () => {
     );
 
     const answered = { stopReason: "stop", usage: { totalTokens: 56 } };
-    it.each<[string, AssistantMessage["stopReason"], number, Ask[1], Ask[2]?]>([
-      ["has no tools", "stop", 0, {}, { tools: [] }],
+    const aborted = { stopReason: "aborted", usage: { totalTokens: 101 } };
+    const failed = (totalTokens: number) => ({
+      stopReason: "error",
+      usage: { totalTokens },
+    });
+    const withUsage = { stopReason: "stop", usage: { totalTokens: 157 } };
+    it.each<[string, object, object, object, Ask[1], Ask[2]?]>([
+      ["has no tools", answered, withUsage, failed(101), {}, { tools: [] }],
       [
         "is of another session",
-        "stop",
-        0,
+        answered,
+        withUsage,
+        failed(101),
         { sessionId: "other" },
         { tools: [] },
       ],
-      ["fails at once", "aborted", 101, { signal: AbortSignal.abort() }],
+      [
+        "fails at once",
+        aborted,
+        failed(0),
+        failed(0),
+        { signal: AbortSignal.abort() },
+      ],
     ])(
       "reports the usage once beside a request during compaction that %s",
-      async (_, stopReason, taken, options, context) => {
-        for (const script of [{}, broken.unconfirmed]) {
+      async (_, aside, confirmed, unconfirmed, options, context) => {
+        for (const [script, resumed] of [
+          [{}, confirmed],
+          [broken.unconfirmed, unconfirmed],
+        ] as const) {
           const pi = await park(script);
           await pi.parkLoop.beforeCompact(threshold);
-          const aside = await pi.ask([user("aside")], options, context);
-          expect(aside.stopReason).toBe(stopReason);
-          const own = stopReason === "stop" ? 56 : 0;
-          expect(aside.usage.totalTokens).toBe(own + taken);
+          const reply = await pi.ask([user("aside")], options, context);
+          expect(reply).toMatchObject(aside);
           await pi.parkLoop.afterCompact(threshold);
-          const reply = await resume(pi, "nothing", "checkpoint");
-          const answer = reply.stopReason === "stop" ? 56 : 0;
-          expect(reply.usage.totalTokens).toBe(answer + 101 - taken);
+          expect(await resume(pi, "nothing", "checkpoint")).toMatchObject(
+            resumed,
+          );
         }
       },
     );
+
+    it.each(["no tools", "tool choice none"])(
+      "reports the usage on results that Pi returns with %s",
+      async (edit) => {
+        const pi = await park();
+        await pi.parkLoop.beforeCompact(threshold);
+        await pi.parkLoop.clear();
+        expect(await resume(pi, edit, "checkpoint")).toMatchObject(withUsage);
+        expect(await next(pi)).toMatchObject(answered);
+      },
+    );
+
+    it("reports the usage on the first of two requests, even if it fails", async () => {
+      const pi = await park();
+      await pi.parkLoop.beforeCompact(threshold);
+      await pi.parkLoop.afterCompact(threshold);
+      const signal = AbortSignal.abort();
+      const first = pi.ask([user("checkpoint"), user("first")], { signal });
+      const second = next(pi);
+      expect(await first).toMatchObject(aborted);
+      expect(await second).toMatchObject(answered);
+    });
+
+    it("reports the usage although another session has a Run", async () => {
+      const pi = open([[[0]], [[2]]]);
+      const first = await pi.ask(pi.messages);
+      await pi.parkLoop.beforeCompact(threshold);
+      await pi.parkLoop.clear();
+      const other = { sessionId: "other" };
+      const { stopReason } = await pi.ask([user("other")], other);
+      expect(stopReason).toBe("toolUse");
+      const results = [user("checkpoint"), first, result(0)];
+      expect(await pi.ask(results)).toMatchObject(failed(101));
+      expect(pi.sdk.count("cancel")).toBe(1);
+      await pi.parkLoop.clear();
+      expect(await pi.ask([user("next")])).toMatchObject(answered);
+    });
+
+    it.each<[string, object, Ask[1]?]>([
+      ["a new prompt", { stopReason: "stop", usage: { totalTokens: 258 } }],
+      [
+        "a request that fails at once",
+        { stopReason: "aborted", usage: { totalTokens: 202 } },
+        { signal: AbortSignal.abort() },
+      ],
+    ])("adds up the usage of two Runs for %s", async (_, expected, options) => {
+      const pi = open([[[0]], [[2]]]);
+      await pi.ask(pi.messages, { timeoutMs: 100 });
+      await vi.waitFor(() => expect(pi.sdk.count("dispose")).toBe(1));
+      const compacting = pi.parkLoop.beforeCompact(threshold);
+      const second = await pi.ask([user("second")]);
+      expect(second.stopReason).toBe("toolUse");
+      await compacting;
+      if (!options) await pi.parkLoop.beforeCompact(threshold);
+      expect(await pi.ask([user("next")], options)).toMatchObject(expected);
+      expect(await pi.ask([user("next")])).toMatchObject(answered);
+    });
 
     it.each(["before", "after"])(
       "reports the usage on the results that hold the Run %s they reach it",

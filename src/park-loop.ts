@@ -142,7 +142,10 @@ function matchBatch(
   return batch;
 }
 
-type Conversation = Pick<Input, "sessionId" | "model" | "context">;
+type Conversation = Pick<
+  Input,
+  "sessionId" | "model" | "context" | "onLostUsage"
+>;
 
 function answersAnotherProvider({
   model,
@@ -275,7 +278,7 @@ export function createParkLoop(maxRollovers = DEFAULT_CONFIG.maxRollovers) {
   let epoch = 0;
   let checkpoint: (Checkpoint & { ready: boolean }) | undefined;
   /** By session: usage of a Run that compaction ended, for the next Run. */
-  const owed = new Map<string, TokenUsage>();
+  const owed = new Map<string, TokenUsage[]>();
   const live = () => (chain?.run.closed ? undefined : chain);
 
   function release(owner?: Chain) {
@@ -289,10 +292,9 @@ export function createParkLoop(maxRollovers = DEFAULT_CONFIG.maxRollovers) {
     if (live()) await owner!.run.stop();
     release(owner);
   }
-  function takeOwed(sessionId = "") {
-    const usage = owed.get(sessionId);
+  function reportOwed({ sessionId = "", onLostUsage }: Conversation) {
+    for (const usage of owed.get(sessionId) ?? []) onLostUsage?.(usage);
     owed.delete(sessionId);
-    return usage;
   }
   function unclaimed() {
     if (chain?.batch && !chain.claimed && !chain.lossSettled)
@@ -410,6 +412,7 @@ export function createParkLoop(maxRollovers = DEFAULT_CONFIG.maxRollovers) {
     },
     async clearRequest(request: Conversation) {
       const { sessionId } = request;
+      reportOwed(request);
       const owner = live() ?? checkpoint;
       if (owner && sessionId && owner.sessionId !== sessionId) return;
       const parked = unclaimed();
@@ -425,7 +428,7 @@ export function createParkLoop(maxRollovers = DEFAULT_CONFIG.maxRollovers) {
         return;
       }
       await clear();
-      return takeOwed(sessionId) ?? (own ? parked?.run.takeUsage() : undefined);
+      if (own) return parked?.run.takeUsage();
     },
     async beforeCompact(event: { reason: string }) {
       const owner = chain;
@@ -439,7 +442,7 @@ export function createParkLoop(maxRollovers = DEFAULT_CONFIG.maxRollovers) {
         batch && !owner.claimed && !run.failure && run.open ? batch : undefined;
       const confirmed = await run.stop();
       const usage = parked?.run.takeUsage();
-      if (usage) owed.set(sessionId, usage);
+      if (usage) owed.set(sessionId, [...(owed.get(sessionId) ?? []), usage]);
       release(owner);
       if (epoch === generation && confirmed && resumable)
         checkpoint = {
@@ -484,15 +487,13 @@ export function createParkLoop(maxRollovers = DEFAULT_CONFIG.maxRollovers) {
         throw interrupted("unconfirmed");
       const snapshot = checkpoint?.ready ? checkpoint : undefined;
       if (snapshot) checkpoint = undefined;
-      if (
+      const outside =
         !active &&
         !snapshot &&
-        (!sessionId || !input.enabled || !replay.tools.length)
-      )
-        return;
+        (!sessionId || !input.enabled || !replay.tools.length);
+      if (!outside || (last === "toolResult" && !foreign)) reportOwed(input);
+      if (outside) return;
       checkpoint = undefined;
-      const usage = takeOwed(sessionId);
-      if (usage) input.onLostUsage?.(usage);
       const key = requestKey(input);
       if (active) {
         if (
