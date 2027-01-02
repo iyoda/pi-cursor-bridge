@@ -28,12 +28,6 @@ function singleText(content: unknown): string | undefined {
     : undefined;
 }
 
-async function discard(owner?: AgentOwner) {
-  try {
-    await owner?.dispose();
-  } catch {}
-}
-
 export function createTextReuse(idleMs = DEFAULT_CONFIG.textAgentIdleMs) {
   let idle: Entry | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -41,7 +35,16 @@ export function createTextReuse(idleMs = DEFAULT_CONFIG.textAgentIdleMs) {
   let generation = 0;
   let events = 0;
   let active = 0;
-  let retireReservation: (() => Promise<void>) | undefined;
+  let retireReservation: (() => void) | undefined;
+  /** Only a session event waits for this. The owner reports its own failures. */
+  function discard(owner?: AgentOwner) {
+    if (!owner) return;
+    const disposal = Promise.resolve()
+      .then(() => owner.dispose())
+      .catch(() => {})
+      .finally(() => disposing.delete(disposal));
+    disposing.add(disposal);
+  }
   function takeIdle() {
     clearTimeout(timer);
     timer = undefined;
@@ -53,43 +56,37 @@ export function createTextReuse(idleMs = DEFAULT_CONFIG.textAgentIdleMs) {
   function publishIdle(entry: Entry) {
     idle = entry;
     timer = setTimeout(() => {
-      if (idle === entry) void discard(takeIdle()?.owner);
+      if (idle === entry) discard(takeIdle()?.owner);
     }, idleMs);
     timer.unref();
     entry.checked = remembers(entry.owner, entry.answers).then((complete) => {
       entry.complete = complete;
-      if (complete || idle !== entry) return;
-      const disposal = discard(takeIdle()?.owner);
-      disposing.add(disposal);
-      void disposal.then(() => disposing.delete(disposal));
+      if (!complete && idle === entry) discard(takeIdle()?.owner);
     });
   }
 
-  async function invalidate() {
+  function invalidate() {
     generation++;
-    const previous = takeIdle();
-    await Promise.all([discard(previous?.owner), retireReservation?.()]);
+    discard(takeIdle()?.owner);
+    retireReservation?.();
   }
 
   /** For session events. */
   async function clear() {
     events++;
-    await Promise.all([invalidate(), ...disposing]);
+    invalidate();
+    await Promise.all(disposing);
   }
 
   function replayOnly() {
     active++;
-    const cleanup = invalidate();
+    invalidate();
     return {
       checking: undefined,
       delta: undefined,
       transport: undefined,
       async finish() {
-        try {
-          await cleanup;
-        } finally {
-          active--;
-        }
+        active--;
       },
     };
   }
@@ -148,16 +145,11 @@ export function createTextReuse(idleMs = DEFAULT_CONFIG.textAgentIdleMs) {
       const eventsBefore = events;
       let available = previous?.owner;
       let retained: AgentOwner | undefined;
-      let retirement: Promise<void> | undefined;
       const retire = () => {
-        if (available) {
-          const owner = available;
-          available = undefined;
-          retirement = discard(owner);
-        }
-        return retirement ?? Promise.resolve();
+        discard(available);
+        available = undefined;
       };
-      if (!matches) void retire();
+      if (!matches) retire();
       retireReservation = retire;
       const release = () => {
         retireReservation = undefined;
@@ -178,7 +170,7 @@ export function createTextReuse(idleMs = DEFAULT_CONFIG.textAgentIdleMs) {
                 }
                 if (events !== eventsBefore) throw new Error(INVALIDATED);
                 reuse = !!previous.complete && epoch === generation;
-                if (!reuse) void retire();
+                if (!reuse) retire();
               }
             : undefined,
         get delta() {
@@ -199,7 +191,7 @@ export function createTextReuse(idleMs = DEFAULT_CONFIG.textAgentIdleMs) {
         async finish(assistantContent?: unknown) {
           let ready = false;
           try {
-            await retire();
+            retire();
             if (!retained || !assistantContent || epoch !== generation) return;
             const history = transcript
               .append([{ role: "assistant", content: assistantContent }])
@@ -210,16 +202,14 @@ export function createTextReuse(idleMs = DEFAULT_CONFIG.textAgentIdleMs) {
             ];
             const entry: Entry = { key, owner: retained, history, answers };
             ready = true;
-            return (signal: AbortSignal): Promise<void> | undefined => {
-              if (signal.aborted || epoch !== generation) {
-                return discard(entry.owner).finally(release);
-              }
-              publishIdle(entry);
+            return (signal: AbortSignal) => {
+              if (signal.aborted || epoch !== generation) discard(entry.owner);
+              else publishIdle(entry);
               release();
             };
           } finally {
             if (!ready) {
-              await discard(retained);
+              discard(retained);
               release();
             }
           }

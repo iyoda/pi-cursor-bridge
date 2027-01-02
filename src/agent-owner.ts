@@ -27,15 +27,22 @@ function retainAgent(
   workspace: string,
   timeoutMs: number,
   removal: WorkspaceRemovalHooks,
+  trace: ReturnType<typeof createAttemptObserver>["trace"],
 ): AgentOwner {
   return {
     agent,
     workspace,
     async dispose() {
       try {
-        await disposeAgent(agent, timeoutMs);
-      } finally {
-        await removePrivateWorkspace(workspace, removal);
+        try {
+          await disposeAgent(agent, timeoutMs);
+          trace({ phase: "agent-disposed" }, true);
+        } finally {
+          await removePrivateWorkspace(workspace, removal);
+        }
+      } catch (error) {
+        trace({ phase: "cleanup-failed" }, true);
+        throw error;
       }
     },
   };
@@ -144,7 +151,9 @@ export function createRunOwner({
       if (signal.aborted) {
         cleanupDeferred = true;
         trace({ phase: "cleanup-deferred" });
-        void operation.then(onLate, () => cleanup(agent)).catch(() => {});
+        void operation
+          .then(onLate, () => cleanup(agent))
+          .catch(() => trace({ phase: "cleanup-failed" }, true));
       }
       throw error;
     }
@@ -250,7 +259,7 @@ export function createRunOwner({
     ended() {
       finished = true;
     },
-    retain: () => retainAgent(agent!, workspace!, cleanupMs, removal),
+    retain: () => retainAgent(agent!, workspace!, cleanupMs, removal, trace),
     release: () => cleanup(agent, run, !cleanupDeferred),
     get awaitingAgent() {
       return cleanupDeferred && !agent;

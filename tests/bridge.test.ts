@@ -346,6 +346,26 @@ describe("interrupted acquisition", () => {
     },
   );
 
+  it("traces a late Run that cannot be cancelled after the terminal entry", async () => {
+    const held = Promise.withResolvers<void>();
+    const noteTrace = vi.fn();
+    const sdk = hello({
+      send: () => held.promise,
+      cancel: () => Promise.reject(new Error("cancel failed")),
+    });
+    await failure(complete(sdk, { timeoutMs: 50 }, { noteTrace }));
+    expect(phases(noteTrace).at(-1)).toBe("terminal");
+    held.resolve();
+    await vi.waitFor(() =>
+      expect(phases(noteTrace).slice(-2)).toEqual([
+        "terminal",
+        "cleanup-failed",
+      ]),
+    );
+    const attempts = noteTrace.mock.calls.map(([entry]) => entry.attemptId);
+    expect(new Set(attempts).size).toBe(1);
+  });
+
   it("suppresses retries after an idle deadline while send is pending", async () => {
     const held = Promise.withResolvers<void>();
     const noteUsage = vi.fn();

@@ -109,9 +109,10 @@ export function createAttemptObserver(
   let dispatchedAt = 0;
   let firstTextMs: number | null = null;
 
-  function trace(entry: TracePhase) {
+  function trace(entry: TracePhase, late = false) {
     const { phase } = entry;
-    if (!attempt || traced.has("terminal") || traced.has(phase)) return;
+    if (!attempt || traced.has(phase) || (traced.has("terminal") && !late))
+      return;
     traced.add(phase);
     try {
       hooks.noteTrace?.({
