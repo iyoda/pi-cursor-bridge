@@ -7,6 +7,8 @@
 - Reuse a text-only Agent only if the conversation that the SDK stored contains all of its answers. If the connection broke right after an answer, or the SDK could not write its state, the next turn went to an Agent that did not know that answer. Such a turn now sends the full history.
 - Do not make a request wait until the Agent of an earlier text-only turn is disposed. A reply could end up to about six seconds late if that Agent was slow to close, for example when tools were enabled after a text-only turn. Session events, including shutdown, still wait for the disposals that are in progress when they arrive.
 - Show in the trace (`PI_CURSOR_SDK_TRACE=1`) how the disposal of an Agent that was kept for reuse ended, and a failed cleanup after a send that was still pending when the request was aborted or timed out. These entries follow `terminal`.
+- Keep the usage of a Run that threshold compaction ends, also if the bridge cannot confirm that the Run stopped, if the compaction fails, or if the Run was lost before. In these three cases it was missing from the session. The next reply of the session includes it once; a separate request without tools normally leaves it.
+- Leave a Run alone when an older request of the same session fails or is aborted. If a request without tools was still pending while a later request started a Run, its failure stopped that Run, and the tool results then ended with `no-owner`.
 
 ## [0.2.11]
 

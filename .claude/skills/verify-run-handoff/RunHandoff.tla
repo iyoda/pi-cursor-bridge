@@ -209,15 +209,13 @@ Clear(slots) ==
   /\ run' = IF chain = 0 THEN run ELSE Stop([run EXCEPT ![chain].settled = TRUE], chain)
   /\ slot' = slots /\ compacting' = StaleCompaction /\ ckpt' = NoCkpt
 
-\* respond() stops the ticket or, without one, calls clearRequest().
+\* respond() stops the Run of the ticket, if any. It leaves every other Run alone.
 HookRejects(s, aborted, retryable) ==
-  LET outside == slot[s].ticket = "outside"
-      r == IF outside THEN chain ELSE Owned(s)
+  LET r == Owned(s)
       stopped == Stop(run, r)
-      waiting == [(IF outside THEN Cleared(Stale(slot)) ELSE slot) EXCEPT ![s].aborted = aborted]
-      rejected == Reject(waiting, s, r, stopped, retryable)
-  IN /\ IF outside THEN Clear(rejected)
-        ELSE run' = stopped /\ slot' = rejected /\ UNCHANGED <<ckpt, compacting>>
+      waiting == [slot EXCEPT ![s].aborted = aborted]
+  IN /\ run' = stopped /\ slot' = Reject(waiting, s, r, stopped, retryable)
+     /\ UNCHANGED <<ckpt, compacting>>
      /\ retry' = IF retryable /\ Closed(stopped, r) THEN RetryOf(s, slot[s].old) ELSE retry
 
 \* A hook timeout has a text that Pi retries by itself.

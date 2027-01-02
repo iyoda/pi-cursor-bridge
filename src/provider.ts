@@ -317,6 +317,7 @@ export function createCursorSdkProvider(
     let turn: ReturnType<typeof openTurn> | undefined;
     let lease: ReturnType<TextReuse["begin"]> | undefined;
     let acceptingDeltas = true;
+    const recordUsage = (usage: TokenUsage) => addUsage(output.usage, usage);
     try {
       options.signal?.throwIfAborted();
       const timeoutMs = options.timeoutMs ?? DEFAULT_COMPLETION_TIMEOUT_MS;
@@ -336,7 +337,6 @@ export function createCursorSdkProvider(
         : undefined;
       const catalog = models.current();
       const selection = resolveSelection(catalog, model.id, reasoning);
-      const recordUsage = (usage: TokenUsage) => addUsage(output.usage, usage);
       let projected: { prompt: string; json?: string };
       if (summary) projected = { prompt: summary.prompt(context) };
       else {
@@ -434,11 +434,18 @@ export function createCursorSdkProvider(
       stream.push({ type: "done", reason, message: output });
     } catch (error) {
       acceptingDeltas = false;
-      const unreported = turn?.ticket
-        ? await turn.ticket.stop()
+      // A turn without a ticket owns no Run, so one that is parked now belongs to
+      // another request. Without a turn, only a summary has awaited anything.
+      const unreported = turn
+        ? await turn.ticket?.stop()
         : !summary &&
-          (await deps.parkLoop?.clearRequest({ sessionId, model, context }));
-      if (unreported) addUsage(output.usage, unreported);
+          (await deps.parkLoop?.clearRequest({
+            sessionId,
+            model,
+            context,
+            onLostUsage: recordUsage,
+          }));
+      if (unreported) recordUsage(unreported);
       await lease?.finish();
       const reason = options.signal?.aborted ? "aborted" : "error";
       const message = redact(error, apiKey);

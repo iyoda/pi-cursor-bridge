@@ -212,3 +212,48 @@ it.each<
     );
   },
 );
+
+it("counts the usage of a Run once if Pi compacts and the Run cannot be stopped", async () => {
+  const parkLoop = createParkLoop();
+  const compaction = createCompactionRoute();
+  await observeWithPi(
+    {
+      cancel() {},
+      async wait(turn) {
+        if (kind(turn) === "summary") return { result: "checkpoint" };
+        await turn.play("usage/start/call");
+      },
+    },
+    {
+      parkLoop,
+      splitUsage: true,
+      deps: { compaction },
+      session: {
+        compaction: {
+          enabled: true,
+          reserveTokens: 60000,
+          keepRecentTokens: 100,
+        },
+      },
+      extend(pi) {
+        pi.on("session_before_compact", parkLoop.beforeCompact);
+        pi.on("session_before_compact", compaction.begin);
+        pi.on("session_compact", compaction.clear);
+        pi.on("session_compact", parkLoop.afterCompact);
+      },
+      execute: () => output,
+    },
+    ({ session, sdk, last }) => {
+      // Pi may start to compact again after the turn.
+      const [start, ...others] = sdk.turns.map(kind);
+      expect(start).toBe("start");
+      expect(new Set(others)).toEqual(new Set(["summary"]));
+      expect(last).toMatchObject({
+        stopReason: "error",
+        errorMessage: expect.stringContaining("(unconfirmed)"),
+        usage: { totalTokens: 103 },
+      });
+      expect(session.getSessionStats().tokens.total).toBe(103);
+    },
+  );
+});
