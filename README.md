@@ -135,7 +135,7 @@ No credential or model migration is required. Restart Pi after updating. These d
 
 - **Tool execution:** `multi` keeps the SDK Run open while Pi handles permissions and execution. If a continuation fails, check what Pi already executed before sending another instruction. [Recovery steps](#if-continuation-is-interrupted).
 - **History:** the JSON replay retains up to 4 KiB of each older successful result. Pi keeps the original history. Disable trimming if older output must be available in full.
-- **Text only:** with no tools enabled, a compatible follow-up can reuse one idle Agent, if the SDK stored all of its answers. In a [live comparison](https://github.com/iyoda/pi-cursor-bridge/blob/master/docs/live-validation-results.md#text-only-agent-reuse-and-prompt-caching) of four turns with 0.2.11, in which every follow-up reused the Agent, this cut uncached input by 67% and raw token cost by 55%. A turn that cannot reuse it sends the full history and saves nothing. [Conditions](#text-only-agent-reuse).
+- **Text only:** with no tools enabled, a compatible follow-up can reuse one idle Agent, if the SDK stored all of its answers. In a [live comparison](https://github.com/iyoda/pi-cursor-bridge/blob/master/docs/live-validation-results.md#text-only-agent-reuse-and-prompt-caching) of four turns with 0.2.11, in which every follow-up reused the Agent, this cut uncached input by 67% and raw token cost by 55%. A turn that cannot reuse it sends the full history, so the savings can be smaller. [Conditions](#text-only-agent-reuse).
 
 To restore the previous behavior for these three settings without downgrading, start a new Pi process with:
 
