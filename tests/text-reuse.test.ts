@@ -203,6 +203,55 @@ describe("a changed second request", () => {
   });
 });
 
+it("leaves the Agent of the conversation alone when Pi opts out of continuation", async () => {
+  const chat = open();
+  await chat.step();
+  const aside = [...chat.messages, user("aside")];
+  const reply = await chat.ask(aside, { disableContinuation: true });
+  expect(reply.stopReason).toBe("stop");
+  expect(chat.sdk.turns[1]!.prompt).toContain("run the fixture");
+  await chat.step(user("next"));
+  expect(owners(chat.sdk)).toEqual([0, 1, 0]);
+  expect(chat.sdk.turns[2]!.prompt).toBe("next");
+});
+
+it("disposes an Agent that no longer matches before the new answer is complete", async () => {
+  const answering = gate();
+  const chat = open({
+    async wait({ n }) {
+      if (n) await answering.pass();
+      return { result: `answer-${n}` };
+    },
+  });
+  await chat.step();
+  const history = [...chat.messages, user("next")];
+  const reply = chat.ask(history, { apiKey: "other" });
+  await answering.reached;
+  await vi.waitFor(() => expect(kept(chat.sdk)).toEqual([false, true]));
+  answering.open();
+  expect((await reply).stopReason).toBe("stop");
+});
+
+it("does not reuse an Agent after a stream hook failed", async () => {
+  const chat = open({
+    async wait(turn) {
+      if (turn.n) return { result: "next" };
+      await turn.text("A");
+      await turn.text("lost").catch(() => {});
+      await turn.think("thinking").catch(() => {});
+      await turn.text("B");
+      return { result: "B" };
+    },
+  });
+  const reply = await chat.ask(chat.messages, {
+    onProviderStreamEvent(event) {
+      if (JSON.stringify(event).includes("lost")) throw Error("hook failed");
+    },
+  });
+  expect(reply.stopReason).toBe("stop");
+  expect(chat.sdk.log).toEqual(["send", "dispose"]);
+});
+
 describe.each([false, true])("with an Agent to reuse: %s", (reuse) => {
   async function opened() {
     const chat = open();

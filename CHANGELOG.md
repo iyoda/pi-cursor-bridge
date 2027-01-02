@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Remove `PI_CURSOR_SDK_SUMMARY_TARGET_CHARS` and `PI_CURSOR_SDK_SUMMARY_THINKING`. Pi summaries always aim for at most 6000 characters and use the Thinking level that Pi requests, as before by default.
+- Keep the idle text-only Agent out of requests for which Pi sets `disableContinuation`. Remove it at once when the next request does not match, for example after a change of account, instead of when that request ends. Do not reuse an Agent after a stream hook failed.
 
 ## [0.2.11]
 

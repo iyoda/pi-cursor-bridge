@@ -171,6 +171,7 @@ export async function runCompletion(
         !signal.aborted &&
         !summaries.status &&
         !capture.progress.tool &&
+        !capture.progress.hookFailed &&
         completed.text?.trim()
       ) {
         textReuse.hold(owner.retain());

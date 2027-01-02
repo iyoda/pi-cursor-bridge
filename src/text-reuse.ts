@@ -125,6 +125,7 @@ export function createTextReuse(idleMs = DEFAULT_CONFIG.textAgentIdleMs) {
         }
         return retirement ?? Promise.resolve();
       };
+      if (!matches) void retire();
       retireReservation = retire;
       const release = () => {
         retireReservation = undefined;

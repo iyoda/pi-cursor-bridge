@@ -154,7 +154,9 @@ Uncached input tokens:
 
 Total input was between 42,721 and 42,835 tokens in every arm. Raw token cost was 2.46 US cents without reuse and 1.10 with it. The charged amount was 0 in all arms when it was looked up. The first text of turns 2 to 4 came after about 2.1 s without reuse and 0.95 s with it.
 
-Without reuse, each turn sends the history in a new Agent, and almost none of it is read from the cache, although consecutive prompts begin with the same text. The transcript that the SDK stored shows one reason: a `<timestamp>` with the current minute comes before the prompt. In both trials with a fixed Agent ID, the minute changed between turns 3 and 4, and the cache reads fell back to the level of the first turn. No SDK option to omit the time was found. A reused Agent adds its new message after the earlier ones, so their text stays the same.
+Without reuse, cache reads stayed between 4,864 and 5,248 tokens in every turn, the level of the first turn, although consecutive prompts begin with the same text. With reuse they rose to 8,960, 10,112 and 11,264.
+
+A likely reason is the time. The transcript that the SDK stored has a `<timestamp>` with the current minute before the prompt. In both trials with a fixed Agent ID, the minute changed between turns 3 and 4, and cache reads fell from 9,984 to 5,248 tokens. The comparison did not vary the time by itself, and the fixed folder alone also gave one partial hit, so other causes are possible. No SDK option to omit the time was found. A reused Agent adds its new message after the earlier ones, so their text stays the same.
 
 One conversation per arm, two for the fixed ID, all with turns a few seconds apart. Other models, longer pauses and conversations with tools were not measured.
 
