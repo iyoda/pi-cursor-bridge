@@ -25,6 +25,7 @@ import type {
 import { Type } from "typebox";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, beforeEach, expect, vi } from "vitest";
+import { saveCheckpoint } from "../scripts/fake-checkpoint.mjs";
 import { runCompletion, type CompletionDependencies } from "../src/bridge.js";
 import { readConfig } from "../src/config.js";
 import { registerContextUsage } from "../src/context-usage.js";
@@ -278,7 +279,10 @@ export type Script = {
   stream?(turn: Turn): AsyncGenerator<object>;
   cancel?(turn: Turn): unknown;
   dispose?(): unknown;
+  /** What Cursor stores after a Run without tools. Reuse needs it. */
+  store?(stored: Stored[], turn: Turn): Stored[] | Promise<Stored[]>;
 };
+type Stored = { prompt: string; answers: string[] };
 
 export function fakeSdk(script: Script = {}) {
   const log: string[] = [];
@@ -286,7 +290,10 @@ export function fakeSdk(script: Script = {}) {
   const agents: AgentOptions[] = [];
   async function createAgent(options: AgentOptions) {
     agents.push(options);
+    const agentId = `agent-${agents.length}`;
+    const stored: Stored[] = [];
     return {
+      agentId,
       async [Symbol.asyncDispose]() {
         log.push("dispose");
         await script.dispose?.();
@@ -314,6 +321,15 @@ export function fakeSdk(script: Script = {}) {
             const result = (await script.wait?.(turn)) ?? {};
             if (turn.status === "running")
               turn.status = result.status ?? "finished";
+            if (
+              script.store &&
+              turn.status === "finished" &&
+              !options.tools!.length
+            ) {
+              stored.push({ prompt, answers: [result.result ?? "done"] });
+              const kept = await script.store(stored, turn);
+              if (kept.length) await saveCheckpoint(options, agentId, kept);
+            }
             return {
               id: "run",
               status: "finished",

@@ -355,6 +355,10 @@ export function createCursorSdkProvider(
         promptStartedAt === undefined
           ? undefined
           : performance.now() - promptStartedAt;
+      if (lease?.checking) {
+        await lease.checking(signal);
+        if (lease.delta !== undefined) projected = { prompt: lease.delta };
+      }
       const hookDeadline = () =>
         abortAfter(timeoutMs, COMPLETION_TIMEOUT_ERROR, signal);
       const { onPayload } = options;

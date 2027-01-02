@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { budgetDir, claim } from "./live-budget.mjs";
+import { saveCheckpoint } from "./fake-checkpoint.mjs";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
@@ -393,8 +394,11 @@ async function probe() {
         : marker;
   if (!live) {
     const { mock } = await import("node:test");
+    /** @type {{ prompt: string; answers: string[] }[]} */
+    const stored = [];
     /** @type {import("../src/bridge.js").CompletionDependencies["createAgent"]} */
     const createFake = async (options) => ({
+      agentId: "offline-agent",
       async send(prompt, callbacks) {
         if (historical && sends === 1) {
           const [json = ""] = prompt.split("\n", 1);
@@ -503,6 +507,10 @@ async function probe() {
               return new Promise(() => {});
             } else assert.ok(prompt.includes(marker));
             status = "finished";
+            if (variant === "text-default") {
+              stored.push({ prompt, answers: [expectedReply()] });
+              await saveCheckpoint(options, "offline-agent", stored);
+            }
             return {
               id: "offline-run",
               status,

@@ -19,8 +19,7 @@ import type {
   RunLoss,
   RecoveryDiagnostic,
 } from "./run-contract.js";
-import { join } from "node:path";
-import { JsonlLocalAgentStore } from "@cursor/sdk";
+import { agentStore } from "./agent-memory.js";
 import {
   abortAfter,
   COMPLETION_TIMEOUT_ERROR,
@@ -239,7 +238,7 @@ function agentOptions(
       settingSources: [],
       enableAgentRetries: false,
       customTools,
-      store: new JsonlLocalAgentStore(join(workspace, "state")),
+      store: agentStore(workspace),
     },
   };
 }

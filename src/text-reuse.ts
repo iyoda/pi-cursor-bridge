@@ -1,9 +1,23 @@
 import type { TranscriptContext } from "@earendil-works/pi-ai";
+import { answerText, remembers } from "./agent-memory.js";
+import { abortAfter, untilAborted } from "./async.js";
 import { DEFAULT_CONFIG } from "./config.js";
 import { hash, openTranscript, type Replay } from "./prompt.js";
 import type { AgentOwner } from "./run-contract.js";
 
-type Entry = { owner: AgentOwner; key: string; history: string };
+const CHECK_WAIT_MS = 1000;
+const INVALIDATED = "Cursor text continuation was invalidated before sending.";
+
+type Entry = {
+  owner: AgentOwner;
+  key: string;
+  history: string;
+  /** What this Agent answered, one text per send. */
+  answers: string[];
+  /** Whether the SDK stored all of it. Unset while it is being read. */
+  complete?: boolean;
+  checked?: Promise<void>;
+};
 
 function singleText(content: unknown): string | undefined {
   if (typeof content === "string") return content;
@@ -23,7 +37,9 @@ async function discard(owner?: AgentOwner) {
 export function createTextReuse(idleMs = DEFAULT_CONFIG.textAgentIdleMs) {
   let idle: Entry | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const disposing = new Set<Promise<void>>();
   let generation = 0;
+  let events = 0;
   let active = 0;
   let retireReservation: (() => Promise<void>) | undefined;
   function takeIdle() {
@@ -40,18 +56,32 @@ export function createTextReuse(idleMs = DEFAULT_CONFIG.textAgentIdleMs) {
       if (idle === entry) void discard(takeIdle()?.owner);
     }, idleMs);
     timer.unref();
+    entry.checked = remembers(entry.owner, entry.answers).then((complete) => {
+      entry.complete = complete;
+      if (complete || idle !== entry) return;
+      const disposal = discard(takeIdle()?.owner);
+      disposing.add(disposal);
+      void disposal.then(() => disposing.delete(disposal));
+    });
   }
 
-  async function clear() {
+  async function invalidate() {
     generation++;
     const previous = takeIdle();
     await Promise.all([discard(previous?.owner), retireReservation?.()]);
   }
 
+  /** For session events. */
+  async function clear() {
+    events++;
+    await Promise.all([invalidate(), ...disposing]);
+  }
+
   function replayOnly() {
     active++;
-    const cleanup = clear();
+    const cleanup = invalidate();
     return {
+      checking: undefined,
       delta: undefined,
       transport: undefined,
       async finish() {
@@ -111,9 +141,11 @@ export function createTextReuse(idleMs = DEFAULT_CONFIG.textAgentIdleMs) {
       const previous = takeIdle();
       const matches =
         previous?.key === key && previous.history === transcript.digest();
+      let reuse = matches && !!previous.complete;
       transcript.append(replay.transcript.slice(-1));
       active++;
       const epoch = generation;
+      const eventsBefore = events;
       let available = previous?.owner;
       let retained: AgentOwner | undefined;
       let retirement: Promise<void> | undefined;
@@ -132,14 +164,30 @@ export function createTextReuse(idleMs = DEFAULT_CONFIG.textAgentIdleMs) {
         active--;
       };
       return {
-        delta: matches ? text : undefined,
+        /** Set if `delta` depends on a check that has not ended yet. */
+        checking:
+          matches && !reuse
+            ? async (signal: AbortSignal) => {
+                const wait = abortAfter(CHECK_WAIT_MS, "Too slow.", signal);
+                try {
+                  await untilAborted(previous.checked!, wait.signal);
+                } catch {
+                  signal.throwIfAborted();
+                } finally {
+                  wait.clear();
+                }
+                if (events !== eventsBefore) throw new Error(INVALIDATED);
+                reuse = !!previous.complete && epoch === generation;
+                if (!reuse) void retire();
+              }
+            : undefined,
+        get delta() {
+          return reuse ? text : undefined;
+        },
         transport: {
           take() {
-            if (matches && epoch !== generation)
-              throw new Error(
-                "Cursor text continuation was invalidated before sending.",
-              );
-            if (!matches) return undefined;
+            if (reuse && epoch !== generation) throw new Error(INVALIDATED);
+            if (!reuse) return undefined;
             const owner = available;
             available = undefined;
             return owner;
@@ -156,7 +204,11 @@ export function createTextReuse(idleMs = DEFAULT_CONFIG.textAgentIdleMs) {
             const history = transcript
               .append([{ role: "assistant", content: assistantContent }])
               .digest();
-            const entry: Entry = { key, owner: retained, history };
+            const answers = [
+              ...(reuse ? previous!.answers : []),
+              answerText(assistantContent),
+            ];
+            const entry: Entry = { key, owner: retained, history, answers };
             ready = true;
             return (signal: AbortSignal): Promise<void> | undefined => {
               if (signal.aborted || epoch !== generation) {

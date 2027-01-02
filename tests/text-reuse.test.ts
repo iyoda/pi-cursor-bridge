@@ -1,9 +1,11 @@
 import { existsSync } from "node:fs";
 import { setImmediate as nextTurn } from "node:timers/promises";
+import { Agent } from "@cursor/sdk";
 import type { SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createTextReuse } from "../src/text-reuse.js";
 import {
+  delay,
   fakeSdk,
   gate,
   observeWithPi,
@@ -19,6 +21,7 @@ type Chat = ReturnType<typeof open>;
 
 const answers: Script = {
   wait: async ({ n }) => ({ result: `answer-${n}` }),
+  store: (stored) => stored,
 };
 const owners = ({ turns, agents }: Sdk) =>
   turns.map(({ options }) => agents.indexOf(options));
@@ -298,6 +301,226 @@ describe.each([false, true])("with an Agent to reuse: %s", (reuse) => {
     const next = await step({ ...reply, stopReason: "stop" }, user("next"));
     expect(next.stopReason).toBe("stop");
     expect(owners(sdk).at(-1)).toBe(1);
+  });
+});
+
+describe("when Cursor finishes a Run", () => {
+  type Store = NonNullable<Script["store"]>;
+  const edit =
+    (n: number, change: (answers: string[]) => string[]): Store =>
+    (stored) =>
+      stored.map((turn, i) =>
+        i === n ? { ...turn, answers: change(turn.answers) } : turn,
+      );
+  const replays: [string, Store][] = [
+    ["nothing", () => []],
+    ["the question only", edit(1, () => [])],
+    ["the start of the answer", edit(1, () => ["yes"])],
+    ["a later answer only", edit(0, () => [])],
+    ["one turn less", (stored) => stored.slice(0, 1)],
+    ["one turn more", (stored) => [...stored, stored[0]!]],
+  ];
+  it.each(replays)("replays the history if it stored %s", async (_, store) => {
+    const { sdk, step } = open({
+      wait: async () => ({ result: "yes, no, yes" }),
+      store: (stored, turn) => (turn.n ? store(stored, turn) : stored),
+    });
+    await step();
+    expect((await step(user("second"))).stopReason).toBe("stop");
+    await vi.waitFor(() => expect(kept(sdk)).toEqual([false]));
+    await step(user("third"));
+    expect(owners(sdk)).toEqual([0, 0, 1]);
+    expect(sdk.turns[2]!.prompt).toContain("run the fixture");
+    expect(sdk.turns[2]!.prompt).toContain("yes, no, yes");
+  });
+
+  const thinking: Script = {
+    async wait(turn) {
+      await turn.text("first part.");
+      await turn.think("hm");
+      await turn.text("last part");
+      return { result: "last part" };
+    },
+  };
+  it.each([
+    ["keeps", ["first part.", "last part"], [0, 0]],
+    ["does not keep", ["last part"], [0, 1]],
+  ])(
+    "%s an Agent that stored %j around thinking",
+    async (_, answers, expected) => {
+      const { sdk, step } = open({
+        ...thinking,
+        store: (stored) => stored.map((turn) => ({ ...turn, answers })),
+      });
+      await step();
+      await step(user("next"));
+      expect(owners(sdk)).toEqual(expected);
+    },
+  );
+
+  function holdRead() {
+    const reading = gate();
+    const { list } = Agent.messages;
+    const spy = vi.spyOn(Agent.messages, "list");
+    onTestFinished(() => spy.mockRestore());
+    spy.mockImplementation(async (...args) => {
+      await reading.pass();
+      return list(...args);
+    });
+    return reading;
+  }
+
+  it("answers before it reads what was stored, and lets the next request wait for it", async () => {
+    const reading = holdRead();
+    const { sdk, step } = open();
+    expect((await step()).stopReason).toBe("stop");
+    await reading.reached;
+    const next = step(user("next"));
+    await nextTurn();
+    expect(sdk.count("send")).toBe(1);
+    reading.open();
+    expect((await next).stopReason).toBe("stop");
+    expect(owners(sdk)).toEqual([0, 0]);
+  });
+
+  it("replays the history after a second of waiting", async () => {
+    holdRead();
+    const { sdk, step } = open();
+    await step();
+    expect((await step(user("next"))).stopReason).toBe("stop");
+    expect(owners(sdk)).toEqual([0, 1]);
+    expect(kept(sdk)[0]).toBe(false);
+  });
+
+  it("stops waiting when Pi aborts", async () => {
+    holdRead();
+    const { sdk, messages, step, ask } = open();
+    await step();
+    const controller = new AbortController();
+    const { signal } = controller;
+    const next = ask([...messages, user("next")], { signal });
+    await nextTurn();
+    const start = performance.now();
+    controller.abort();
+    expect((await next).stopReason).toBe("aborted");
+    expect(performance.now() - start).toBeLessThan(500);
+    expect(sdk.log).toEqual(["send", "dispose"]);
+    await step(user("again"));
+    expect(owners(sdk)).toEqual([0, 1]);
+  });
+
+  it("sends nothing after a session event during the read", async () => {
+    const reading = holdRead();
+    const { sdk, step, textReuse } = open();
+    await step();
+    const next = step(user("next"));
+    await nextTurn();
+    await textReuse.clear();
+    expect(kept(sdk)).toEqual([false]);
+    reading.open();
+    const reply = await next;
+    expect(reply.stopReason).toBe("error");
+    expect(reply.errorMessage).toContain("invalidated before sending");
+    expect(sdk.log).toEqual(["send", "dispose"]);
+  });
+
+  it("replays the history if another request overlaps before the end of a good read", async () => {
+    const reading = holdRead();
+    const disposal = gate();
+    const { sdk, messages, step, ask } = open({ dispose: disposal.pass });
+    await step();
+    const waiting = ask([...messages, user("waiting")]);
+    await nextTurn();
+    const overlap = ask([...messages, user("overlap")]);
+    await disposal.reached;
+    reading.open();
+    await vi.waitFor(() => expect(owners(sdk)).toEqual([0, 1, 2]));
+    disposal.open();
+    for (const reply of [waiting, overlap])
+      expect((await reply).stopReason).toBe("stop");
+    expect(sdk.turns[2]!.prompt).toContain("run the fixture");
+    expect(sdk.turns[2]!.prompt).toContain("waiting");
+  });
+
+  it("sends the text that Pi passed, even if Pi edits it during the read", async () => {
+    const reading = holdRead();
+    const { sdk, messages, step, ask } = open();
+    await step();
+    const message = user("intended");
+    const next = ask([...messages, message]);
+    await nextTurn();
+    message.content = "changed";
+    reading.open();
+    await next;
+    expect(sdk.turns[1]!.prompt).toBe("intended");
+  });
+
+  it.each(["session", "other"])(
+    "starts a Run with tools during the read and leaves it alone (session %s)",
+    async (sessionId) => {
+      const reading = holdRead();
+      const { sdk, messages, step, ask } = open({
+        wait: (turn) =>
+          turn.options.tools!.length
+            ? turn.play("start:0/call:0")
+            : Promise.resolve({ result: "answer" }),
+      });
+      await step();
+      const waiting = ask([...messages, user("next")]);
+      await nextTurn();
+      const request = ask(
+        [user("Observe")],
+        { sessionId },
+        { tools: [tool("observe")] },
+      );
+      expect((await request).stopReason).toBe("toolUse");
+      expect(sdk.count("send")).toBe(2);
+      const before = sdk.count("cancel");
+      reading.open();
+      expect((await waiting).stopReason).toBe("stop");
+      expect(sdk.turns[2]!.prompt).toContain("run the fixture");
+      expect(sdk.count("cancel")).toBe(before);
+    },
+  );
+
+  function holdFirstDisposal() {
+    const disposal = gate();
+    let count = 0;
+    const script: Script = {
+      wait: (turn) =>
+        turn.options.tools!.length
+          ? turn.play("start:0/call:0")
+          : Promise.resolve({ result: "answer" }),
+      store: () => [],
+      dispose: () => (count++ ? undefined : disposal.pass()),
+    };
+    return { disposal, ...open(script) };
+  }
+
+  it("waits at a session event until all incomplete Agents are disposed", async () => {
+    const { disposal, sdk, step, textReuse } = holdFirstDisposal();
+    await step();
+    await disposal.reached;
+    await step(user("next"));
+    await vi.waitFor(() => expect(kept(sdk)).toEqual([true, false]));
+    const cleared = vi.fn();
+    const clearing = textReuse.clear().then(cleared);
+    await delay(20);
+    expect(cleared).not.toHaveBeenCalled();
+    disposal.open();
+    await clearing;
+    expect(kept(sdk)).toEqual([false, false]);
+  });
+
+  it("passes on tool calls while an incomplete Agent is still being disposed", async () => {
+    const { disposal, sdk, step, ask } = holdFirstDisposal();
+    await step();
+    await disposal.reached;
+    const tools = [tool("observe")];
+    const reply = await ask([user("Observe")], {}, { tools });
+    expect(reply.stopReason).toBe("toolUse");
+    expect(kept(sdk)[0]).toBe(true);
+    disposal.open();
   });
 });
 

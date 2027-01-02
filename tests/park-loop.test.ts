@@ -506,6 +506,7 @@ describe("mismatched continuations", () => {
     const textReuse: ProviderDependencies["textReuse"] = {
       clear: async () => {},
       begin: () => ({
+        checking: undefined,
         delta: undefined,
         transport: undefined,
         finish: async () => {

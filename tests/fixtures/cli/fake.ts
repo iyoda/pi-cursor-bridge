@@ -15,6 +15,7 @@ export const Agent = {
   async create(options: AgentOptions): Promise<BridgeAgent> {
     mark("create");
     return {
+      agentId: "agent",
       async [Symbol.asyncDispose]() {
         mark("dispose");
       },

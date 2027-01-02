@@ -45,7 +45,7 @@ async function withExtension(
     ROLLOVER_AT: undefined,
   }))
     vi.stubEnv(`PI_CURSOR_SDK_${name}`, value);
-  const sdk = stubSdk(script);
+  const sdk = stubSdk({ store: (stored) => stored, ...script });
   const executed: number[] = [];
   await withOfflinePiSession(
     "pi-lifetime-",

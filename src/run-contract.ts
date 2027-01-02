@@ -122,6 +122,7 @@ export interface AgentOwner {
   dispose(): Promise<void>;
 }
 export interface BridgeAgent {
+  readonly agentId: string;
   send(
     message: string,
     options?: Parameters<SDKAgent["send"]>[1],
