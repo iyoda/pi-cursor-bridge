@@ -3,6 +3,8 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { Agent } from "@cursor/sdk";
 import type { SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { defaultWorkspaceRemoval } from "../src/agent-owner.js";
+import { runCompletion, type CompletionDependencies } from "../src/bridge.js";
 import { createTextReuse } from "../src/text-reuse.js";
 import {
   delay,
@@ -297,7 +299,7 @@ describe.each([false, true])("with an Agent to reuse: %s", (reuse) => {
     const reply = await ask(messages, { signal: controller.signal });
     expect(reply.stopReason).toBe("aborted");
     expect(sdk.count("dispose")).toBe(1);
-    expect(kept(sdk)).toEqual([false]);
+    await vi.waitFor(() => expect(kept(sdk)).toEqual([false]));
     const next = await step({ ...reply, stopReason: "stop" }, user("next"));
     expect(next.stopReason).toBe("stop");
     expect(owners(sdk).at(-1)).toBe(1);
@@ -434,12 +436,13 @@ describe("when Cursor finishes a Run", () => {
     const overlap = ask([...messages, user("overlap")]);
     await disposal.reached;
     reading.open();
-    await vi.waitFor(() => expect(owners(sdk)).toEqual([0, 1, 2]));
+    await vi.waitFor(() => expect(new Set(owners(sdk)).size).toBe(3));
     disposal.open();
     for (const reply of [waiting, overlap])
       expect((await reply).stopReason).toBe("stop");
-    expect(sdk.turns[2]!.prompt).toContain("run the fixture");
-    expect(sdk.turns[2]!.prompt).toContain("waiting");
+    // Either request can be sent first.
+    const sent = sdk.turns.find(({ prompt }) => prompt.includes("waiting"));
+    expect(sent!.prompt).toContain("run the fixture");
   });
 
   it("sends the text that Pi passed, even if Pi edits it during the read", async () => {
@@ -483,7 +486,7 @@ describe("when Cursor finishes a Run", () => {
     },
   );
 
-  function holdFirstDisposal() {
+  function holdFirstDisposal(store: Store = () => []) {
     const disposal = gate();
     let count = 0;
     const script: Script = {
@@ -491,7 +494,7 @@ describe("when Cursor finishes a Run", () => {
         turn.options.tools!.length
           ? turn.play("start:0/call:0")
           : Promise.resolve({ result: "answer" }),
-      store: () => [],
+      store,
       dispose: () => (count++ ? undefined : disposal.pass()),
     };
     return { disposal, ...open(script) };
@@ -522,7 +525,114 @@ describe("when Cursor finishes a Run", () => {
     expect(kept(sdk)[0]).toBe(true);
     disposal.open();
   });
+
+  type Held = ReturnType<typeof holdFirstDisposal>;
+  const next = ({ messages }: Held) => [...messages, user("next")];
+  it.each<[string, string, (chat: Held) => Promise<{ stopReason: string }>]>([
+    [
+      "that does not match",
+      "stop",
+      (chat) => chat.ask(next(chat), { apiKey: "other" }),
+    ],
+    [
+      "with tools",
+      "toolUse",
+      ({ ask }) => ask([user("Observe")], {}, { tools: [tool("observe")] }),
+    ],
+    [
+      "that fails",
+      "error",
+      (chat) =>
+        chat.ask(next(chat), {
+          onPayload: () => Promise.reject(Error("hook failed")),
+        }),
+    ],
+    [
+      "that overlaps another one",
+      "stop",
+      async (chat) => {
+        const hook = gate();
+        const first = chat.ask(next(chat), { onPayload: hook.pass });
+        await hook.reached;
+        const reply = await chat.ask(next(chat));
+        hook.open();
+        expect((await first).stopReason).toBe("error");
+        return reply;
+      },
+    ],
+  ])(
+    "ends a request %s while an earlier Agent is still being disposed",
+    async (_, stopReason, request) => {
+      const chat = holdFirstDisposal((stored) => stored);
+      const { disposal, sdk, step, textReuse } = chat;
+      await step();
+      const reply = await request(chat);
+      await disposal.reached;
+      expect(reply.stopReason).toBe(stopReason);
+      expect(kept(sdk)[0]).toBe(true);
+      const cleared = vi.fn();
+      const clearing = textReuse.clear().then(cleared);
+      await delay(20);
+      expect(cleared).not.toHaveBeenCalled();
+      disposal.open();
+      await clearing;
+      expect(kept(sdk)[0]).toBe(false);
+    },
+  );
 });
+
+it.each<[string, string[], Script?, stuck?: boolean]>([
+  ["is disposed", ["agent-disposed"]],
+  [
+    "cannot be disposed",
+    ["cleanup-failed"],
+    { dispose: () => Promise.reject(Error("disposal failed")) },
+  ],
+  ["leaves its workspace", ["agent-disposed", "cleanup-failed"], {}, true],
+])(
+  "traces that a retained Agent %s, for the last send that retained it",
+  async (_, expected, script, stuck = false) => {
+    const textReuse = createTextReuse();
+    const sdk = fakeSdk({ ...answers, ...script });
+    const noteTrace = vi.fn<NonNullable<CompletionDependencies["noteTrace"]>>();
+    const workspaceRemoval = {
+      ...defaultWorkspaceRemoval,
+      remove(path: string) {
+        if (!stuck) return defaultWorkspaceRemoval.remove(path);
+        stuck = false;
+        return Promise.reject(Error("removal failed"));
+      },
+    };
+    const { step } = openChat(
+      sdk,
+      {},
+      {
+        textReuse,
+        complete: (request) =>
+          runCompletion(request, {
+            createAgent: sdk.createAgent,
+            noteTrace,
+            workspaceRemoval,
+          }),
+      },
+    );
+    await step();
+    expect((await step(user("next"))).stopReason).toBe("stop");
+    expect(owners(sdk)).toEqual([0, 0]);
+    await textReuse.clear();
+    const rows = noteTrace.mock.calls.map(([entry]) => entry);
+    const last = rows.findLast(({ phase }) => phase === "dispatch")!;
+    const sent = ["dispatch", "run-acquired", "agent-retained", "terminal"];
+    expect(rows.map(({ phase }) => phase)).toEqual([
+      ...sent,
+      ...sent,
+      ...expected,
+    ]);
+    for (const { attemptId } of rows.slice(sent.length))
+      expect(attemptId).toBe(last.attemptId);
+    await vi.waitFor(() => expect(kept(sdk)).toEqual([false]));
+  },
+);
 
 it("does not retain an Agent after the SDK reports a summary late", async () => {
   const { sdk, step } = open({

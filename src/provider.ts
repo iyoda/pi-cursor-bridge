@@ -426,8 +426,7 @@ export function createCursorSdkProvider(
         const retain = reason === "stop" && reply.fullText() === result.text;
         const finishing = lease.finish(retain ? reply.textParts() : undefined);
         lease = undefined;
-        const discarding = (await finishing)?.(signal);
-        if (discarding) await discarding;
+        (await finishing)?.(signal);
         signal.throwIfAborted();
       }
       if (!summary && (hasRetiredUsage || result.lastCall))
