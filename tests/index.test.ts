@@ -205,6 +205,7 @@ describe("requests", () => {
       });
       const { ask, fire } = load({
         PAYLOAD_METRICS: "1",
+        REUSE_TEXT_AGENT: "1",
       });
       const { signal } = new AbortController();
       const event = {
@@ -239,7 +240,7 @@ describe("requests", () => {
         expect(prompt).toContain("6000 characters");
         expect(prompt).not.toContain("Harness notes");
       }
-      const row = { summary: true, summaryKind: kind };
+      const row = { summary: true, summaryKind: kind, sendMode: "full-replay" };
       expect(metrics()).toMatchObject([row, row, row, row]);
       expect(JSON.stringify(metrics())).not.toContain("PRIVATE");
 
@@ -253,48 +254,73 @@ describe("requests", () => {
     },
   );
 
-  it("joins the metrics of each tool-free turn by attempt", async () => {
-    const sdk = stubSdk({ wait: async () => ({ result: "OK" }) });
-    const { ask } = load({ PAYLOAD_METRICS: "1", TRACE: "1" });
-    const options = { apiKey: "fixture-key", sessionId: "test-session" };
-    const first = user("original fixture");
-    const answer = await ask(options, { messages: [first] });
-    const reply = await ask(options, {
-      messages: [first, answer, user("follow-up")],
-    });
-    expect(reply.stopReason).toBe("stop");
+  it.each([undefined, "1", "0"])(
+    "reuses a matching text successor by default (flag %s)",
+    async (flag) => {
+      const reused = flag !== "0";
+      const sdk = stubSdk({ wait: async () => ({ result: "OK" }) });
+      const { ask, fire } = load({
+        REUSE_TEXT_AGENT: flag,
+        PAYLOAD_METRICS: "1",
+        TRACE: "1",
+      });
+      const onPayload = vi.fn();
+      const options = {
+        apiKey: "fixture-key",
+        sessionId: "test-session",
+        onPayload,
+      };
+      const first = user("original fixture");
+      const answer = await ask(options, { messages: [first] });
+      const reply = await ask(options, {
+        messages: [first, answer, user("follow-up")],
+      });
+      expect(reply.stopReason).toBe("stop");
 
-    const attempts = (rows: ReturnType<typeof metrics>) =>
-      rows.map(({ attemptId }) => attemptId);
-    const named = (name: string) =>
-      metrics().filter(({ event }) => event === name);
-    const sends = named("cursor-sdk-send");
-    const usages = named("cursor-sdk-usage");
-    const id = expect.any(String);
-    expect(attempts(sends)).toEqual([id, id]);
-    expect(sends[1].attemptId).not.toBe(sends[0].attemptId);
-    expect(attempts(usages)).toEqual(attempts(sends));
-    expect(
-      attempts(traces().filter(({ phase }) => phase === "terminal")),
-    ).toEqual(attempts(sends));
-    expect(usages[1]).toMatchObject({
-      status: "finished",
-      firstTextMs: null,
-      performance: {
-        promptMs: expect.any(Number),
-        promptBytes: sends[1].promptBytes,
-        totalMs: expect.any(Number),
-        agentCreateMs: expect.any(Number),
-      },
-    });
-    expect(JSON.stringify(metrics())).not.toMatch(
-      /fixture-key|test-session|original fixture|follow-up/,
-    );
-    expect(sdk.agents).toHaveLength(2);
-    expect(sdk.count("dispose")).toBe(2);
-    for (const text of ["original fixture", '"text":"OK"', "follow-up"])
-      expect(sdk.turns[1]!.prompt).toContain(text);
-  });
+      const attempts = (rows: ReturnType<typeof metrics>) =>
+        rows.map(({ attemptId, sendMode }) => [attemptId, sendMode]);
+      const named = (name: string) =>
+        metrics().filter(({ event }) => event === name);
+      const sends = named("cursor-sdk-send");
+      const usages = named("cursor-sdk-usage");
+      const id = expect.any(String);
+      expect(attempts(sends)).toEqual([
+        [id, "full-replay"],
+        [id, reused ? "delta" : "full-replay"],
+      ]);
+      expect(sends[1].attemptId).not.toBe(sends[0].attemptId);
+      expect(attempts(usages)).toEqual(attempts(sends));
+      expect(
+        attempts(traces().filter(({ phase }) => phase === "terminal")),
+      ).toEqual(attempts(sends));
+      expect(
+        traces().filter(({ phase }) => phase === "agent-retained"),
+      ).toHaveLength(reused ? 2 : 0);
+      expect(usages[1]).toMatchObject({
+        status: "finished",
+        firstTextMs: null,
+        performance: {
+          promptMs: expect.any(Number),
+          promptBytes: sends[1].promptBytes,
+          totalMs: expect.any(Number),
+          agentCreateMs: reused ? null : expect.any(Number),
+        },
+      });
+      expect(JSON.stringify(metrics())).not.toMatch(
+        /fixture-key|test-session|original fixture|follow-up/,
+      );
+
+      const { prompt } = sdk.turns[1]!;
+      expect(sdk.agents).toHaveLength(reused ? 1 : 2);
+      expect(sdk.count("dispose")).toBe(reused ? 0 : 2);
+      if (!reused) return expect(prompt).toContain("original fixture");
+      expect(prompt).toBe("follow-up");
+      expect(onPayload).toHaveBeenLastCalledWith({ prompt }, model);
+      expect(sends[1]).toMatchObject({ promptBytes: 9, promptBreakdown: null });
+      await fire("session_shutdown");
+      expect(sdk.count("dispose")).toBe(1);
+    },
+  );
 });
 
 describe("diagnostics", () => {
@@ -343,6 +369,7 @@ describe("diagnostics", () => {
       const reply = await load({
         TRACE: flag,
         PAYLOAD_METRICS: undefined,
+        REUSE_TEXT_AGENT: undefined,
       }).ask(
         { apiKey: "private-key-fixture", sessionId: "private-session-fixture" },
         { messages: [user("private-prompt-fixture")] },
@@ -359,6 +386,7 @@ describe("diagnostics", () => {
         expect(row).toMatchObject({
           event: "cursor-sdk-trace",
           attemptId: expect.any(String),
+          sendMode: "full-replay",
         });
         expect(row.attemptId).toBe(rows[0].attemptId);
         expect(row.elapsedMs).toBeGreaterThanOrEqual(0);
@@ -415,6 +443,7 @@ describe("diagnostics", () => {
       expect(sent).toEqual({
         event: "cursor-sdk-send",
         attemptId: used.attemptId,
+        sendMode: "full-replay",
         promptBytes: expect.any(Number),
         promptBreakdown: {
           instructionsBytes: expect.any(Number),
@@ -431,6 +460,7 @@ describe("diagnostics", () => {
         event: "cursor-sdk-usage",
         source: "unreported",
         attemptId: expect.any(String),
+        sendMode: "full-replay",
         firstTextMs: null,
         performance: expect.objectContaining({
           promptMs: expect.any(Number),

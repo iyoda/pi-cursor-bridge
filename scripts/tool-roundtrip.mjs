@@ -26,23 +26,25 @@ const endurance = variant === "long-multi";
 const capacityProbe = rollover || parallelBatch || endurance;
 const recovery = rollover || ["steer", "tool-change"].includes(variant);
 const stress = variant === "stress";
+const textOnly = ["text-full", "text-default"].includes(variant);
 const historical = ["tools-full", "tools-default"].includes(variant);
+const compareDefaults = textOnly || historical;
 assert.ok(
   ["baseline", "chain", "multi"].includes(variant) ||
     capacityProbe ||
     recovery ||
-    historical ||
+    compareDefaults ||
     (!live && stress),
 );
 const paired = endurance || variant === "chain" || variant === "multi";
 const park =
   endurance || parallelBatch || variant === "multi" || stress || historical;
-const rounds = stress ? 50 : 1,
-  steps = endurance ? 12 : stress ? 3 : paired ? 2 : 1,
+const rounds = stress ? 50 : textOnly ? 2 : 1,
+  steps = endurance ? 12 : stress ? 3 : textOnly ? 0 : paired ? 2 : 1,
   width = stress || parallelBatch ? 2 : 1;
 const statuses = recovery
   ? ["aborted", "finished"]
-  : park
+  : park || textOnly
     ? Array(rounds).fill("finished")
     : [...Array(steps).fill("tool-capture"), "finished"];
 if (
@@ -86,14 +88,18 @@ if (process.argv[3] !== "--worker") {
             PI_CURSOR_SDK_MAX_CALLS: "1",
             PI_CURSOR_SDK_MAX_ROLLOVERS: "1",
           }),
+          ...(variant === "text-full" && {
+            PI_CURSOR_SDK_REUSE_TEXT_AGENT: "0",
+          }),
           ...(variant === "tools-full" && {
             PI_CURSOR_SDK_TRIM_TOOL_RESULTS: "0",
           }),
           ...(!stress &&
             !capacityProbe &&
             !recovery &&
-            !historical && {
+            !compareDefaults && {
               PI_CURSOR_SDK_TRIM_TOOL_RESULTS: "0",
+              PI_CURSOR_SDK_REUSE_TEXT_AGENT: "0",
               PI_CURSOR_SDK_PARK_TOOL: variant === "multi" ? "multi" : "0",
             }),
           CURSOR_API_KEY: live
@@ -175,8 +181,12 @@ if (process.argv[3] !== "--worker") {
       (!recovery ||
         (sends[1].recovery === variant &&
           usage[1].recovery === variant &&
+          sends[1].sendMode === "full-replay" &&
           usage[0].performance.toolCalls === 1 &&
           usage[1].performance.toolCalls === 0)) &&
+      (!textOnly ||
+        sends[1].sendMode ===
+          (variant === "text-default" ? "delta" : "full-replay")) &&
       (!park ||
         usage.every(
           (row) =>
@@ -203,7 +213,7 @@ if (process.argv[3] !== "--worker") {
         (m) => [Number(m[1]), Number(m[2])],
       );
       const billed =
-        costs.length === statuses.length &&
+        costs.length === (variant === "text-default" ? 1 : statuses.length) &&
         costs.every((pair) => pair.every(Number.isFinite));
       const ms = Number(result.stdout.match(/^probe-ms=(\d+)$/m)?.[1]);
       const reported = usage.every((e) =>
@@ -219,8 +229,9 @@ if (process.argv[3] !== "--worker") {
         JSON.stringify({
           variant,
           roundTripMs: ms,
-          ...(historical && {
+          ...(compareDefaults && {
             promptBytesPerSend: sends.map((e) => Number(e.promptBytes)),
+            deltaSends: sends.filter((e) => e.sendMode === "delta").length,
             toolsBytes: Number(sends[0].promptBreakdown.promptToolsBytes),
             resultBytes: Number(sends[0].promptBreakdown.toolResultsBytes),
           }),
@@ -324,7 +335,7 @@ async function probe() {
     requests = 0;
   /** @type {string[]} */
   const agents = [];
-  if (live && (paired || historical || capacityProbe)) {
+  if (live && (paired || compareDefaults || capacityProbe)) {
     const create = Agent.create.bind(Agent);
     Agent.create = async (options) => {
       assert.ok(agents.length < statuses.length);
@@ -363,6 +374,10 @@ async function probe() {
       return "Call smoke_echo twice in the SAME parallel batch with step 0, lanes 0 and 1. Return only the lane 0 and lane 1 results joined by | in that order.";
     if (endurance)
       return `Call smoke_echo ${steps} times sequentially. Start with token start, then use each returned NEXT_ token exactly once. Stop at OK_ and return only that marker.`;
+    if (textOnly)
+      return turn === 0
+        ? `Remember this synthetic marker. Reply with only the marker: ${marker}`
+        : "Repeat the marker from my preceding message. Return only the marker.";
     if (historical)
       return "For this new request call smoke_echo exactly once to get a fresh marker. Return only its new result.";
     if (stress) return `Check fixture ${turn}`;
@@ -475,7 +490,13 @@ async function probe() {
             status = "cancelled";
           },
           async wait() {
-            if (park) {
+            if (textOnly) {
+              assert.ok(
+                turn === 0 ||
+                  variant === "text-default" ||
+                  prompt.includes(marker),
+              );
+            } else if (park) {
               for (let step = 0; step < steps; step++) await batch(step);
             } else if (sends <= steps) {
               await batch(sends - 1);
@@ -512,6 +533,7 @@ async function probe() {
   });
   /** @type {Array<() => unknown>} */
   const shutdown = [];
+  const activeTools = textOnly ? [] : [tool];
   const host = {
     /**
      * @param {string} event
@@ -534,7 +556,7 @@ async function probe() {
           assert.ok(sends <= steps);
           assert.deepEqual(
             getCurrentTools(ctx.messages).map((t) => t.name),
-            variant === "tool-change" && sends === 1 ? [] : [tool],
+            variant === "tool-change" && sends === 1 ? [] : activeTools,
           );
           assert.equal(executions, sends * width);
           sends++;
@@ -670,58 +692,61 @@ async function probe() {
     settingsManager,
     resourceLoader: loader,
     sessionManager: SessionManager.inMemory(cwd),
-    tools: [tool],
-    customTools: [
-      {
-        name: tool,
-        label: tool,
-        description: endurance
-          ? "Pass start, then each returned token once until the OK_ marker."
-          : paired
-            ? "Pass start to obtain a token. Pass that returned token once to obtain the final marker."
-            : "Return a new synthetic marker without I/O.",
-        parameters:
-          stress || parallelBatch
-            ? Type.Object({ step: Type.Integer(), lane: Type.Integer() })
-            : paired
-              ? Type.Object({ token: Type.String() })
-              : Type.Object({}),
-        async execute(_, args) {
-          requests++;
-          if (rollover && requests > 1) console.log("probe-repeat=1");
-          assert.ok(args && typeof args === "object");
-          const step = sends - 1,
-            lane = stress || parallelBatch ? "lane" in args && args.lane : 0;
-          assert.ok(typeof lane === "number");
-          assert.ok(step >= 0 && step < steps && lane >= 0 && lane < width);
-          if (stress || parallelBatch)
-            assert.equal("step" in args && args.step, step);
-          if (paired)
-            assert.equal("token" in args && args.token, tokenFor(step));
-          const slot = step * width + lane;
-          assert.ok(!completed.has(slot));
-          completed.add(slot);
-          executions++;
-          if (variant === "steer")
-            await session.steer(
-              "Use the result already returned by smoke_echo. Do not call any more tools. Prefix the marker with STEERED_ and return only that string.",
-            );
-          if (variant === "tool-change") session.setActiveToolsByName([]);
-          return {
-            content: [{ type: "text", text: value(step, lane) }],
-            details: {},
-          };
-        },
-      },
-    ],
+    tools: activeTools,
+    customTools: textOnly
+      ? []
+      : [
+          {
+            name: tool,
+            label: tool,
+            description: endurance
+              ? "Pass start, then each returned token once until the OK_ marker."
+              : paired
+                ? "Pass start to obtain a token. Pass that returned token once to obtain the final marker."
+                : "Return a new synthetic marker without I/O.",
+            parameters:
+              stress || parallelBatch
+                ? Type.Object({ step: Type.Integer(), lane: Type.Integer() })
+                : paired
+                  ? Type.Object({ token: Type.String() })
+                  : Type.Object({}),
+            async execute(_, args) {
+              requests++;
+              if (rollover && requests > 1) console.log("probe-repeat=1");
+              assert.ok(args && typeof args === "object");
+              const step = sends - 1,
+                lane =
+                  stress || parallelBatch ? "lane" in args && args.lane : 0;
+              assert.ok(typeof lane === "number");
+              assert.ok(step >= 0 && step < steps && lane >= 0 && lane < width);
+              if (stress || parallelBatch)
+                assert.equal("step" in args && args.step, step);
+              if (paired)
+                assert.equal("token" in args && args.token, tokenFor(step));
+              const slot = step * width + lane;
+              assert.ok(!completed.has(slot));
+              completed.add(slot);
+              executions++;
+              if (variant === "steer")
+                await session.steer(
+                  "Use the result already returned by smoke_echo. Do not call any more tools. Prefix the marker with STEERED_ and return only that string.",
+                );
+              if (variant === "tool-change") session.setActiveToolsByName([]);
+              return {
+                content: [{ type: "text", text: value(step, lane) }],
+                details: {},
+              };
+            },
+          },
+        ],
   });
   try {
-    assert.deepEqual(session.getActiveToolNames(), [tool]);
+    assert.deepEqual(session.getActiveToolNames(), activeTools);
     const started = performance.now();
     for (turn = 0; turn < rounds; turn++) {
       completed.clear();
       sends = executions = requests = 0;
-      marker = `OK_${randomUUID()}`;
+      if (!textOnly || turn === 0) marker = `OK_${randomUUID()}`;
       challenge = `NEXT_${randomUUID()}`;
       await session.prompt(task());
       if (capacityProbe)
@@ -742,7 +767,7 @@ async function probe() {
       );
     }
     console.log(`probe-ms=${Math.round(performance.now() - started)}`);
-    if (live && (paired || historical || capacityProbe)) {
+    if (live && (paired || compareDefaults || capacityProbe)) {
       await delay(5000);
       for (const agentId of agents) {
         try {

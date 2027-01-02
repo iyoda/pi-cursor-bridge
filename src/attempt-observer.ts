@@ -20,6 +20,7 @@ interface AttemptMetrics {
   summary?: true;
   summaryKind?: CompletionRequest["summary"];
   attemptId: string;
+  sendMode: "full-replay" | "delta";
 }
 const unmeasured = null as number | null;
 const newPerformance = () => ({
@@ -73,6 +74,7 @@ type TracePhase =
         | "tool-captured"
         | "cancel-requested"
         | "agent-disposed"
+        | "agent-retained"
         | "cleanup-failed"
         | "cleanup-deferred";
     }
@@ -135,12 +137,13 @@ export function createAttemptObserver(
       measured[`${span}Ms`] =
         (measured[`${span}Ms`] ?? 0) + (performance.now() - from);
     },
-    dispatch(measure: () => SendMetrics) {
+    dispatch(reused: boolean, measure: () => SendMetrics) {
       if (!hooks.noteSend && !hooks.noteUsage && !hooks.noteTrace) return;
       attempt = {
         attemptId: randomUUID(),
         ...(recovery && { recovery }),
         ...(summary && { summary: true, summaryKind: summary }),
+        sendMode: reused ? "delta" : "full-replay",
       };
       if (hooks.noteSend) {
         try {

@@ -138,6 +138,28 @@ Per-call inputs sum exactly to the reported totals in this pair. One extra model
 
 Offline `stress` passed: 50 synthetic turns, 150 two-call batches, 300 Pi tool executions, 50 mock SDK sends. This is not a prolonged live coding session. Parallel out-of-order replies, stale history, rejected batches and call limits also have offline regression tests.
 
+## Text-only Agent reuse and prompt caching
+
+**Observed 2027-01-02 (JST).** Pi 1.12.0, Cursor SDK 1.7.0, `cursor-sdk/auto`, Thinking off, no tools, retry and compaction off. The same conversation of four turns in each arm, with about 7 KB of new synthetic text per turn and a different random value at the start of each conversation, so that the arms cannot share its cache. 20 SDK sends in total, all finished normally. The bridge with reuse was 0.2.11. The fixed folder and Agent ID were prototypes that are not in the repository.
+
+Uncached input tokens:
+
+| Turn  | No reuse | Fixed working folder | Fixed folder and Agent ID, two trials | Reuse |
+| ----- | -------: | -------------------: | ------------------------------------: | ----: |
+| 1     |     3820 |                 3823 |                            3824, 3827 |  3826 |
+| 2     |     5236 |                 5239 |                            1272, 1275 |  1167 |
+| 3     |     6011 |                 6142 |                            1279, 1282 |  1184 |
+| 4     |     7302 |                 3590 |                            7175, 7178 |  1202 |
+| Total |    22369 |                18794 |                          13550, 13562 |  7379 |
+
+Total input was between 42,721 and 42,835 tokens in every arm. Raw token cost was 2.46 US cents without reuse and 1.10 with it. The charged amount was 0 in all arms when it was looked up. The first text of turns 2 to 4 came after about 2.1 s without reuse and 0.95 s with it.
+
+Without reuse, cache reads stayed between 4,864 and 5,248 tokens in every turn, the level of the first turn, although consecutive prompts begin with the same text. With reuse they rose to 8,960, 10,112 and 11,264.
+
+A likely reason is the time. The transcript that the SDK stored has a `<timestamp>` with the current minute before the prompt. In both trials with a fixed Agent ID, the minute changed between turns 3 and 4, and cache reads fell from 9,984 to 5,248 tokens. The comparison did not vary the time by itself, and the fixed folder alone also gave one partial hit, so other causes are possible. No SDK option to omit the time was found. A reused Agent adds its new message after the earlier ones, so their text stays the same.
+
+One conversation per arm, two for the fixed ID, all with turns a few seconds apart. Other models, longer pauses and conversations with tools were not measured.
+
 ## Older results
 
 The other results from before 0.2 are in the [last version that contains them](https://github.com/iyoda/pi-cursor-bridge/blob/dceb92b23919438db725dab0fc033fad6c92e561/docs/live-validation-results.md). Each is a small sample on older Pi and SDK versions, before today's defaults:

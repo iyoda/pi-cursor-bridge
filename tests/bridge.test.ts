@@ -109,6 +109,7 @@ describe("finished runs", () => {
       { source: "sdk-run", ...counts },
       {
         attemptId: expect.any(String),
+        sendMode: "full-replay",
         status: "finished",
         firstTextMs: expect.any(Number),
         performance: expect.objectContaining({
@@ -220,6 +221,7 @@ describe("attempt metrics", () => {
     });
     expect(attempt).toEqual({
       attemptId: expect.any(String),
+      sendMode: "full-replay",
     });
     expect(noteUsage).toHaveBeenCalledExactlyOnceWith(
       { source: "unreported" },

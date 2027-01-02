@@ -110,11 +110,17 @@ export interface CompletionRequest {
   ) => void | Promise<void>;
   showHeld?: (update: InteractionUpdate, gap: string) => void;
   onRunUsage?: (usage: TokenUsage) => void;
+  textReuse?: { take(): AgentOwner | undefined; hold(owner: AgentOwner): void };
 }
 export type BridgeRun = Pick<
   Run,
   "wait" | "cancel" | "status" | "usage" | "stream"
 >;
+export interface AgentOwner {
+  agent: BridgeAgent;
+  workspace: string;
+  dispose(): Promise<void>;
+}
 export interface BridgeAgent {
   send(
     message: string,
