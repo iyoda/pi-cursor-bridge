@@ -57,7 +57,7 @@ describe("in a real Pi session", () => {
         expect(owners(sdk)).toEqual([0, 0, 1]);
         expect(sdk.turns[2]!.prompt).toContain('"Observe"');
         expect(sdk.turns[2]!.prompt).not.toContain("abandoned branch");
-        expect(kept(sdk)).toEqual([false, true]);
+        await vi.waitFor(() => expect(kept(sdk)).toEqual([false, true]));
         await textReuse.clear();
         expect(kept(sdk)).toEqual([false, false]);
         expect(sdk.count("dispose")).toBe(2);
@@ -391,7 +391,7 @@ describe("when Cursor finishes a Run", () => {
     await step();
     expect((await step(user("next"))).stopReason).toBe("stop");
     expect(owners(sdk)).toEqual([0, 1]);
-    expect(kept(sdk)[0]).toBe(false);
+    await vi.waitFor(() => expect(kept(sdk)[0]).toBe(false));
   });
 
   it("stops waiting when Pi aborts", async () => {
@@ -436,7 +436,7 @@ describe("when Cursor finishes a Run", () => {
     const overlap = ask([...messages, user("overlap")]);
     await disposal.reached;
     reading.open();
-    await vi.waitFor(() => expect(new Set(owners(sdk)).size).toBe(3));
+    await vi.waitFor(() => expect(owners(sdk).sort()).toEqual([0, 1, 2]));
     disposal.open();
     for (const reply of [waiting, overlap])
       expect((await reply).stopReason).toBe("stop");

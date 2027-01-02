@@ -39,8 +39,8 @@ export function createTextReuse(idleMs = DEFAULT_CONFIG.textAgentIdleMs) {
   /** Nothing but a session event waits for this. */
   function discard(owner?: AgentOwner) {
     if (!owner) return;
-    const disposal = owner
-      .dispose()
+    const disposal = Promise.resolve()
+      .then(() => owner.dispose())
       .catch(() => {})
       .finally(() => disposing.delete(disposal));
     disposing.add(disposal);
