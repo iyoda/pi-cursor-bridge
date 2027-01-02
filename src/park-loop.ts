@@ -277,8 +277,8 @@ export function createParkLoop(maxRollovers = DEFAULT_CONFIG.maxRollovers) {
   let chain: Chain | undefined;
   let epoch = 0;
   let checkpoint: (Checkpoint & { ready: boolean }) | undefined;
-  /** By session: usage of a Run that compaction ended, for the next Run. */
-  const owed = new Map<string, TokenUsage[]>();
+  /** Ended by compaction. The next request of the session reports their usage. */
+  const owed = new Set<Chain>();
   const live = () => (chain?.run.closed ? undefined : chain);
 
   function release(owner?: Chain) {
@@ -292,9 +292,13 @@ export function createParkLoop(maxRollovers = DEFAULT_CONFIG.maxRollovers) {
     if (live()) await owner!.run.stop();
     release(owner);
   }
-  function reportOwed({ sessionId = "", onLostUsage }: Conversation) {
-    for (const usage of owed.get(sessionId) ?? []) onLostUsage?.(usage);
-    owed.delete(sessionId);
+  function reportOwed({ sessionId, onLostUsage }: Conversation) {
+    for (const owner of owed) {
+      if (owner.sessionId !== sessionId || !owner.run.closed) continue;
+      owed.delete(owner);
+      const usage = owner.run.takeUsage();
+      if (usage) onLostUsage?.(usage);
+    }
   }
   function unclaimed() {
     if (chain?.batch && !chain.claimed && !chain.lossSettled)
@@ -435,15 +439,13 @@ export function createParkLoop(maxRollovers = DEFAULT_CONFIG.maxRollovers) {
       const owner = chain;
       if (event.reason !== "threshold" || !owner) return clear();
       const generation = ++epoch;
-      const parked = unclaimed();
+      if (unclaimed()) owed.add(owner);
       checkpoint = undefined;
       owner.lossSettled = true;
       const { sessionId, key, batch, signal, rollovers, run } = owner;
       const resumable =
         batch && !owner.claimed && !run.failure && run.open ? batch : undefined;
       const confirmed = await run.stop();
-      const usage = parked?.run.takeUsage();
-      if (usage) owed.set(sessionId, [...(owed.get(sessionId) ?? []), usage]);
       release(owner);
       if (epoch === generation && confirmed && resumable)
         checkpoint = {

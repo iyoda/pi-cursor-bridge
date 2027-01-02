@@ -715,6 +715,16 @@ describe("mismatched continuations", () => {
       },
     );
 
+    it("reports the usage on results that arrive right after the Run has closed", async () => {
+      const pi = await park({}, { timeoutMs: 100 });
+      await vi.waitFor(() => expect(pi.sdk.count("dispose")).toBe(1));
+      const compacting = pi.parkLoop.beforeCompact(threshold);
+      expect(await resume(pi, "nothing")).toMatchObject(failed(101));
+      await compacting;
+      await pi.parkLoop.afterCompact(threshold);
+      expect(await next(pi)).toMatchObject(answered);
+    });
+
     it("reports the usage on results that arrive while the Run is being stopped", async () => {
       const cleaning = gate();
       const pi = await park({
@@ -757,24 +767,30 @@ describe("mismatched continuations", () => {
     });
 
     it.each<[string, object, Ask[1]?]>([
-      ["a new prompt", { stopReason: "stop", usage: { totalTokens: 258 } }],
+      ["a new prompt", withUsage],
       [
         "a request that fails at once",
-        { stopReason: "aborted", usage: { totalTokens: 202 } },
+        aborted,
         { signal: AbortSignal.abort() },
       ],
-    ])("adds up the usage of two Runs for %s", async (_, expected, options) => {
-      const pi = open([[[0]], [[2]]]);
-      await pi.ask(pi.messages, { timeoutMs: 100 });
-      await vi.waitFor(() => expect(pi.sdk.count("dispose")).toBe(1));
-      const compacting = pi.parkLoop.beforeCompact(threshold);
-      const second = await pi.ask([user("second")]);
-      expect(second.stopReason).toBe("toolUse");
-      await compacting;
-      if (!options) await pi.parkLoop.beforeCompact(threshold);
-      expect(await pi.ask([user("next")], options)).toMatchObject(expected);
-      expect(await pi.ask([user("next")])).toMatchObject(answered);
-    });
+    ])(
+      "keeps the usage of two Runs apart for %s",
+      async (_, expected, options) => {
+        const pi = open([[[0]], [[2]]]);
+        await pi.ask(pi.messages, { timeoutMs: 100 });
+        await vi.waitFor(() => expect(pi.sdk.count("dispose")).toBe(1));
+        const compacting = pi.parkLoop.beforeCompact(threshold);
+        const second = await pi.ask([user("second")]);
+        expect(second).toMatchObject({
+          stopReason: "toolUse",
+          usage: { totalTokens: 101 },
+        });
+        await compacting;
+        if (!options) await pi.parkLoop.beforeCompact(threshold);
+        expect(await pi.ask([user("next")], options)).toMatchObject(expected);
+        expect(await pi.ask([user("next")])).toMatchObject(answered);
+      },
+    );
 
     it.each(["before", "after"])(
       "reports the usage on the results that hold the Run %s they reach it",
@@ -797,12 +813,9 @@ describe("mismatched continuations", () => {
         await hook.reached;
         await pi.parkLoop.beforeCompact(threshold);
         await pi.parkLoop.afterCompact(threshold);
-        hook.open();
-        expect(await holder).toMatchObject({
-          stopReason: "error",
-          usage: { totalTokens: 101 },
-        });
         expect(await next(pi)).toMatchObject(answered);
+        hook.open();
+        expect(await holder).toMatchObject(failed(101));
       },
     );
 
