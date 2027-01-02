@@ -36,7 +36,7 @@ export function createTextReuse(idleMs = DEFAULT_CONFIG.textAgentIdleMs) {
   let events = 0;
   let active = 0;
   let retireReservation: (() => void) | undefined;
-  /** Nothing but a session event waits for this. */
+  /** Only a session event waits for this. The owner reports its own failures. */
   function discard(owner?: AgentOwner) {
     if (!owner) return;
     const disposal = Promise.resolve()

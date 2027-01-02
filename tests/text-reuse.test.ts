@@ -1,10 +1,14 @@
 import { existsSync } from "node:fs";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { Agent } from "@cursor/sdk";
-import type { SimpleStreamOptions } from "@earendil-works/pi-ai";
+import type {
+  SimpleStreamOptions,
+  TranscriptContext,
+} from "@earendil-works/pi-ai";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { defaultWorkspaceRemoval } from "../src/agent-owner.js";
 import { runCompletion, type CompletionDependencies } from "../src/bridge.js";
+import type { AgentOwner } from "../src/run-contract.js";
 import { createTextReuse } from "../src/text-reuse.js";
 import {
   delay,
@@ -580,6 +584,38 @@ describe("when Cursor finishes a Run", () => {
     },
   );
 });
+
+it.each([true, false])(
+  "registers a disposal before it starts (fails at once: %s)",
+  async (fails) => {
+    const textReuse = createTextReuse();
+    const disposal = gate();
+    const cleared = vi.fn();
+    const dispose = vi.fn(() => {
+      if (fails) throw Error("disposal failed");
+      void textReuse.clear().then(cleared);
+      return disposal.pass();
+    });
+    const messages = [user("hello")];
+    const begin = () =>
+      textReuse.begin({
+        sessionId: "session",
+        replay: { instructions: "", transcript: messages, tools: [] },
+        context: { messages } as unknown as TranscriptContext,
+        model: { provider: "cursor-sdk", id: "auto" },
+        identity: [],
+      });
+    const lease = begin();
+    lease.transport!.hold({ dispose } as unknown as AgentOwner);
+    await lease.finish();
+    await nextTurn();
+    expect(dispose).toHaveBeenCalledOnce();
+    expect(cleared).not.toHaveBeenCalled();
+    expect(begin().transport).toBeDefined();
+    disposal.open();
+    await textReuse.clear();
+  },
+);
 
 it.each<[string, string[], Script?, stuck?: boolean]>([
   ["is disposed", ["agent-disposed"]],

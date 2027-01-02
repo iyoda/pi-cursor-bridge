@@ -6,7 +6,7 @@
 - Keep the idle text-only Agent out of requests for which Pi sets `disableContinuation`. Remove it at once when the next request does not match, for example after a change of account, instead of when that request ends. Do not reuse an Agent after a stream hook failed.
 - Reuse a text-only Agent only if the conversation that the SDK stored contains all of its answers. If the connection broke right after an answer, or the SDK could not write its state, the next turn went to an Agent that did not know that answer. Such a turn now sends the full history.
 - Do not make a request wait until the Agent of an earlier text-only turn is disposed. A reply could end up to about six seconds late if that Agent was slow to close, for example when tools were enabled after a text-only turn. Session events, including shutdown, still wait for the disposals that are in progress when they arrive.
-- Show in the trace (`PI_CURSOR_SDK_TRACE=1`) how the disposal of an Agent that was kept for reuse ended, and a failed cleanup of a Run that arrived after an abort. These entries follow `terminal`.
+- Show in the trace (`PI_CURSOR_SDK_TRACE=1`) how the disposal of an Agent that was kept for reuse ended, and a failed cleanup after a send that was still pending when Pi aborted. These entries follow `terminal`.
 
 ## [0.2.11]
 
