@@ -392,32 +392,106 @@ describe("when Cursor finishes a Run", () => {
   });
 
   it("stops waiting when Pi aborts", async () => {
-    const reading = holdRead();
+    holdRead();
     const { sdk, messages, step, ask } = open();
     await step();
     const controller = new AbortController();
     const { signal } = controller;
     const next = ask([...messages, user("next")], { signal });
     await nextTurn();
+    const start = performance.now();
     controller.abort();
     expect((await next).stopReason).toBe("aborted");
-    expect(sdk.count("send")).toBe(1);
-    reading.open();
+    expect(performance.now() - start).toBeLessThan(500);
+    expect(sdk.log).toEqual(["send", "dispose"]);
     await step(user("again"));
-    expect(owners(sdk)).toEqual([0, 0]);
+    expect(owners(sdk)).toEqual([0, 1]);
   });
 
-  it("does not use the Agent after a session event during the read", async () => {
+  it("neither uses nor keeps an Agent after a session event during the read", async () => {
     const reading = holdRead();
     const { sdk, step, textReuse } = open();
     await step();
     const next = step(user("next"));
     await nextTurn();
     await textReuse.clear();
+    expect(kept(sdk)).toEqual([false]);
     reading.open();
     expect((await next).stopReason).toBe("stop");
     expect(owners(sdk)).toEqual([0, 1]);
-    expect(kept(sdk)[0]).toBe(false);
+    expect(kept(sdk)).toEqual([false, false]);
+  });
+
+  it("replays the history if a session event comes before the end of a good read", async () => {
+    const reading = holdRead();
+    const disposal = gate();
+    const { sdk, step, textReuse } = open({ dispose: disposal.pass });
+    await step();
+    const next = step(user("next"));
+    await nextTurn();
+    const cleared = textReuse.clear();
+    await disposal.reached;
+    reading.open();
+    await vi.waitFor(() => expect(owners(sdk)).toEqual([0, 1]));
+    disposal.open();
+    await cleared;
+    expect((await next).stopReason).toBe("stop");
+    expect(sdk.turns[1]!.prompt).toContain("run the fixture");
+  });
+
+  it("sends the text that Pi passed, even if Pi edits it during the read", async () => {
+    const reading = holdRead();
+    const { sdk, messages, step, ask } = open();
+    await step();
+    const message = user("intended");
+    const next = ask([...messages, message]);
+    await nextTurn();
+    message.content = "changed";
+    reading.open();
+    await next;
+    expect(sdk.turns[1]!.prompt).toBe("intended");
+  });
+
+  it.each(["session", "other"])(
+    "starts a Run with tools during the read and leaves it alone (session %s)",
+    async (sessionId) => {
+      const reading = holdRead();
+      const { sdk, messages, step, ask } = open({
+        wait: (turn) =>
+          turn.options.tools!.length
+            ? turn.play("start:0/call:0")
+            : Promise.resolve({ result: "answer" }),
+      });
+      await step();
+      const waiting = ask([...messages, user("next")]);
+      await nextTurn();
+      const request = ask(
+        [user("Observe")],
+        { sessionId },
+        { tools: [tool("observe")] },
+      );
+      expect((await request).stopReason).toBe("toolUse");
+      expect(sdk.count("send")).toBe(2);
+      const before = sdk.count("cancel");
+      reading.open();
+      expect((await waiting).stopReason).toBe("stop");
+      expect(sdk.turns[2]!.prompt).toContain("run the fixture");
+      expect(sdk.count("cancel")).toBe(before);
+    },
+  );
+
+  it("waits at a session event until an incomplete Agent is disposed", async () => {
+    const disposal = gate();
+    const { sdk, step, textReuse } = open({
+      store: () => [],
+      dispose: disposal.pass,
+    });
+    await step();
+    await disposal.reached;
+    const cleared = textReuse.clear();
+    disposal.open();
+    await cleared;
+    expect(kept(sdk)).toEqual([false]);
   });
 });
 

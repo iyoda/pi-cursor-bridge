@@ -15,6 +15,7 @@ type Entry = {
   answers: string[];
   /** Whether the SDK stored all of it. Unset while it is being read. */
   complete?: boolean;
+  checked?: Promise<void>;
 };
 
 function singleText(content: unknown): string | undefined {
@@ -35,7 +36,7 @@ async function discard(owner?: AgentOwner) {
 export function createTextReuse(idleMs = DEFAULT_CONFIG.textAgentIdleMs) {
   let idle: Entry | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let checking: Promise<void> | undefined;
+  let disposing: Promise<void> | undefined;
   let generation = 0;
   let active = 0;
   let retireReservation: (() => Promise<void>) | undefined;
@@ -53,22 +54,27 @@ export function createTextReuse(idleMs = DEFAULT_CONFIG.textAgentIdleMs) {
       if (idle === entry) void discard(takeIdle()?.owner);
     }, idleMs);
     timer.unref();
-    checking = remembers(entry.owner, entry.answers).then((complete) => {
+    entry.checked = remembers(entry.owner, entry.answers).then((complete) => {
       entry.complete = complete;
-      if (!complete && idle === entry) void discard(takeIdle()?.owner);
+      if (!complete && idle === entry) disposing = discard(takeIdle()?.owner);
     });
   }
 
   async function clear() {
     generation++;
     const previous = takeIdle();
-    await Promise.all([discard(previous?.owner), retireReservation?.()]);
+    await Promise.all([
+      discard(previous?.owner),
+      retireReservation?.(),
+      disposing,
+    ]);
   }
 
   function replayOnly() {
     active++;
     const cleanup = clear();
     return {
+      checking: undefined,
       delta: undefined,
       transport: undefined,
       async finish() {
@@ -83,12 +89,6 @@ export function createTextReuse(idleMs = DEFAULT_CONFIG.textAgentIdleMs) {
 
   return {
     clear,
-    /** Pending while the last Agent is checked, but for at most a second. */
-    checked(signal: AbortSignal): Promise<void> | undefined {
-      if (!idle || idle.complete) return undefined;
-      const wait = bounded(checking!, CHECK_WAIT_MS).catch(() => {});
-      return untilAborted(wait, signal);
-    },
     begin({
       sessionId,
       replay,
@@ -133,9 +133,8 @@ export function createTextReuse(idleMs = DEFAULT_CONFIG.textAgentIdleMs) {
       const transcript = openTranscript(replay.transcript.slice(0, -1));
       const previous = takeIdle();
       const matches =
-        !!previous?.complete &&
-        previous.key === key &&
-        previous.history === transcript.digest();
+        previous?.key === key && previous.history === transcript.digest();
+      let reuse = matches && !!previous.complete;
       transcript.append(replay.transcript.slice(-1));
       active++;
       const epoch = generation;
@@ -157,14 +156,29 @@ export function createTextReuse(idleMs = DEFAULT_CONFIG.textAgentIdleMs) {
         active--;
       };
       return {
-        delta: matches ? text : undefined,
+        /** Set if `delta` depends on a check that has not ended yet. */
+        checking:
+          matches && !reuse
+            ? async (signal: AbortSignal) => {
+                const wait = bounded(previous.checked!, CHECK_WAIT_MS);
+                await untilAborted(
+                  wait.catch(() => {}),
+                  signal,
+                );
+                reuse = !!previous.complete && epoch === generation;
+                if (!reuse) void retire();
+              }
+            : undefined,
+        get delta() {
+          return reuse ? text : undefined;
+        },
         transport: {
           take() {
-            if (matches && epoch !== generation)
+            if (reuse && epoch !== generation)
               throw new Error(
                 "Cursor text continuation was invalidated before sending.",
               );
-            if (!matches) return undefined;
+            if (!reuse) return undefined;
             const owner = available;
             available = undefined;
             return owner;
@@ -182,7 +196,7 @@ export function createTextReuse(idleMs = DEFAULT_CONFIG.textAgentIdleMs) {
               .append([{ role: "assistant", content: assistantContent }])
               .digest();
             const answers = [
-              ...(matches ? previous.answers : []),
+              ...(reuse ? previous!.answers : []),
               answerText(assistantContent),
             ];
             const entry: Entry = { key, owner: retained, history, answers };

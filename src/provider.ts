@@ -340,9 +340,6 @@ export function createCursorSdkProvider(
       let projected: { prompt: string; json?: string };
       if (summary) projected = { prompt: summary.prompt(context) };
       else {
-        const checked =
-          !options.disableContinuation && deps.textReuse?.checked(signal);
-        if (checked) await checked;
         turn = openTurn({
           model,
           context,
@@ -358,6 +355,10 @@ export function createCursorSdkProvider(
         promptStartedAt === undefined
           ? undefined
           : performance.now() - promptStartedAt;
+      if (lease?.checking) {
+        await lease.checking(signal);
+        if (lease.delta !== undefined) projected = { prompt: lease.delta };
+      }
       const hookDeadline = () =>
         abortAfter(timeoutMs, COMPLETION_TIMEOUT_ERROR, signal);
       const { onPayload } = options;
