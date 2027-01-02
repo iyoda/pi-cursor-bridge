@@ -435,8 +435,10 @@ export function createCursorSdkProvider(
       stream.push({ type: "done", reason, message: output });
     } catch (error) {
       acceptingDeltas = false;
-      const unreported = turn?.ticket
-        ? await turn.ticket.stop()
+      // A turn without a ticket owns no Run, so one that is parked now belongs to
+      // another request. Without a turn, only a summary has awaited anything.
+      const unreported = turn
+        ? await turn.ticket?.stop()
         : !summary &&
           (await deps.parkLoop?.clearRequest({ sessionId, model, context }));
       if (unreported) addUsage(output.usage, unreported);

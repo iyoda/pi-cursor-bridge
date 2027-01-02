@@ -107,6 +107,62 @@ it("reports the usage of a replaced Run once when the tool-free replacement fail
   expect(reply.usage.totalTokens).toBe(101);
 });
 
+describe("a request without tools that fails after a later Run started", () => {
+  type Hold = () => Promise<void>;
+  async function overtake(options: (hold: Hold) => Ask[1], refused = false) {
+    const held = gate();
+    const controller = new AbortController();
+    const pi = open([[[0]], [[0]]], undefined, {
+      async send(turn) {
+        if (!refused || turn.options.tools!.length) return;
+        await held.pass();
+        throw Error("refused");
+      },
+    });
+    const { signal } = controller;
+    const aside = { signal, ...options(held.pass) };
+    const older = pi.ask([user("summarize")], aside, { tools: [] });
+    await held.reached;
+    return {
+      ...pi,
+      async failOlder() {
+        if (!refused) controller.abort();
+        held.open();
+        const { stopReason } = await older;
+        expect(stopReason).toBe(refused ? "error" : "aborted");
+      },
+    };
+  }
+
+  it.each<[string, (hold: Hold) => Ask[1], refused?: boolean]>([
+    ["aborted while it runs", (hold) => ({ onProviderStreamEvent: hold })],
+    ["aborted in its payload hook", (hold) => ({ onPayload: hold })],
+    [
+      "aborted without a session",
+      (hold) => ({ onProviderStreamEvent: hold, sessionId: undefined }),
+    ],
+    ["refused by Cursor", () => ({}), true],
+  ])("leaves that Run alone when it is %s", async (_, options, refused) => {
+    const pi = await overtake(options, refused);
+    expect((await pi.step()).stopReason).toBe("toolUse");
+    await pi.failOlder();
+    expect((await pi.step(result(0))).stopReason).toBe("stop");
+    expect(pi.answered()).toEqual([0]);
+    expect(pi.sdk.turns.at(-1)!.status).toBe("finished");
+  });
+
+  it("does not keep a later request from starting its Run", async () => {
+    const pi = await overtake((hold) => ({ onProviderStreamEvent: hold }));
+    const hook = gate();
+    const later = pi.ask(pi.messages, { onPayload: () => hook.pass() });
+    await hook.reached;
+    await pi.failOlder();
+    hook.open();
+    expect((await later).stopReason).toBe("toolUse");
+    await pi.parkLoop.clear();
+  });
+});
+
 describe("mismatched continuations", () => {
   type Parked = Awaited<ReturnType<typeof park>>;
   async function park(script?: Script, options?: Ask[1]) {
@@ -690,6 +746,31 @@ describe("mismatched continuations", () => {
       expect(pi.received).toEqual([]);
     },
   );
+
+  it("still reports a lost Run after steering without tools fails", async () => {
+    const pi = await park(undefined, { timeoutMs: 100 });
+    await vi.waitFor(() => expect(pi.usages).toHaveLength(1));
+    const steered = [...pi.messages, pi.first, result(0), user("adjust")];
+    expect(await pi.ask(steered, failing(), { tools: [] })).toMatchObject({
+      stopReason: "error",
+      usage: { totalTokens: 0 },
+    });
+    expect(await resume(pi, "nothing")).toMatchObject({
+      stopReason: "error",
+      errorMessage: expect.stringContaining("(parked/idle)"),
+      usage: { totalTokens: 101 },
+    });
+  });
+
+  it("stops the parked Run for a request that is aborted before it is prepared", async () => {
+    const pi = await park();
+    const signal = AbortSignal.abort();
+    expect(await pi.ask([user("other")], { signal })).toMatchObject({
+      stopReason: "aborted",
+      usage: { totalTokens: 101 },
+    });
+    expect(pi.sdk.log).toEqual(interrupted);
+  });
 
   it("still reports a lost Run after a separate request during its cleanup", async () => {
     const cleaning = gate();
