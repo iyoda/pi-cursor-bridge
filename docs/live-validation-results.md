@@ -4,7 +4,7 @@ These are point-in-time observations, not release guarantees. For today’s defa
 
 ## Coverage of the current `multi` path
 
-No new live inference was run for 0.2.7, 0.2.8 or 0.2.9. For 0.2.10, three probes checked [hidden helper calls](#hidden-helper-calls-in-tool-counts) in parallel batches of three to five on Grok. For 0.2.11, probes checked [calls to unknown tools](#calls-to-unknown-tools) on Grok and [text around tool calls](#text-around-tool-calls) on `auto`. The other observations below predate at least some of the current defaults. They are not an end-to-end validation of those defaults together.
+No new live inference was run for 0.2.7, 0.2.8 or 0.2.9. For 0.2.10, three probes checked [hidden helper calls](#hidden-helper-calls-in-tool-counts) in parallel batches of three to five on Grok. For 0.2.11, probes checked [calls to unknown tools](#calls-to-unknown-tools) on Grok and [text around tool calls](#text-around-tool-calls) on `auto`. Two more observations on `auto` concern text-only requests, which do not use the `multi` path: a [comparison of four turns](#text-only-agent-reuse-and-prompt-caching) with 0.2.11, and [three sends](#check-of-the-stored-conversation) with the check of the stored conversation that was added after 0.2.11. The other observations below predate at least some of the current defaults. They are not an end-to-end validation of those defaults together.
 
 | Scenario                            | Earlier live evidence                                                                                    | Offline coverage and remaining limits                                                                                                                                                                                        |
 | ----------------------------------- | -------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -13,6 +13,7 @@ No new live inference was run for 0.2.7, 0.2.8 or 0.2.9. For 0.2.10, three probe
 | Delayed MCP delivery                | Incomplete event sequences motivated the tests. A missing event does not identify the cause or duration. | Six-second wait, changing deficits and missing pairs are tested offline.                                                                                                                                                     |
 | Fork, session change and compaction | Earlier CLI RPC checks exercised branching and summarization outside the current parked path.            | Lifecycle events and real Pi sessions with a fake SDK cover ownership and usage splitting. Switching a live parked session in the CLI remains unverified.                                                                    |
 | Pi summaries and SDK summaries      | Earlier compaction runs predate the isolated route.                                                      | Pi 1.12.0 with fake SDK responses covers manual, automatic, split-turn and branch summaries, and text-only completion after a verified internal SDK summary. Live quality, timing and observer drain latency are unverified. |
+| Text-only Agent reuse               | After 0.2.11: three sends reused one Agent, and Cursor stored one turn per send.                         | Missing, partial and extra stored turns and a slow check are tested offline with the real SDK store. No live run lost its connection or its checkpoint.                                                                      |
 
 ### Open checks
 
@@ -20,6 +21,7 @@ In addition to the unverified items in the table, these are open. Each needs sep
 
 - Shortening of older tool results by itself. Every live comparison so far combined it with compact tool definitions (names only in the replay), ran each arm once and used a larger limit than today's 4 KiB. Repeat the arms in alternating order.
 - Memory use in long sessions.
+- Text-only reuse in a long conversation, and after a connection that breaks at the end of an answer.
 - Long coding sessions with the current defaults that cross rollovers and use large parallel batches.
 
 ## Hidden helper calls in tool counts
@@ -158,7 +160,19 @@ Without reuse, cache reads stayed between 4,864 and 5,248 tokens in every turn, 
 
 A likely reason is the time. The transcript that the SDK stored has a `<timestamp>` with the current minute before the prompt. In both trials with a fixed Agent ID, the minute changed between turns 3 and 4, and cache reads fell from 9,984 to 5,248 tokens. The comparison did not vary the time by itself, and the fixed folder alone also gave one partial hit, so other causes are possible. No SDK option to omit the time was found. A reused Agent adds its new message after the earlier ones, so their text stays the same.
 
-One conversation per arm, two for the fixed ID, all with turns a few seconds apart. Other models, longer pauses and conversations with tools were not measured.
+One conversation per arm, two for the fixed ID, all with turns a few seconds apart. Other models, longer pauses and conversations with tools were not measured. Since then the bridge reuses an Agent only if the check below succeeds in time. Otherwise the turn sends the full history, as in the column without reuse.
+
+### Check of the stored conversation
+
+**Passed 2027-01-02 (JST).** Same versions and model, no tools, with the code of [#98](https://github.com/iyoda/pi-cursor-bridge/pull/98), which reuses an Agent only if the conversation that the SDK stored contains all of its answers. One short synthetic conversation, three SDK sends, no retries.
+
+| Send | Sent          | Prompt bytes | Input tokens | Uncached | Check after the answer |
+| ---- | ------------- | -----------: | -----------: | -------: | ---------------------: |
+| 1    | Full history  |          998 |         8603 |     2843 |                  25 ms |
+| 2    | New text only |           56 |         8730 |      154 |                   5 ms |
+| 3    | New text only |           31 |         8791 |       87 |                   4 ms |
+
+Cursor stored one turn per send, with the same answers that Pi got, so all three sends used one Agent. This shows that the check lets a normal conversation through. It is not a comparison with full replay. Every checkpoint was complete; missing ones are only simulated offline.
 
 ## Older results
 
