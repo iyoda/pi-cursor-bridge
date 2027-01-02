@@ -697,16 +697,38 @@ describe("mismatched continuations", () => {
       },
     );
 
-    it.each(["no tools", "tool choice none"])(
+    it.each<[string, ...Ask[0]]>([
+      ["no tools"],
+      ["tool choice none"],
+      ["no tools", user("adjust")],
+      ["tool choice none", user("adjust")],
+    ])(
       "reports the usage on results that Pi returns with %s",
-      async (edit) => {
+      async (edit, ...steering) => {
         const pi = await park();
         await pi.parkLoop.beforeCompact(threshold);
         await pi.parkLoop.clear();
-        expect(await resume(pi, edit, "checkpoint")).toMatchObject(withUsage);
+        expect(await resume(pi, edit, "checkpoint", ...steering)).toMatchObject(
+          withUsage,
+        );
         expect(await next(pi)).toMatchObject(answered);
       },
     );
+
+    it("reports the usage on results that arrive while the Run is being stopped", async () => {
+      const cleaning = gate();
+      const pi = await park({
+        dispose: () => (pi.sdk.turns.length > 1 ? undefined : cleaning.pass()),
+      });
+      const compacting = pi.parkLoop.beforeCompact(threshold);
+      await cleaning.reached;
+      const reply = resume(pi, "nothing");
+      cleaning.open();
+      expect(await reply).toMatchObject(failed(101));
+      await compacting;
+      await pi.parkLoop.afterCompact(threshold);
+      expect(await next(pi)).toMatchObject(answered);
+    });
 
     it("reports the usage on the first of two requests, even if it fails", async () => {
       const pi = await park();

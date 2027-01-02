@@ -428,6 +428,7 @@ export function createParkLoop(maxRollovers = DEFAULT_CONFIG.maxRollovers) {
         return;
       }
       await clear();
+      reportOwed(request); // Of a Run that compaction was still stopping.
       if (own) return parked?.run.takeUsage();
     },
     async beforeCompact(event: { reason: string }) {
@@ -491,7 +492,8 @@ export function createParkLoop(maxRollovers = DEFAULT_CONFIG.maxRollovers) {
         !active &&
         !snapshot &&
         (!sessionId || !input.enabled || !replay.tools.length);
-      if (!outside || (last === "toolResult" && !foreign)) reportOwed(input);
+      if (!outside || ((last === "toolResult" || update) && !foreign))
+        reportOwed(input);
       if (outside) return;
       checkpoint = undefined;
       const key = requestKey(input);
