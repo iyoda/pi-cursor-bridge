@@ -1,0 +1,299 @@
+import { existsSync } from "node:fs";
+import { setImmediate as nextTurn } from "node:timers/promises";
+import type { SimpleStreamOptions } from "@earendil-works/pi-ai";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { createTextReuse } from "../src/text-reuse.js";
+import {
+  fakeSdk,
+  gate,
+  observeWithPi,
+  openChat,
+  piRetries,
+  tool,
+  user,
+  type Script,
+} from "./kit.js";
+
+type Sdk = ReturnType<typeof fakeSdk>;
+type Chat = ReturnType<typeof open>;
+
+const answers: Script = {
+  wait: async ({ n }) => ({ result: `answer-${n}` }),
+};
+const owners = ({ turns, agents }: Sdk) =>
+  turns.map(({ options }) => agents.indexOf(options));
+const kept = ({ agents }: Sdk) =>
+  agents.map(({ local }) => existsSync(local!.cwd!));
+
+function open(script?: Script) {
+  const textReuse = createTextReuse();
+  onTestFinished(textReuse.clear);
+  const sdk = fakeSdk({ ...answers, ...script });
+  return { ...openChat(sdk, {}, { textReuse }), textReuse, sdk };
+}
+
+describe("in a real Pi session", () => {
+  const using = (textReuse: ReturnType<typeof createTextReuse>) => ({
+    deps: { textReuse },
+    session: { customTools: undefined },
+  });
+
+  it("retains a clean Agent and drops abandoned history", async () => {
+    const textReuse = createTextReuse();
+    await observeWithPi(
+      answers,
+      using(textReuse),
+      async ({ session, manager, sdk }) => {
+        const first = manager.getLeafId()!;
+        await session.prompt("abandoned branch");
+        expect(sdk.turns[1]!.prompt).toBe("abandoned branch");
+        await session.navigateTree(first);
+        await session.prompt("new branch");
+        expect(owners(sdk)).toEqual([0, 0, 1]);
+        expect(sdk.turns[2]!.prompt).toContain('"Observe"');
+        expect(sdk.turns[2]!.prompt).not.toContain("abandoned branch");
+        expect(kept(sdk)).toEqual([false, true]);
+        await textReuse.clear();
+        expect(kept(sdk)).toEqual([false, false]);
+        expect(sdk.count("dispose")).toBe(2);
+      },
+    );
+  });
+
+  it("does not let automatic retry replay an ambiguous reused send", async () => {
+    await observeWithPi(
+      {
+        ...answers,
+        send({ n }) {
+          if (n) throw Error("503 Service Unavailable");
+        },
+      },
+      using(createTextReuse()),
+      async ({ session, sdk }) => {
+        await session.prompt("might already be accepted");
+        await session.waitForIdle();
+        expect(owners(sdk)).toEqual([0, 0]);
+        expect(sdk.log).toEqual(["send", "send", "dispose"]);
+        expect(session.messages.at(-1)).toMatchObject({ stopReason: "error" });
+      },
+    );
+  });
+
+  it("expires the idle owner after disposal without a shutdown event", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => void vi.useRealTimers());
+    let idle!: Sdk;
+    await observeWithPi(
+      answers,
+      using(createTextReuse(1000)),
+      async ({ session, sdk }) => {
+        idle = sdk;
+        await vi.advanceTimersByTimeAsync(900);
+        await session.prompt("second");
+        expect(owners(sdk)).toEqual([0, 0]);
+      },
+    );
+    await vi.advanceTimersByTimeAsync(999);
+    expect(idle.count("dispose")).toBe(0);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(idle.count("dispose")).toBe(1);
+    vi.useRealTimers();
+    await vi.waitFor(() => expect(kept(idle)).toEqual([false]));
+  });
+});
+
+describe("a changed second request", () => {
+  type Request = Chat & {
+    options: SimpleStreamOptions;
+    context: NonNullable<Parameters<Chat["ask"]>[2]>;
+  };
+  type Change = (request: Request) => unknown;
+  async function second(chat: Chat, change: Change) {
+    await chat.step();
+    const request: Request = { ...chat, options: {}, context: {} };
+    change(request);
+    return chat.ask(
+      [...chat.messages, user("new request")],
+      request.options,
+      request.context,
+    );
+  }
+
+  it.each<[string, Change]>([
+    ["tools", ({ context }) => (context.tools = [tool("synthetic")])],
+    ["session", ({ options }) => (options.sessionId = "other")],
+    ["instructions", ({ context }) => (context.systemPrompt = "changed")],
+    [
+      "answer",
+      ({ messages }) =>
+        Object.assign(messages[1]!, {
+          content: [{ type: "text", text: "regenerated" }],
+        }),
+    ],
+  ])(
+    "replays the history to another Agent after new %s",
+    async (changed, change) => {
+      const chat = open();
+      const reply = await second(chat, change);
+      const { prompt } = chat.sdk.turns[1]!;
+      expect(reply.stopReason).toBe("stop");
+      expect(owners(chat.sdk)).toEqual([0, 1]);
+      expect(prompt).toContain("run the fixture");
+      expect(prompt).toContain(
+        changed === "answer" ? "regenerated" : "answer-0",
+      );
+      if (changed === "answer") expect(prompt).not.toContain("answer-0");
+    },
+  );
+
+  it.each<[string, Change, stopReason?: string]>([
+    [
+      "is aborted",
+      ({ options }) => {
+        const controller = new AbortController();
+        options.signal = controller.signal;
+        options.onPayload = () => controller.abort();
+      },
+      "aborted",
+    ],
+    [
+      "has its payload replaced",
+      ({ options }) => (options.onPayload = () => ({ prompt: "replacement" })),
+    ],
+    [
+      "is invalidated",
+      ({ options, textReuse }) => (options.onPayload = textReuse.clear),
+    ],
+    ["fails to send", () => {}],
+  ])(
+    "neither sends nor repeats a delta that %s",
+    async (failure, change, stopReason = "error") => {
+      const fails = failure === "fails to send";
+      const chat = open({
+        send({ n }) {
+          if (fails && n === 1) throw Error("503 Service Unavailable");
+        },
+      });
+      const reply = await second(chat, change);
+      expect(reply.stopReason).toBe(stopReason);
+      expect(piRetries(reply.errorMessage)).toBe(false);
+      expect(chat.sdk.log).toEqual([
+        "send",
+        ...(fails ? ["send"] : []),
+        "dispose",
+      ]);
+      await chat.step(user("after refusal"));
+      expect(owners(chat.sdk).at(-1)).toBe(1);
+      expect(chat.sdk.turns.at(-1)!.prompt).toContain("run the fixture");
+    },
+  );
+
+  it("releases an undispatched Agent while its session is invalidated", async () => {
+    const chat = open();
+    let released: boolean[] | undefined;
+    const reply = await second(chat, ({ options, textReuse, sdk }) => {
+      options.onPayload = async () => {
+        await textReuse.clear();
+        released = kept(sdk);
+      };
+    });
+    expect(released).toEqual([false]);
+    expect(reply.stopReason).toBe("error");
+    expect(chat.sdk.log).toEqual(["send", "dispose"]);
+  });
+});
+
+describe.each([false, true])("with an Agent to reuse: %s", (reuse) => {
+  async function opened() {
+    const chat = open();
+    if (reuse) await chat.step();
+    else chat.messages.pop();
+    return chat;
+  }
+
+  it("matches the sent transcript when a payload hook edits Pi history", async () => {
+    const { sdk, messages, step, ask } = await opened();
+    const part = { type: "text" as const, text: "sent text" };
+    messages.push({ ...user(""), content: [part] });
+    const reply = await ask(messages, {
+      onPayload: () => void (part.text = "unsent edit"),
+    });
+    expect(reply.stopReason).toBe("stop");
+    expect(sdk.turns.at(-1)!.prompt).toContain("sent text");
+    expect(sdk.turns.at(-1)!.prompt).not.toContain("unsent edit");
+    expect((await step(reply, user("follow-up"))).stopReason).toBe("stop");
+    expect(owners(sdk).at(-1)).toBe(1);
+    expect(sdk.turns.at(-1)!.prompt).toContain("unsent edit");
+  });
+
+  it("disposes the Agent if Pi aborts before publishing the completed turn", async () => {
+    const { sdk, textReuse, messages, step, ask } = await opened();
+    const controller = new AbortController();
+    const { begin } = textReuse;
+    vi.spyOn(textReuse, "begin").mockImplementationOnce((input) => {
+      const lease = begin(input);
+      const { finish } = lease;
+      return Object.assign(lease, {
+        async finish(content?: unknown) {
+          const publish = await finish(content);
+          controller.abort();
+          return publish;
+        },
+      });
+    });
+    messages.push(user("aborted at completion"));
+    const reply = await ask(messages, { signal: controller.signal });
+    expect(reply.stopReason).toBe("aborted");
+    expect(sdk.count("dispose")).toBe(1);
+    expect(kept(sdk)).toEqual([false]);
+    const next = await step({ ...reply, stopReason: "stop" }, user("next"));
+    expect(next.stopReason).toBe("stop");
+    expect(owners(sdk).at(-1)).toBe(1);
+  });
+});
+
+it("does not retain an Agent after the SDK reports a summary late", async () => {
+  const { sdk, step } = open({
+    async *stream({ n }) {
+      if (n) return;
+      await nextTurn();
+      yield { type: "summary", status: "completed" };
+    },
+  });
+  expect((await step()).stopReason).toBe("stop");
+  expect(sdk.log).toEqual(["send", "dispose"]);
+  await step(user("after SDK summary"));
+  expect(owners(sdk)).toEqual([0, 1]);
+  expect(sdk.turns[1]!.prompt).toContain("run the fixture");
+});
+
+it("does not let an overlapping request publish or borrow a stale continuation", async () => {
+  const { sdk, messages, step, ask } = open();
+  await step();
+  const hook = gate();
+  const held = ask([...messages, user("held")], { onPayload: hook.pass });
+  await hook.reached;
+  await step(user("overlap"));
+  hook.open();
+  expect((await held).stopReason).toBe("error");
+  expect(owners(sdk)).toEqual([0, 1]);
+  expect(sdk.turns[1]!.prompt).toContain("run the fixture");
+  await step(user("after overlap"));
+  expect(owners(sdk)).toEqual([0, 1, 2]);
+});
+
+it("does not retain a text continuation while an ineligible side request is pending", async () => {
+  const { sdk, step, ask } = open();
+  const hook = gate();
+  const side = ask([user("auxiliary request")], {
+    sessionId: undefined,
+    onPayload: hook.pass,
+  });
+  await hook.reached;
+  await step();
+  await step(user("next"));
+  expect(owners(sdk)).toEqual([0, 1]);
+  expect(sdk.turns[1]!.prompt).toContain("run the fixture");
+  hook.open();
+  await side;
+});
