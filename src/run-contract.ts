@@ -119,9 +119,12 @@ export type BridgeRun = Pick<
 export interface AgentOwner {
   agent: BridgeAgent;
   workspace: string;
+  /** Completed sends to this Agent. */
+  turns: number;
   dispose(): Promise<void>;
 }
 export interface BridgeAgent {
+  readonly agentId: string;
   send(
     message: string,
     options?: Parameters<SDKAgent["send"]>[1],

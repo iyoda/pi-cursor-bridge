@@ -75,6 +75,7 @@ type TracePhase =
         | "cancel-requested"
         | "agent-disposed"
         | "agent-retained"
+        | "memory-unconfirmed"
         | "cleanup-failed"
         | "cleanup-deferred";
     }

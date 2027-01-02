@@ -19,8 +19,7 @@ import type {
   RunLoss,
   RecoveryDiagnostic,
 } from "./run-contract.js";
-import { join } from "node:path";
-import { JsonlLocalAgentStore } from "@cursor/sdk";
+import { agentStore, remembers } from "./agent-memory.js";
 import {
   abortAfter,
   COMPLETION_TIMEOUT_ERROR,
@@ -165,7 +164,7 @@ export async function runCompletion(
       completed && textReuse && !signal.aborted && (await summaries.drain());
     summaries.stop();
     try {
-      if (
+      const kept =
         completed &&
         drained &&
         !signal.aborted &&
@@ -173,8 +172,12 @@ export async function runCompletion(
         !capture.progress.tool &&
         !capture.progress.hookFailed &&
         completed.text?.trim()
-      ) {
-        textReuse.hold(owner.retain());
+          ? owner.retain()
+          : undefined;
+      const complete = kept && (await remembers(kept, completed!.text!));
+      if (kept && !complete) trace({ phase: "memory-unconfirmed" });
+      if (kept && complete && !signal.aborted) {
+        textReuse!.hold(kept);
         trace({ phase: "agent-retained" });
       } else if (!owner.awaitingAgent) {
         observer.start("cleanup");
@@ -239,7 +242,7 @@ function agentOptions(
       settingSources: [],
       enableAgentRetries: false,
       customTools,
-      store: new JsonlLocalAgentStore(join(workspace, "state")),
+      store: agentStore(workspace),
     },
   };
 }

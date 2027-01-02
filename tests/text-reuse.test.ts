@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { setImmediate as nextTurn } from "node:timers/promises";
+import { Agent } from "@cursor/sdk";
 import type { SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createTextReuse } from "../src/text-reuse.js";
@@ -298,6 +299,58 @@ describe.each([false, true])("with an Agent to reuse: %s", (reuse) => {
     const next = await step({ ...reply, stopReason: "stop" }, user("next"));
     expect(next.stopReason).toBe("stop");
     expect(owners(sdk).at(-1)).toBe(1);
+  });
+});
+
+describe("when Cursor finishes a Run", () => {
+  it.each<[string, NonNullable<Script["store"]>]>([
+    ["nothing", () => []],
+    ["the question only", ([turn]) => [{ ...turn!, answer: "" }]],
+    ["the start of the answer", ([turn]) => [{ ...turn!, answer: "ans" }]],
+  ])("replays the history if it stored %s", async (_, store) => {
+    const { sdk, step } = open({ store });
+    expect((await step()).stopReason).toBe("stop");
+    expect(kept(sdk)).toEqual([false]);
+    await step(user("next"));
+    expect(owners(sdk)).toEqual([0, 1]);
+    expect(sdk.turns[1]!.prompt).toContain("run the fixture");
+    expect(sdk.turns[1]!.prompt).toContain("answer-0");
+  });
+
+  it("replays the history if a later turn is missing, even with equal answers", async () => {
+    const { sdk, step } = open({
+      wait: async () => ({ result: "yes" }),
+      store: (stored, { n }) => (n === 1 ? stored.slice(0, 1) : stored),
+    });
+    await step();
+    await step(user("second"));
+    await step(user("third"));
+    expect(owners(sdk)).toEqual([0, 0, 1]);
+    expect(sdk.turns[2]!.prompt).toContain("second");
+  });
+
+  it("keeps the Agent if it stored only the text after the thinking", async () => {
+    const { sdk, step } = open({
+      async wait(turn) {
+        await turn.text("first part");
+        await turn.think("hm");
+        await turn.text("last part");
+        return { result: "last part" };
+      },
+    });
+    await step();
+    await step(user("next"));
+    expect(owners(sdk)).toEqual([0, 0]);
+  });
+
+  it("replays the history if the stored conversation cannot be read in time", async () => {
+    const list = vi.spyOn(Agent.messages, "list");
+    onTestFinished(() => list.mockRestore());
+    list.mockReturnValue(new Promise(() => {}));
+    const { sdk, step } = open();
+    expect((await step()).stopReason).toBe("stop");
+    await step(user("next"));
+    expect(owners(sdk)).toEqual([0, 1]);
   });
 });
 
