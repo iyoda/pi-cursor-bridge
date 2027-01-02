@@ -5,6 +5,7 @@ import type { SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createTextReuse } from "../src/text-reuse.js";
 import {
+  delay,
   fakeSdk,
   gate,
   observeWithPi,
@@ -408,7 +409,7 @@ describe("when Cursor finishes a Run", () => {
     expect(owners(sdk)).toEqual([0, 1]);
   });
 
-  it("neither uses nor keeps an Agent after a session event during the read", async () => {
+  it("sends nothing after a session event during the read", async () => {
     const reading = holdRead();
     const { sdk, step, textReuse } = open();
     await step();
@@ -417,26 +418,28 @@ describe("when Cursor finishes a Run", () => {
     await textReuse.clear();
     expect(kept(sdk)).toEqual([false]);
     reading.open();
-    expect((await next).stopReason).toBe("stop");
-    expect(owners(sdk)).toEqual([0, 1]);
-    expect(kept(sdk)).toEqual([false, false]);
+    const reply = await next;
+    expect(reply.stopReason).toBe("error");
+    expect(reply.errorMessage).toContain("invalidated before sending");
+    expect(sdk.log).toEqual(["send", "dispose"]);
   });
 
-  it("replays the history if a session event comes before the end of a good read", async () => {
+  it("replays the history if another request overlaps before the end of a good read", async () => {
     const reading = holdRead();
     const disposal = gate();
-    const { sdk, step, textReuse } = open({ dispose: disposal.pass });
+    const { sdk, messages, step, ask } = open({ dispose: disposal.pass });
     await step();
-    const next = step(user("next"));
+    const waiting = ask([...messages, user("waiting")]);
     await nextTurn();
-    const cleared = textReuse.clear();
+    const overlap = ask([...messages, user("overlap")]);
     await disposal.reached;
     reading.open();
-    await vi.waitFor(() => expect(owners(sdk)).toEqual([0, 1]));
+    await vi.waitFor(() => expect(owners(sdk)).toEqual([0, 1, 2]));
     disposal.open();
-    await cleared;
-    expect((await next).stopReason).toBe("stop");
-    expect(sdk.turns[1]!.prompt).toContain("run the fixture");
+    for (const reply of [waiting, overlap])
+      expect((await reply).stopReason).toBe("stop");
+    expect(sdk.turns[2]!.prompt).toContain("run the fixture");
+    expect(sdk.turns[2]!.prompt).toContain("waiting");
   });
 
   it("sends the text that Pi passed, even if Pi edits it during the read", async () => {
@@ -480,18 +483,44 @@ describe("when Cursor finishes a Run", () => {
     },
   );
 
-  it("waits at a session event until an incomplete Agent is disposed", async () => {
+  function holdFirstDisposal() {
     const disposal = gate();
-    const { sdk, step, textReuse } = open({
+    let count = 0;
+    const script: Script = {
+      wait: (turn) =>
+        turn.options.tools!.length
+          ? turn.play("start:0/call:0")
+          : Promise.resolve({ result: "answer" }),
       store: () => [],
-      dispose: disposal.pass,
-    });
+      dispose: () => (count++ ? undefined : disposal.pass()),
+    };
+    return { disposal, ...open(script) };
+  }
+
+  it("waits at a session event until all incomplete Agents are disposed", async () => {
+    const { disposal, sdk, step, textReuse } = holdFirstDisposal();
     await step();
     await disposal.reached;
-    const cleared = textReuse.clear();
+    await step(user("next"));
+    await vi.waitFor(() => expect(kept(sdk)).toEqual([true, false]));
+    const cleared = vi.fn();
+    const clearing = textReuse.clear().then(cleared);
+    await delay(20);
+    expect(cleared).not.toHaveBeenCalled();
     disposal.open();
-    await cleared;
-    expect(kept(sdk)).toEqual([false]);
+    await clearing;
+    expect(kept(sdk)).toEqual([false, false]);
+  });
+
+  it("passes on tool calls while an incomplete Agent is still being disposed", async () => {
+    const { disposal, sdk, step, ask } = holdFirstDisposal();
+    await step();
+    await disposal.reached;
+    const tools = [tool("observe")];
+    const reply = await ask([user("Observe")], {}, { tools });
+    expect(reply.stopReason).toBe("toolUse");
+    expect(kept(sdk)[0]).toBe(true);
+    disposal.open();
   });
 });
 
