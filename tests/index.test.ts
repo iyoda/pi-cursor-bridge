@@ -202,6 +202,7 @@ describe("requests", () => {
     async (kind, end) => {
       const sdk = stubSdk({
         wait: async () => ({ result: "PRIVATE answer" }),
+        store: (stored) => stored,
       });
       const { ask, fire } = load({
         PAYLOAD_METRICS: "1",
@@ -258,7 +259,10 @@ describe("requests", () => {
     "reuses a matching text successor by default (flag %s)",
     async (flag) => {
       const reused = flag !== "0";
-      const sdk = stubSdk({ wait: async () => ({ result: "OK" }) });
+      const sdk = stubSdk({
+        wait: async () => ({ result: "OK" }),
+        store: (stored) => stored,
+      });
       const { ask, fire } = load({
         REUSE_TEXT_AGENT: flag,
         PAYLOAD_METRICS: "1",

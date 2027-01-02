@@ -1,9 +1,21 @@
 import type { TranscriptContext } from "@earendil-works/pi-ai";
+import { answerText, remembers } from "./agent-memory.js";
+import { bounded, untilAborted } from "./async.js";
 import { DEFAULT_CONFIG } from "./config.js";
 import { hash, openTranscript, type Replay } from "./prompt.js";
 import type { AgentOwner } from "./run-contract.js";
 
-type Entry = { owner: AgentOwner; key: string; history: string };
+const CHECK_WAIT_MS = 1000;
+
+type Entry = {
+  owner: AgentOwner;
+  key: string;
+  history: string;
+  /** What this Agent answered, one text per send. */
+  answers: string[];
+  /** Whether the SDK stored all of it. Unset while it is being read. */
+  complete?: boolean;
+};
 
 function singleText(content: unknown): string | undefined {
   if (typeof content === "string") return content;
@@ -23,6 +35,7 @@ async function discard(owner?: AgentOwner) {
 export function createTextReuse(idleMs = DEFAULT_CONFIG.textAgentIdleMs) {
   let idle: Entry | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let checking: Promise<void> | undefined;
   let generation = 0;
   let active = 0;
   let retireReservation: (() => Promise<void>) | undefined;
@@ -40,6 +53,10 @@ export function createTextReuse(idleMs = DEFAULT_CONFIG.textAgentIdleMs) {
       if (idle === entry) void discard(takeIdle()?.owner);
     }, idleMs);
     timer.unref();
+    checking = remembers(entry.owner, entry.answers).then((complete) => {
+      entry.complete = complete;
+      if (!complete && idle === entry) void discard(takeIdle()?.owner);
+    });
   }
 
   async function clear() {
@@ -66,6 +83,12 @@ export function createTextReuse(idleMs = DEFAULT_CONFIG.textAgentIdleMs) {
 
   return {
     clear,
+    /** Pending while the last Agent is checked, but for at most a second. */
+    checked(signal: AbortSignal): Promise<void> | undefined {
+      if (!idle || idle.complete) return undefined;
+      const wait = bounded(checking!, CHECK_WAIT_MS).catch(() => {});
+      return untilAborted(wait, signal);
+    },
     begin({
       sessionId,
       replay,
@@ -110,7 +133,9 @@ export function createTextReuse(idleMs = DEFAULT_CONFIG.textAgentIdleMs) {
       const transcript = openTranscript(replay.transcript.slice(0, -1));
       const previous = takeIdle();
       const matches =
-        previous?.key === key && previous.history === transcript.digest();
+        !!previous?.complete &&
+        previous.key === key &&
+        previous.history === transcript.digest();
       transcript.append(replay.transcript.slice(-1));
       active++;
       const epoch = generation;
@@ -156,7 +181,11 @@ export function createTextReuse(idleMs = DEFAULT_CONFIG.textAgentIdleMs) {
             const history = transcript
               .append([{ role: "assistant", content: assistantContent }])
               .digest();
-            const entry: Entry = { key, owner: retained, history };
+            const answers = [
+              ...(matches ? previous.answers : []),
+              answerText(assistantContent),
+            ];
+            const entry: Entry = { key, owner: retained, history, answers };
             ready = true;
             return (signal: AbortSignal): Promise<void> | undefined => {
               if (signal.aborted || epoch !== generation) {

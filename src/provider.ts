@@ -340,6 +340,9 @@ export function createCursorSdkProvider(
       let projected: { prompt: string; json?: string };
       if (summary) projected = { prompt: summary.prompt(context) };
       else {
+        const checked =
+          !options.disableContinuation && deps.textReuse?.checked(signal);
+        if (checked) await checked;
         turn = openTurn({
           model,
           context,

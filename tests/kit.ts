@@ -279,10 +279,10 @@ export type Script = {
   stream?(turn: Turn): AsyncGenerator<object>;
   cancel?(turn: Turn): unknown;
   dispose?(): unknown;
-  /** What Cursor stores after a Run without tools. */
+  /** What Cursor stores after a Run without tools. Reuse needs it. */
   store?(stored: Stored[], turn: Turn): Stored[] | Promise<Stored[]>;
 };
-type Stored = { prompt: string; answer: string };
+type Stored = { prompt: string; answers: string[] };
 
 export function fakeSdk(script: Script = {}) {
   const log: string[] = [];
@@ -321,9 +321,13 @@ export function fakeSdk(script: Script = {}) {
             const result = (await script.wait?.(turn)) ?? {};
             if (turn.status === "running")
               turn.status = result.status ?? "finished";
-            if (turn.status === "finished" && !options.tools!.length) {
-              stored.push({ prompt, answer: result.result ?? "done" });
-              const kept = (await script.store?.(stored, turn)) ?? stored;
+            if (
+              script.store &&
+              turn.status === "finished" &&
+              !options.tools!.length
+            ) {
+              stored.push({ prompt, answers: [result.result ?? "done"] });
+              const kept = await script.store(stored, turn);
               if (kept.length) await saveCheckpoint(options, agentId, kept);
             }
             return {

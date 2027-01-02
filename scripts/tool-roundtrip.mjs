@@ -394,7 +394,7 @@ async function probe() {
         : marker;
   if (!live) {
     const { mock } = await import("node:test");
-    /** @type {{ prompt: string; answer: string }[]} */
+    /** @type {{ prompt: string; answers: string[] }[]} */
     const stored = [];
     /** @type {import("../src/bridge.js").CompletionDependencies["createAgent"]} */
     const createFake = async (options) => ({
@@ -508,7 +508,7 @@ async function probe() {
             } else assert.ok(prompt.includes(marker));
             status = "finished";
             if (variant === "text-default") {
-              stored.push({ prompt, answer: expectedReply() });
+              stored.push({ prompt, answers: [expectedReply()] });
               await saveCheckpoint(options, "offline-agent", stored);
             }
             return {

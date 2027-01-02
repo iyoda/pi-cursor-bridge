@@ -504,6 +504,7 @@ describe("mismatched continuations", () => {
     const finishing = gate();
     let replies = 0;
     const textReuse: ProviderDependencies["textReuse"] = {
+      checked: () => undefined,
       clear: async () => {},
       begin: () => ({
         delta: undefined,

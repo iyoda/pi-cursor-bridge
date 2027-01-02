@@ -13,7 +13,7 @@ function field(number, value) {
 /**
  * @param {import("@cursor/sdk").AgentOptions} options
  * @param {string} agentId
- * @param {{ prompt: string; answer: string }[]} turns
+ * @param {{ prompt: string; answers: string[] }[]} turns
  */
 export async function saveCheckpoint({ local }, agentId, turns) {
   const store = local?.store;
@@ -28,10 +28,12 @@ export async function saveCheckpoint({ local }, agentId, turns) {
     return digest;
   }
   const refs = [];
-  for (const { prompt, answer } of turns) {
+  for (const { prompt, answers } of turns) {
     const user = field(1, await put(field(1, prompt)));
-    const step = field(2, await put(field(1, field(1, answer))));
-    const turn = field(1, Buffer.concat([user, step]));
+    const steps = [];
+    for (const answer of answers)
+      steps.push(field(2, await put(field(1, field(1, answer)))));
+    const turn = field(1, Buffer.concat([user, ...steps]));
     refs.push(field(8, await put(turn)));
   }
   const root = await put(Buffer.concat(refs));

@@ -19,7 +19,7 @@ import type {
   RunLoss,
   RecoveryDiagnostic,
 } from "./run-contract.js";
-import { agentStore, remembers } from "./agent-memory.js";
+import { agentStore } from "./agent-memory.js";
 import {
   abortAfter,
   COMPLETION_TIMEOUT_ERROR,
@@ -164,7 +164,7 @@ export async function runCompletion(
       completed && textReuse && !signal.aborted && (await summaries.drain());
     summaries.stop();
     try {
-      const kept =
+      if (
         completed &&
         drained &&
         !signal.aborted &&
@@ -172,12 +172,8 @@ export async function runCompletion(
         !capture.progress.tool &&
         !capture.progress.hookFailed &&
         completed.text?.trim()
-          ? owner.retain()
-          : undefined;
-      const complete = kept && (await remembers(kept, completed!.text!));
-      if (kept && !complete) trace({ phase: "memory-unconfirmed" });
-      if (kept && complete && !signal.aborted) {
-        textReuse!.hold(kept);
+      ) {
+        textReuse.hold(owner.retain());
         trace({ phase: "agent-retained" });
       } else if (!owner.awaitingAgent) {
         observer.start("cleanup");

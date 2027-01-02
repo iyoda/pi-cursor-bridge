@@ -25,14 +25,12 @@ function disposeAgent(agent: BridgeAgent, timeoutMs: number) {
 function retainAgent(
   agent: BridgeAgent,
   workspace: string,
-  turns: number,
   timeoutMs: number,
   removal: WorkspaceRemovalHooks,
 ): AgentOwner {
   return {
     agent,
     workspace,
-    turns,
     async dispose() {
       try {
         await disposeAgent(agent, timeoutMs);
@@ -128,7 +126,7 @@ export function createRunOwner({
   let workspace: string | undefined;
   let agent: BridgeAgent | undefined;
   let run: BridgeRun | undefined;
-  let turns = 0;
+  let reused = false;
   let sent = false;
   let finished = false;
   let cleanupDeferred = false;
@@ -216,7 +214,8 @@ export function createRunOwner({
       create(workspace: string, tools: Tools): Promise<BridgeAgent>;
     }): Promise<Tools> {
       if (previous) {
-        ({ agent, workspace, turns } = previous);
+        ({ agent, workspace } = previous);
+        reused = true;
       } else
         workspace = await acquire(
           mkdtemp(join(tmpdir(), "pi-cursor-sdk-")),
@@ -251,14 +250,13 @@ export function createRunOwner({
     ended() {
       finished = true;
     },
-    retain: () =>
-      retainAgent(agent!, workspace!, turns + 1, cleanupMs, removal),
+    retain: () => retainAgent(agent!, workspace!, cleanupMs, removal),
     release: () => cleanup(agent, run, !cleanupDeferred),
     get awaitingAgent() {
       return cleanupDeferred && !agent;
     },
     get reused() {
-      return turns > 0;
+      return reused;
     },
     get stage() {
       if (!sent) return undefined;

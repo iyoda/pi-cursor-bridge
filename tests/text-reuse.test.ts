@@ -20,6 +20,7 @@ type Chat = ReturnType<typeof open>;
 
 const answers: Script = {
   wait: async ({ n }) => ({ result: `answer-${n}` }),
+  store: (stored) => stored,
 };
 const owners = ({ turns, agents }: Sdk) =>
   turns.map(({ options }) => agents.indexOf(options));
@@ -303,54 +304,120 @@ describe.each([false, true])("with an Agent to reuse: %s", (reuse) => {
 });
 
 describe("when Cursor finishes a Run", () => {
-  it.each<[string, NonNullable<Script["store"]>]>([
+  type Store = NonNullable<Script["store"]>;
+  const edit =
+    (n: number, change: (answers: string[]) => string[]): Store =>
+    (stored) =>
+      stored.map((turn, i) =>
+        i === n ? { ...turn, answers: change(turn.answers) } : turn,
+      );
+  const replays: [string, Store][] = [
     ["nothing", () => []],
-    ["the question only", ([turn]) => [{ ...turn!, answer: "" }]],
-    ["the start of the answer", ([turn]) => [{ ...turn!, answer: "ans" }]],
-  ])("replays the history if it stored %s", async (_, store) => {
-    const { sdk, step } = open({ store });
-    expect((await step()).stopReason).toBe("stop");
-    expect(kept(sdk)).toEqual([false]);
-    await step(user("next"));
-    expect(owners(sdk)).toEqual([0, 1]);
-    expect(sdk.turns[1]!.prompt).toContain("run the fixture");
-    expect(sdk.turns[1]!.prompt).toContain("answer-0");
-  });
-
-  it("replays the history if a later turn is missing, even with equal answers", async () => {
+    ["the question only", edit(1, () => [])],
+    ["the start of the answer", edit(1, () => ["yes"])],
+    ["a later answer only", edit(0, () => [])],
+    ["one turn less", (stored) => stored.slice(0, 1)],
+    ["one turn more", (stored) => [...stored, stored[0]!]],
+  ];
+  it.each(replays)("replays the history if it stored %s", async (_, store) => {
     const { sdk, step } = open({
-      wait: async () => ({ result: "yes" }),
-      store: (stored, { n }) => (n === 1 ? stored.slice(0, 1) : stored),
+      wait: async () => ({ result: "yes, no, yes" }),
+      store: (stored, turn) => (turn.n ? store(stored, turn) : stored),
     });
     await step();
-    await step(user("second"));
+    expect((await step(user("second"))).stopReason).toBe("stop");
+    await vi.waitFor(() => expect(kept(sdk)).toEqual([false]));
     await step(user("third"));
     expect(owners(sdk)).toEqual([0, 0, 1]);
-    expect(sdk.turns[2]!.prompt).toContain("second");
+    expect(sdk.turns[2]!.prompt).toContain("run the fixture");
+    expect(sdk.turns[2]!.prompt).toContain("yes, no, yes");
   });
 
-  it("keeps the Agent if it stored only the text after the thinking", async () => {
-    const { sdk, step } = open({
-      async wait(turn) {
-        await turn.text("first part");
-        await turn.think("hm");
-        await turn.text("last part");
-        return { result: "last part" };
-      },
+  const thinking: Script = {
+    async wait(turn) {
+      await turn.text("first part.");
+      await turn.think("hm");
+      await turn.text("last part");
+      return { result: "last part" };
+    },
+  };
+  it.each([
+    ["keeps", ["first part.", "last part"], [0, 0]],
+    ["does not keep", ["last part"], [0, 1]],
+  ])(
+    "%s an Agent that stored %j around thinking",
+    async (_, answers, expected) => {
+      const { sdk, step } = open({
+        ...thinking,
+        store: (stored) => stored.map((turn) => ({ ...turn, answers })),
+      });
+      await step();
+      await step(user("next"));
+      expect(owners(sdk)).toEqual(expected);
+    },
+  );
+
+  function holdRead() {
+    const reading = gate();
+    const { list } = Agent.messages;
+    const spy = vi.spyOn(Agent.messages, "list");
+    onTestFinished(() => spy.mockRestore());
+    spy.mockImplementation(async (...args) => {
+      await reading.pass();
+      return list(...args);
     });
-    await step();
-    await step(user("next"));
+    return reading;
+  }
+
+  it("answers before it reads what was stored, and lets the next request wait for it", async () => {
+    const reading = holdRead();
+    const { sdk, step } = open();
+    expect((await step()).stopReason).toBe("stop");
+    await reading.reached;
+    const next = step(user("next"));
+    await nextTurn();
+    expect(sdk.count("send")).toBe(1);
+    reading.open();
+    expect((await next).stopReason).toBe("stop");
     expect(owners(sdk)).toEqual([0, 0]);
   });
 
-  it("replays the history if the stored conversation cannot be read in time", async () => {
-    const list = vi.spyOn(Agent.messages, "list");
-    onTestFinished(() => list.mockRestore());
-    list.mockReturnValue(new Promise(() => {}));
+  it("replays the history after a second of waiting", async () => {
+    holdRead();
     const { sdk, step } = open();
-    expect((await step()).stopReason).toBe("stop");
-    await step(user("next"));
+    await step();
+    expect((await step(user("next"))).stopReason).toBe("stop");
     expect(owners(sdk)).toEqual([0, 1]);
+    expect(kept(sdk)[0]).toBe(false);
+  });
+
+  it("stops waiting when Pi aborts", async () => {
+    const reading = holdRead();
+    const { sdk, messages, step, ask } = open();
+    await step();
+    const controller = new AbortController();
+    const { signal } = controller;
+    const next = ask([...messages, user("next")], { signal });
+    await nextTurn();
+    controller.abort();
+    expect((await next).stopReason).toBe("aborted");
+    expect(sdk.count("send")).toBe(1);
+    reading.open();
+    await step(user("again"));
+    expect(owners(sdk)).toEqual([0, 0]);
+  });
+
+  it("does not use the Agent after a session event during the read", async () => {
+    const reading = holdRead();
+    const { sdk, step, textReuse } = open();
+    await step();
+    const next = step(user("next"));
+    await nextTurn();
+    await textReuse.clear();
+    reading.open();
+    expect((await next).stopReason).toBe("stop");
+    expect(owners(sdk)).toEqual([0, 1]);
+    expect(kept(sdk)[0]).toBe(false);
   });
 });
 
