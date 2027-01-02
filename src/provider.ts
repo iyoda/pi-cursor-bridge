@@ -436,7 +436,7 @@ export function createCursorSdkProvider(
     } catch (error) {
       acceptingDeltas = false;
       // A turn without a ticket owns no Run, so one that is parked now belongs to
-      // another request. Without a turn, nothing has awaited yet.
+      // another request. Without a turn, only a summary has awaited anything.
       const unreported = turn
         ? await turn.ticket?.stop()
         : !summary &&
