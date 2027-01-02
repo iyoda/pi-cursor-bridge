@@ -41,7 +41,6 @@ type Checkpoint = {
   handoff: Handoff;
   rollovers: number;
   signal?: AbortSignal;
-  usage?: TokenUsage;
 };
 
 function hashReply(
@@ -275,6 +274,8 @@ export function createParkLoop(maxRollovers = DEFAULT_CONFIG.maxRollovers) {
   let chain: Chain | undefined;
   let epoch = 0;
   let checkpoint: (Checkpoint & { ready: boolean }) | undefined;
+  /** By session: usage of a Run that compaction ended, for the next Run. */
+  const owed = new Map<string, TokenUsage>();
   const live = () => (chain?.run.closed ? undefined : chain);
 
   function release(owner?: Chain) {
@@ -287,6 +288,11 @@ export function createParkLoop(maxRollovers = DEFAULT_CONFIG.maxRollovers) {
     epoch++;
     if (live()) await owner!.run.stop();
     release(owner);
+  }
+  function takeOwed(sessionId = "") {
+    const usage = owed.get(sessionId);
+    owed.delete(sessionId);
+    return usage;
   }
   function unclaimed() {
     if (chain?.batch && !chain.claimed && !chain.lossSettled)
@@ -336,11 +342,8 @@ export function createParkLoop(maxRollovers = DEFAULT_CONFIG.maxRollovers) {
       snapshot.key !== (change?.key ?? key) ||
       snapshot.signal?.aborted ||
       !matchBatch(input, snapshot.handoff, change?.prefix)
-    ) {
-      if (snapshot.usage && snapshot.sessionId === input.sessionId)
-        input.onLostUsage?.(snapshot.usage);
+    )
       throw interrupted("checkpoint");
-    }
     return newChain(input, key, { recovery: "compaction", ...snapshot });
   }
   function newChain(
@@ -351,7 +354,6 @@ export function createParkLoop(maxRollovers = DEFAULT_CONFIG.maxRollovers) {
       rollovers: number;
       signal?: AbortSignal;
       retiring?: CursorRun;
-      usage?: TokenUsage;
     },
   ) {
     const { sessionId, replay } = input;
@@ -361,18 +363,12 @@ export function createParkLoop(maxRollovers = DEFAULT_CONFIG.maxRollovers) {
     const generation = epoch;
     let run = retiring;
     let opened: Chain | undefined;
-    let usage = previous?.usage;
-    function takeUsage() {
-      const value = usage ?? run?.takeUsage();
-      usage = undefined;
-      return value;
-    }
     return {
       delta: undefined,
       recovery: previous?.recovery,
       async stop() {
         await run?.stop();
-        if (!opened?.turn) return takeUsage();
+        if (!opened?.turn) return run?.takeUsage();
       },
       async run(request: CompletionRequest, { complete, openRun }: Launch) {
         if (retiring?.failure) throw retiring.failure;
@@ -387,7 +383,7 @@ export function createParkLoop(maxRollovers = DEFAULT_CONFIG.maxRollovers) {
           throw interrupted();
         epoch++;
         if (!confirmed) throw interrupted("unconfirmed");
-        const retired = takeUsage();
+        const retired = retiring?.takeUsage();
         if (retired) request.onRunUsage?.(retired);
         if (!request.tools.length) return complete(request);
         run = openRun(request, complete);
@@ -414,8 +410,7 @@ export function createParkLoop(maxRollovers = DEFAULT_CONFIG.maxRollovers) {
     },
     async clearRequest(request: Conversation) {
       const { sessionId } = request;
-      const saved = checkpoint;
-      const owner = live() ?? saved;
+      const owner = live() ?? checkpoint;
       if (owner && sessionId && owner.sessionId !== sessionId) return;
       const parked = unclaimed();
       const own = parked?.sessionId === sessionId;
@@ -430,19 +425,21 @@ export function createParkLoop(maxRollovers = DEFAULT_CONFIG.maxRollovers) {
         return;
       }
       await clear();
-      if (saved) return saved.sessionId === sessionId ? saved.usage : undefined;
-      if (own) return parked?.run.takeUsage();
+      return takeOwed(sessionId) ?? (own ? parked?.run.takeUsage() : undefined);
     },
     async beforeCompact(event: { reason: string }) {
-      const owner = live();
+      const owner = chain;
       if (event.reason !== "threshold" || !owner) return clear();
       const generation = ++epoch;
+      const parked = unclaimed();
       checkpoint = undefined;
       owner.lossSettled = true;
       const { sessionId, key, batch, signal, rollovers, run } = owner;
       const resumable =
         batch && !owner.claimed && !run.failure && run.open ? batch : undefined;
       const confirmed = await run.stop();
+      const usage = parked?.run.takeUsage();
+      if (usage) owed.set(sessionId, usage);
       release(owner);
       if (epoch === generation && confirmed && resumable)
         checkpoint = {
@@ -451,7 +448,6 @@ export function createParkLoop(maxRollovers = DEFAULT_CONFIG.maxRollovers) {
           handoff: resumable,
           signal,
           rollovers,
-          usage: run.takeUsage(),
           ready: false,
         };
     },
@@ -495,6 +491,8 @@ export function createParkLoop(maxRollovers = DEFAULT_CONFIG.maxRollovers) {
       )
         return;
       checkpoint = undefined;
+      const usage = takeOwed(sessionId);
+      if (usage) input.onLostUsage?.(usage);
       const key = requestKey(input);
       if (active) {
         if (
