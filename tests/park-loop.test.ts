@@ -620,6 +620,10 @@ describe("mismatched continuations", () => {
   describe("after threshold compaction", () => {
     const threshold = { reason: "threshold" };
     const next = (pi: Parked) => pi.ask([user("checkpoint"), user("next")]);
+    async function lost({ usages }: Pi) {
+      await vi.waitFor(() => expect(usages).toHaveLength(1));
+      await nextTurn(); // The Run closes after its metrics.
+    }
 
     it.each<[string, Script?, Ask[1]?, failed?: boolean]>([
       ["was stopped, and compaction failed", {}, {}, true],
@@ -635,8 +639,7 @@ describe("mismatched continuations", () => {
       "reports the usage of a Run once if it %s",
       async (_, script, options, failed) => {
         const pi = await park(script, options);
-        if (options?.timeoutMs)
-          await vi.waitFor(() => expect(pi.usages).toHaveLength(1));
+        if (options?.timeoutMs) await lost(pi);
         await pi.parkLoop.beforeCompact(threshold);
         await (failed
           ? pi.parkLoop.clear()
@@ -717,7 +720,7 @@ describe("mismatched continuations", () => {
 
     it("reports the usage on results that arrive right after the Run has closed", async () => {
       const pi = await park({}, { timeoutMs: 100 });
-      await vi.waitFor(() => expect(pi.sdk.count("dispose")).toBe(1));
+      await lost(pi);
       const compacting = pi.parkLoop.beforeCompact(threshold);
       expect(await resume(pi, "nothing")).toMatchObject(failed(101));
       await compacting;
@@ -734,10 +737,10 @@ describe("mismatched continuations", () => {
       await cleaning.reached;
       const reply = resume(pi, "nothing");
       cleaning.open();
-      expect(await reply).toMatchObject(failed(101));
       await compacting;
-      await pi.parkLoop.afterCompact(threshold);
-      expect(await next(pi)).toMatchObject(answered);
+      const later = next(pi);
+      expect(await reply).toMatchObject(failed(101));
+      expect(await later).toMatchObject(answered);
     });
 
     it("reports the usage on the first of two requests, even if it fails", async () => {
@@ -778,7 +781,7 @@ describe("mismatched continuations", () => {
       async (_, expected, options) => {
         const pi = open([[[0]], [[2]]]);
         await pi.ask(pi.messages, { timeoutMs: 100 });
-        await vi.waitFor(() => expect(pi.sdk.count("dispose")).toBe(1));
+        await lost(pi);
         const compacting = pi.parkLoop.beforeCompact(threshold);
         const second = await pi.ask([user("second")]);
         expect(second).toMatchObject({

@@ -292,11 +292,13 @@ export function createParkLoop(maxRollovers = DEFAULT_CONFIG.maxRollovers) {
     if (live()) await owner!.run.stop();
     release(owner);
   }
-  function reportOwed({ sessionId, onLostUsage }: Conversation) {
-    for (const owner of owed) {
-      if (owner.sessionId !== sessionId || !owner.run.closed) continue;
-      owed.delete(owner);
-      const usage = owner.run.takeUsage();
+  /** Claims at once, so that no later request can. Waits only for an open Run. */
+  async function reportOwed({ sessionId, onLostUsage }: Conversation) {
+    const claimed = [...owed].filter((owner) => owner.sessionId === sessionId);
+    for (const owner of claimed) owed.delete(owner);
+    for (const { run } of claimed) {
+      if (!run.closed) await run.stop();
+      const usage = run.takeUsage();
       if (usage) onLostUsage?.(usage);
     }
   }
@@ -416,7 +418,7 @@ export function createParkLoop(maxRollovers = DEFAULT_CONFIG.maxRollovers) {
     },
     async clearRequest(request: Conversation) {
       const { sessionId } = request;
-      reportOwed(request);
+      const reported = reportOwed(request);
       const owner = live() ?? checkpoint;
       if (owner && sessionId && owner.sessionId !== sessionId) return;
       const parked = unclaimed();
@@ -432,7 +434,7 @@ export function createParkLoop(maxRollovers = DEFAULT_CONFIG.maxRollovers) {
         return;
       }
       await clear();
-      reportOwed(request); // Of a Run that compaction was still stopping.
+      await reported;
       if (own) return parked?.run.takeUsage();
     },
     async beforeCompact(event: { reason: string }) {
@@ -494,8 +496,8 @@ export function createParkLoop(maxRollovers = DEFAULT_CONFIG.maxRollovers) {
         !active &&
         !snapshot &&
         (!sessionId || !input.enabled || !replay.tools.length);
-      if (!outside || ((last === "toolResult" || update) && !foreign))
-        reportOwed(input);
+      const results = (last === "toolResult" || update) && !foreign;
+      if (!active && (!outside || results)) void reportOwed(input);
       if (outside) return;
       checkpoint = undefined;
       const key = requestKey(input);
