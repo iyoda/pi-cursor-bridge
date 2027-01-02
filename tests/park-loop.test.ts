@@ -755,7 +755,11 @@ describe("mismatched continuations", () => {
       stopReason: "error",
       usage: { totalTokens: 0 },
     });
-    expect((await resume(pi, "nothing")).usage.totalTokens).toBe(101);
+    expect(await resume(pi, "nothing")).toMatchObject({
+      stopReason: "error",
+      errorMessage: expect.stringContaining("(parked/idle)"),
+      usage: { totalTokens: 101 },
+    });
   });
 
   it("stops the parked Run for a request that is aborted before it is prepared", async () => {
